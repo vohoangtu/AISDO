@@ -1,0 +1,450 @@
+import os
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.staticfiles import StaticFiles
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
+from pydantic import BaseModel
+from typing import Dict, Any, Optional, List
+
+from app.storage import project_storage
+from app.orchestrator import orchestrator, activity_tracker
+from app.real_runner import real_runner, RELEASES_ROOT
+from app.templates import STAGE_SECTIONS
+
+app = FastAPI(title="AISDO Enterprise Platform — Company Production Edition", version="3.0.0")
+
+app.mount("/static", StaticFiles(directory="/home/fox/Projects/AISDO/static"), name="static")
+
+
+class CreateProjectRequest(BaseModel):
+    name: str
+    idea: str
+    project_type: str = "enterprise"
+    privacy_mode: bool = True
+    existing_repo_path: Optional[str] = ""
+    in_place_repo: bool = False
+    tech_stack: str = "python-fastapi"
+    test_command: Optional[str] = ""
+    strict_production_mode: bool = False
+
+
+class GateDecisionRequest(BaseModel):
+    decision: str = "APPROVED"  # APPROVED, CHANGES_REQUESTED, REJECTED
+    comment: Optional[str] = None
+    signature_ref: Optional[str] = None
+    actor_name: Optional[str] = "Fox"
+    actor_role: Optional[str] = "CTO"
+    gate_pin: Optional[str] = "2026"
+
+
+class ProjectSettingsPayload(BaseModel):
+    tech_stack: Optional[str] = None
+    test_command: Optional[str] = None
+    strict_production_mode: Optional[bool] = None
+    privacy_mode: Optional[bool] = None
+    actor: Optional[str] = "Fox (CTO)"
+
+
+class GitBranchPayload(BaseModel):
+    branch_name: str
+    create_new: bool = False
+    actor: Optional[str] = "Fox (CTO)"
+
+
+class GitRemotePayload(BaseModel):
+    remote_url: Optional[str] = ""
+    action: str = "status"  # status, push, pull
+    branch: Optional[str] = ""
+    actor: Optional[str] = "Fox (CTO)"
+
+
+class BreakGlassRequest(BaseModel):
+    reason: str
+
+
+class ReviseStageRequest(BaseModel):
+    feedback: str
+
+
+class DirectEditStageRequest(BaseModel):
+    content: str
+    commit_note: Optional[str] = "Chỉnh sửa trực tiếp (Fox)"
+
+
+class ChangeRequestPayload(BaseModel):
+    title: str
+    description: str
+    target_version: Optional[str] = ""
+
+
+class WbsTaskPayload(BaseModel):
+    task_id: Optional[str] = ""
+    title: str
+    module_name: Optional[str] = ""
+    action_type: Optional[str] = "CREATE"  # CREATE, MODIFY, BUGFIX, REFACTOR
+    depends_on: Optional[str] = ""
+    assignee: Optional[str] = "Alex (Dev)"
+    priority: Optional[str] = "P0"
+    points: Optional[int] = 5
+    sprint_version: Optional[str] = ""
+    status: Optional[str] = ""
+    description: Optional[str] = ""
+    acceptance_criteria: Optional[str] = ""
+
+
+class TaskCodeUpdatePayload(BaseModel):
+    source_code: str
+    test_code: str
+    commit_note: Optional[str] = ""
+
+
+@app.get("/")
+async def root():
+    return FileResponse("/home/fox/Projects/AISDO/static/index.html")
+
+
+@app.get("/api/health")
+async def health():
+    return {
+        "status": "ok",
+        "app": "AISDO Enterprise",
+        "version": "2.0.0",
+        "sdlc_stages": 9,
+        "storage_engine": "SQLite WAL + SHA-256 Hash Chain",
+        "llm_routing": {
+            "analysis_tier": "auto/pro-reasoning",
+            "execution_tier": "auto/best-fast"
+        }
+    }
+
+
+@app.get("/api/projects")
+async def get_projects():
+    return project_storage.list_projects()
+
+
+@app.get("/api/projects/{project_id}")
+async def get_project(project_id: str):
+    p = project_storage.get_project(project_id)
+    if not p:
+        raise HTTPException(status_code=404, detail="Project not found")
+    orchestrator._ensure_workspace_binding(p)
+    return p
+
+
+@app.post("/api/projects")
+async def create_project(req: CreateProjectRequest):
+    return orchestrator.create_project(
+        name=req.name,
+        idea=req.idea,
+        project_type=req.project_type,
+        privacy_mode=req.privacy_mode,
+        existing_repo_path=req.existing_repo_path or "",
+        in_place_repo=req.in_place_repo,
+        tech_stack=req.tech_stack,
+        test_command=req.test_command or "",
+        strict_production_mode=req.strict_production_mode
+    )
+
+
+@app.delete("/api/projects/{project_id}")
+async def delete_project(project_id: str):
+    res = orchestrator.delete_project(project_id)
+    if not res.get("deleted"):
+        raise HTTPException(status_code=404, detail="Project not found")
+    return res
+
+
+@app.get("/api/projects/{project_id}/stages/{stage_id}/diff")
+async def get_stage_diff(project_id: str, stage_id: int, from_ver: str = "", to_ver: str = ""):
+    try:
+        return orchestrator.get_stage_version_diff(project_id, stage_id, from_ver, to_ver)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.post("/api/projects/{project_id}/stages/{stage_id}/run")
+async def run_stage(project_id: str, stage_id: int):
+    try:
+        return await orchestrator.run_stage(project_id, stage_id)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/api/projects/{project_id}/phases/{stage_id}/revise")
+@app.post("/api/projects/{project_id}/stages/{stage_id}/revise")
+async def revise_stage(project_id: str, stage_id: int, req: ReviseStageRequest):
+    try:
+        return await orchestrator.revise_stage_with_feedback(project_id, stage_id, req.feedback)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.post("/api/projects/{project_id}/phases/{stage_id}/sections/{section_key}/regenerate")
+@app.post("/api/projects/{project_id}/stages/{stage_id}/sections/{section_key}/regenerate")
+async def regenerate_section(project_id: str, stage_id: int, section_key: str, req: ReviseStageRequest):
+    try:
+        return await orchestrator.regenerate_single_section(project_id, stage_id, section_key, req.feedback)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.get("/api/stages/sections")
+async def get_all_stage_sections():
+    return STAGE_SECTIONS
+
+
+@app.post("/api/projects/{project_id}/stages/advance")
+async def advance_stage(project_id: str):
+    try:
+        return await orchestrator.advance_stage(project_id)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.post("/api/projects/{project_id}/gates/{gate_key}/decision")
+async def decide_gate(project_id: str, gate_key: str, req: GateDecisionRequest):
+    try:
+        return await orchestrator.approve_gate(
+            project_id=project_id,
+            gate_key=gate_key,
+            decision=req.decision,
+            comment=req.comment or "",
+            signature_ref=req.signature_ref or "",
+            actor_name=req.actor_name or "Fox",
+            actor_role=req.actor_role or "CTO",
+            gate_pin=req.gate_pin or "2026"
+        )
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.put("/api/projects/{project_id}/settings")
+async def update_project_settings(project_id: str, req: ProjectSettingsPayload):
+    try:
+        return orchestrator.update_project_settings(
+            project_id=project_id,
+            settings=req.model_dump(exclude_unset=True),
+            actor=req.actor or "Fox (CTO)"
+        )
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.get("/api/projects/{project_id}/git")
+async def get_project_git_info(project_id: str):
+    try:
+        return orchestrator.get_project_git_info(project_id)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.post("/api/projects/{project_id}/git/branch")
+async def switch_or_create_git_branch(project_id: str, req: GitBranchPayload):
+    try:
+        return orchestrator.switch_or_create_git_branch(
+            project_id=project_id,
+            branch_name=req.branch_name,
+            create_new=req.create_new,
+            actor=req.actor or "Fox (CTO)"
+        )
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.post("/api/projects/{project_id}/git/remote")
+async def sync_project_git_remote(project_id: str, req: GitRemotePayload):
+    try:
+        return orchestrator.sync_project_git_remote(
+            project_id=project_id,
+            remote_url=req.remote_url or "",
+            action=req.action,
+            branch=req.branch or "",
+            actor=req.actor or "Fox (CTO)"
+        )
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.post("/api/projects/{project_id}/break-glass")
+async def break_glass(project_id: str, req: BreakGlassRequest):
+    try:
+        return await orchestrator.trigger_hotfix_break_glass(project_id, req.reason)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.post("/api/projects/{project_id}/circuit-breaker/reset")
+async def reset_circuit_breaker(project_id: str):
+    from app.circuit_breaker import circuit_breaker
+    circuit_breaker.manual_reset(project_id)
+    p = project_storage.get_project(project_id)
+    if p:
+        p["circuit_breaker"]["failure_count"] = 0
+        p["circuit_breaker"]["is_tripped"] = False
+        p["circuit_breaker"]["state"] = "CLOSED"
+        project_storage.save_project(p)
+        return project_storage.get_project(project_id)
+    raise HTTPException(status_code=404, detail="Project not found")
+
+
+@app.get("/api/projects/{project_id}/activity")
+async def get_activity(project_id: str):
+    return activity_tracker.get(project_id)
+
+
+@app.get("/api/projects/{project_id}/workspace")
+async def get_workspace_overview(project_id: str):
+    return real_runner.list_workspace_files(project_id)
+
+
+@app.get("/api/projects/{project_id}/workspace/file")
+async def get_workspace_file(project_id: str, path: str = Query(...)):
+    try:
+        return real_runner.read_workspace_file(project_id, path)
+    except FileNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=403, detail=str(e))
+
+
+@app.get("/api/projects/{project_id}/audit/verify")
+async def verify_project_audit_chain(project_id: str):
+    return project_storage.verify_audit_chain(project_id)
+
+
+@app.get("/api/projects/{project_id}/sast")
+async def run_project_sast(project_id: str):
+    return real_runner.run_sast_and_secret_scan(project_id)
+
+
+@app.post("/api/projects/{project_id}/stages/{stage_id}/stress-test")
+async def run_stage_stress_test(project_id: str, stage_id: int):
+    try:
+        return await orchestrator.stress_test_stage(project_id, stage_id)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.get("/api/projects/{project_id}/traceability")
+async def get_project_traceability(project_id: str):
+    try:
+        return orchestrator.get_project_traceability(project_id)
+    except Exception as e:
+        raise HTTPException(status_code=404, detail=str(e))
+
+
+@app.get("/api/projects/{project_id}/documents")
+async def get_project_documents(project_id: str):
+    try:
+        return orchestrator.get_document_register(project_id)
+    except Exception as e:
+        raise HTTPException(status_code=404, detail=str(e))
+
+
+@app.put("/api/projects/{project_id}/stages/{stage_id}/content")
+async def direct_edit_stage_content(project_id: str, stage_id: int, req: DirectEditStageRequest):
+    try:
+        return await orchestrator.update_stage_content_directly(
+            project_id=project_id,
+            stage_id=stage_id,
+            new_content=req.content,
+            commit_note=req.commit_note or "Chỉnh sửa trực tiếp (Fox)"
+        )
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.post("/api/projects/{project_id}/change-request")
+async def create_change_request(project_id: str, req: ChangeRequestPayload):
+    try:
+        return await orchestrator.submit_change_request(
+            project_id=project_id,
+            cr_title=req.title,
+            cr_description=req.description,
+            target_version=req.target_version or ""
+        )
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.post("/api/projects/{project_id}/tasks")
+async def add_or_update_project_task(project_id: str, req: WbsTaskPayload):
+    try:
+        return orchestrator.add_or_update_wbs_task(project_id, req.model_dump())
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.put("/api/projects/{project_id}/tasks/{task_id}")
+async def update_project_task(project_id: str, task_id: str, req: WbsTaskPayload):
+    try:
+        payload = req.model_dump()
+        payload["task_id"] = task_id
+        return orchestrator.add_or_update_wbs_task(project_id, payload)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.delete("/api/projects/{project_id}/tasks/{task_id}")
+async def delete_project_task(project_id: str, task_id: str, trash_files: bool = Query(False)):
+    try:
+        return orchestrator.remove_wbs_task(project_id, task_id, trash_files=trash_files)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.post("/api/projects/{project_id}/tasks/run-pending")
+async def run_pending_project_tasks(project_id: str, sprint_version: str = Query("")):
+    try:
+        return await orchestrator.run_pending_wbs_tasks(project_id, sprint_version=sprint_version)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.post("/api/projects/{project_id}/tasks/{task_id}/run")
+async def run_single_project_task(project_id: str, task_id: str):
+    try:
+        return await orchestrator.run_single_wbs_task(project_id, task_id)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.get("/api/projects/{project_id}/tasks/{task_id}/code")
+async def get_single_task_code(project_id: str, task_id: str):
+    try:
+        return orchestrator.get_task_code(project_id, task_id)
+    except Exception as e:
+        raise HTTPException(status_code=404, detail=str(e))
+
+
+@app.put("/api/projects/{project_id}/tasks/{task_id}/code")
+async def update_single_task_code(project_id: str, task_id: str, req: TaskCodeUpdatePayload):
+    try:
+        return orchestrator.update_task_code(
+            project_id=project_id,
+            task_id=task_id,
+            source_code=req.source_code,
+            test_code=req.test_code,
+            commit_note=req.commit_note or ""
+        )
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.get("/api/projects/{project_id}/export-blueprint")
+async def export_project_blueprint(project_id: str):
+    try:
+        md_text = orchestrator.export_solution_blueprint(project_id)
+        headers = {"Content-Disposition": f'attachment; filename="{project_id}_solution_blueprint.md"'}
+        return PlainTextResponse(content=md_text, headers=headers, media_type="text/markdown; charset=utf-8")
+    except Exception as e:
+        raise HTTPException(status_code=404, detail=str(e))
+
+
+@app.get("/api/projects/{project_id}/releases/{filename}")
+async def download_release_artifact(project_id: str, filename: str):
+    safe_name = os.path.basename(filename)
+    full_path = os.path.join(RELEASES_ROOT, safe_name)
+    if not os.path.exists(full_path):
+        raise HTTPException(status_code=404, detail="Release artifact not found")
+    return FileResponse(full_path, filename=safe_name, media_type="application/gzip")

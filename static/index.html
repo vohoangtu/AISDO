@@ -1,0 +1,3097 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>AISDO — AI-Driven Software Development Orchestrator</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>⚡</text></svg>">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+  <link rel="stylesheet" href="/static/highlight-vs.min.css">
+  <script src="/static/marked.min.js"></script>
+  <script src="/static/mermaid.min.js"></script>
+  <script src="/static/highlight.min.js"></script>
+  <style>
+    :root {
+      --fluent-bg: #f3f3f3;
+      --mica-card: rgba(255, 255, 255, 0.85);
+      --mica-card-elevated: rgba(255, 255, 255, 0.95);
+      --border-subtle: rgba(0, 0, 0, 0.08);
+      --border-accent: rgba(0, 120, 212, 0.3);
+      --primary: #0078d4;
+      --primary-hover: #106ebe;
+      --primary-light: #eff6fc;
+      --success: #107c41;
+      --success-light: #dff6dd;
+      --warning: #d83b01;
+      --warning-light: #fed9cc;
+      --review: #5c2d91;
+      --review-light: #f2eafd;
+      --text-main: #242424;
+      --text-secondary: #616161;
+      --text-tertiary: #8a8886;
+      --shadow-depth-4: 0 2px 4px rgba(0, 0, 0, 0.04);
+      --shadow-depth-8: 0 4px 12px rgba(0, 0, 0, 0.06);
+      --shadow-depth-16: 0 8px 24px rgba(0, 0, 0, 0.08);
+      --radius-sm: 4px;
+      --radius-md: 8px;
+      --radius-lg: 12px;
+      --font-family: 'Segoe UI Variable', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: var(--font-family);
+      background-color: var(--fluent-bg);
+      background-image: 
+        radial-gradient(circle at 10% 10%, rgba(0, 120, 212, 0.05) 0%, transparent 40%),
+        radial-gradient(circle at 90% 90%, rgba(92, 45, 145, 0.04) 0%, transparent 40%);
+      color: var(--text-main);
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      overflow-x: hidden;
+    }
+
+    /* Header Bar */
+    header {
+      background: var(--mica-card);
+      backdrop-filter: blur(25px);
+      border-bottom: 1px solid var(--border-subtle);
+      padding: 12px 28px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 12px;
+      position: sticky;
+      top: 0;
+      z-index: 100;
+      box-shadow: var(--shadow-depth-4);
+    }
+    .brand-wrap {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      min-width: 0;
+    }
+    .brand-icon {
+      width: 36px;
+      height: 36px;
+      background: linear-gradient(135deg, var(--primary), #004578);
+      color: white;
+      border-radius: var(--radius-md);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 1.1rem;
+      flex-shrink: 0;
+      box-shadow: 0 2px 8px rgba(0, 120, 212, 0.3);
+    }
+    .brand-title {
+      font-size: 1.15rem;
+      font-weight: 600;
+      letter-spacing: -0.3px;
+    }
+    .brand-subtitle {
+      font-size: 0.75rem;
+      color: var(--text-secondary);
+      font-weight: 400;
+    }
+    .header-controls {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .project-select {
+      padding: 7px 12px;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--border-subtle);
+      background: white;
+      font-family: inherit;
+      font-size: 0.86rem;
+      font-weight: 500;
+      color: var(--text-main);
+      cursor: pointer;
+      outline: none;
+      max-width: 100%;
+      box-shadow: var(--shadow-depth-4);
+      transition: all 0.2s;
+    }
+    .project-select:hover { border-color: var(--primary); }
+    .btn {
+      padding: 7px 16px;
+      border-radius: var(--radius-md);
+      font-family: inherit;
+      font-size: 0.88rem;
+      font-weight: 500;
+      cursor: pointer;
+      border: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      transition: all 0.2s cubic-bezier(0.1, 0.9, 0.2, 1);
+    }
+    .btn-primary {
+      background: var(--primary);
+      color: white;
+      box-shadow: 0 2px 6px rgba(0, 120, 212, 0.25);
+    }
+    .btn-primary:hover {
+      background: var(--primary-hover);
+      transform: translateY(-1px);
+    }
+    .btn-secondary {
+      background: white;
+      color: var(--text-main);
+      border: 1px solid var(--border-subtle);
+      box-shadow: var(--shadow-depth-4);
+    }
+    .btn-secondary:hover { background: #fafafa; border-color: #d1d1d1; }
+    .btn-success { background: var(--success); color: white; }
+    .btn-success:hover { background: #0b6a37; }
+    .approver-badge {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      background: white;
+      padding: 6px 12px;
+      border-radius: 20px;
+      border: 1px solid var(--border-subtle);
+      font-size: 0.82rem;
+      font-weight: 600;
+      color: var(--text-main);
+      box-shadow: var(--shadow-depth-4);
+    }
+    .approver-badge .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--success);
+      box-shadow: 0 0 6px var(--success);
+    }
+
+    /* Main Container */
+    main {
+      flex: 1;
+      padding: 24px 32px;
+      max-width: 1560px;
+      margin: 0 auto;
+      width: 100%;
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+    }
+
+    /* 9-Stage Pipeline Scrollable Bar */
+    .pipeline-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 4px;
+      padding: 10px 14px;
+      background: var(--mica-card);
+      backdrop-filter: blur(20px);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-lg);
+      box-shadow: var(--shadow-depth-4);
+      margin-bottom: 4px;
+      overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
+      scrollbar-width: thin;
+    }
+    .pipeline-bar::-webkit-scrollbar {
+      height: 5px;
+    }
+    .pipeline-bar::-webkit-scrollbar-thumb {
+      background: rgba(0, 120, 212, 0.25);
+      border-radius: 3px;
+    }
+    .phase-step {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      cursor: pointer;
+      padding: 4px 8px;
+      border-radius: var(--radius-md);
+      opacity: 0.65;
+      transition: all 0.25s;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .phase-step.active {
+      opacity: 1;
+      background: rgba(0, 120, 212, 0.08);
+      border: 1px solid var(--border-accent);
+    }
+    .phase-step.passed {
+      opacity: 0.9;
+    }
+    .phase-circle {
+      width: 24px;
+      height: 24px;
+      border-radius: 50%;
+      background: #e1dfdd;
+      color: var(--text-secondary);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 700;
+      font-size: 0.72rem;
+      flex-shrink: 0;
+    }
+    .phase-step.active .phase-circle {
+      background: var(--primary);
+      color: white;
+      box-shadow: 0 0 0 3px var(--primary-light);
+    }
+    .phase-step.passed .phase-circle {
+      background: var(--success);
+      color: white;
+    }
+    .phase-step.has-gate .phase-circle {
+      border: 2px solid var(--warning);
+    }
+    .phase-info h4 {
+      font-size: 0.76rem;
+      font-weight: 600;
+      margin: 0;
+    }
+    .phase-info span {
+      font-size: 0.66rem;
+      color: var(--text-secondary);
+      display: block;
+    }
+    .step-arrow {
+      color: var(--text-tertiary);
+      font-size: 0.65rem;
+      flex-shrink: 0;
+    }
+
+    /* Project Meta & Circuit Breaker */
+    .meta-grid {
+      display: grid;
+      grid-template-columns: 2fr 1fr;
+      gap: 20px;
+    }
+    .project-card, .cb-card {
+      background: var(--mica-card);
+      backdrop-filter: blur(20px);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-lg);
+      padding: 18px 24px;
+      box-shadow: var(--shadow-depth-8);
+    }
+    .project-header-title {
+      font-size: 1.2rem;
+      font-weight: 600;
+      margin-bottom: 8px;
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .badge {
+      font-size: 0.72rem;
+      padding: 3px 10px;
+      border-radius: 12px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.3px;
+    }
+    .badge-primary { background: var(--primary-light); color: var(--primary); }
+    .badge-success { background: var(--success-light); color: var(--success); }
+    .badge-warning { background: var(--warning-light); color: var(--warning); }
+    .badge-review { background: var(--review-light); color: var(--review); }
+
+    .cb-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 12px;
+    }
+    .cb-gauge {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      margin-top: 8px;
+    }
+    .cb-dots {
+      display: flex;
+      gap: 6px;
+    }
+    .cb-dot {
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      background: #e1dfdd;
+    }
+    .cb-dot.fail { background: var(--warning); }
+    .cb-dot.safe { background: var(--success); }
+
+    /* 1-Column Layout for Main Content */
+    .content-grid {
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+      width: 100%;
+    }
+
+    /* Reviewer Scorecard Panel - 1 Column Horizontal Ribbon */
+    .reviewer-panel {
+      background: var(--mica-card);
+      backdrop-filter: blur(20px);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-lg);
+      padding: 18px 24px;
+      box-shadow: var(--shadow-depth-8);
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    .reviewer-top-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 12px;
+      border-bottom: 1px solid var(--border-subtle);
+      padding-bottom: 12px;
+    }
+    .review-score-horizontal {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      background: linear-gradient(135deg, rgba(92, 45, 145, 0.08), rgba(0, 120, 212, 0.08));
+      border: 1px solid rgba(92, 45, 145, 0.2);
+      border-radius: var(--radius-md);
+      padding: 6px 16px;
+    }
+    .big-score {
+      font-size: 2.2rem;
+      font-weight: 700;
+      color: var(--review);
+      line-height: 1;
+    }
+    .score-max { font-size: 0.9rem; color: var(--text-secondary); font-weight: 400; }
+    .verdict-tag {
+      padding: 4px 12px;
+      border-radius: 14px;
+      font-size: 0.78rem;
+      font-weight: 700;
+      text-transform: uppercase;
+    }
+    .verdict-tag.APPROVED { background: var(--success-light); color: var(--success); }
+    .verdict-tag.NEEDS_REVISION { background: var(--warning-light); color: var(--warning); }
+
+    .criteria-list {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 12px;
+      width: 100%;
+    }
+    .crit-item {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      background: rgba(255, 255, 255, 0.6);
+      padding: 8px 12px;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--border-subtle);
+    }
+    .crit-label {
+      display: flex;
+      justify-content: space-between;
+      font-size: 0.8rem;
+      font-weight: 500;
+    }
+    .progress-bar {
+      height: 6px;
+      background: #e1dfdd;
+      border-radius: 3px;
+      overflow: hidden;
+    }
+    .progress-fill {
+      height: 100%;
+      background: var(--review);
+      border-radius: 3px;
+      transition: width 0.6s ease;
+    }
+
+    .reviewer-bottom-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 16px;
+    }
+    @media (max-width: 900px) {
+      .reviewer-bottom-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+    .critique-box, .recs-box {
+      font-size: 0.84rem;
+      line-height: 1.45;
+    }
+    .critique-box h5, .recs-box h5 {
+      font-size: 0.85rem;
+      font-weight: 600;
+      margin-bottom: 6px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .critique-box h5 { color: var(--warning); }
+    .recs-box h5 { color: var(--success); }
+    .crit-list {
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .crit-list li {
+      padding: 6px 10px;
+      background: white;
+      border-radius: var(--radius-sm);
+      border-left: 3px solid var(--warning);
+      box-shadow: 0 1px 3px rgba(0,0,0,0.03);
+    }
+    .recs-list li {
+      padding: 6px 10px;
+      background: white;
+      border-radius: var(--radius-sm);
+      border-left: 3px solid var(--success);
+      box-shadow: 0 1px 3px rgba(0,0,0,0.03);
+    }
+
+    /* Content Area */
+    .content-panel {
+      background: var(--mica-card);
+      backdrop-filter: blur(20px);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-lg);
+      padding: 24px;
+      box-shadow: var(--shadow-depth-8);
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      min-height: 600px;
+    }
+    .content-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 10px;
+      border-bottom: 1px solid var(--border-subtle);
+      padding-bottom: 12px;
+    }
+    .version-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .version-pill {
+      padding: 5px 12px;
+      border-radius: var(--radius-md);
+      font-size: 0.82rem;
+      font-weight: 600;
+      background: white;
+      border: 1px solid var(--border-subtle);
+      cursor: pointer;
+      transition: all 0.2s;
+    }
+    .version-pill.active {
+      background: var(--primary);
+      color: white;
+      border-color: var(--primary);
+    }
+
+    /* Markdown Styling */
+    .markdown-body {
+      font-size: 0.93rem;
+      line-height: 1.65;
+      color: var(--text-main);
+      overflow-x: hidden;
+      word-wrap: break-word;
+    }
+    .markdown-body h1 { font-size: 1.45rem; margin-bottom: 12px; border-bottom: 1px solid var(--border-subtle); padding-bottom: 6px; }
+    .markdown-body h2 { font-size: 1.2rem; margin-top: 18px; margin-bottom: 8px; color: var(--primary); }
+    .markdown-body h3 { font-size: 1.04rem; margin-top: 14px; margin-bottom: 6px; }
+    .markdown-body p { margin-bottom: 10px; }
+    .markdown-body ul, .markdown-body ol { margin-left: 20px; margin-bottom: 10px; }
+    .markdown-body table {
+      display: block;
+      width: 100%;
+      overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
+      border-collapse: collapse;
+      margin: 16px 0;
+      font-size: 0.86rem;
+    }
+    .markdown-body th, .markdown-body td { border: 1px solid var(--border-subtle); padding: 9px 12px; text-align: left; }
+    .markdown-body th { background: #f3f2f1; font-weight: 600; white-space: nowrap; }
+    .markdown-body blockquote { border-left: 4px solid var(--primary); padding-left: 12px; color: var(--text-secondary); margin: 10px 0; }
+
+    /* Mermaid Diagrams Styling */
+    .mermaid-container {
+      background: white;
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      padding: 24px 16px;
+      margin: 18px 0;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      align-items: center;
+      box-shadow: var(--shadow-depth-4);
+      overflow-x: auto;
+    }
+    .mermaid-container svg {
+      max-width: 100%;
+      height: auto;
+    }
+    .mermaid-fallback-box {
+      width: 100%;
+    }
+
+    /* Code Blocks & Syntax Highlighting */
+    .markdown-body pre {
+      position: relative;
+      background: #fafafa !important;
+      border: 1px solid var(--border-subtle) !important;
+      border-radius: var(--radius-md) !important;
+      padding: 34px 16px 14px 16px !important;
+      margin: 18px 0 !important;
+      overflow-x: auto;
+      box-shadow: var(--shadow-depth-4);
+    }
+    .markdown-body pre code.hljs {
+      background: transparent !important;
+      padding: 0 !important;
+      font-family: 'Cascadia Code', 'Consolas', 'Fira Code', monospace;
+      font-size: 0.84rem;
+      line-height: 1.6;
+    }
+    .code-header-bar {
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: 28px;
+      background: #f0f0f0;
+      border-bottom: 1px solid var(--border-subtle);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 0 12px;
+      font-size: 0.72rem;
+      font-weight: 600;
+      color: var(--text-secondary);
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      user-select: none;
+    }
+    .code-copy-btn {
+      background: transparent;
+      border: none;
+      color: var(--text-secondary);
+      cursor: pointer;
+      font-size: 0.74rem;
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      transition: color 0.2s;
+    }
+    .code-copy-btn:hover {
+      color: var(--primary);
+    }
+    .markdown-body :not(pre) > code {
+      background: #f0f2f5;
+      color: #b73229;
+      padding: 2px 6px;
+      border-radius: 4px;
+      font-size: 0.84rem;
+      font-family: 'Cascadia Code', 'Consolas', monospace;
+      border: 1px solid rgba(0, 0, 0, 0.05);
+    }
+
+    /* Human Gate Footer Bar */
+    .gate-bar {
+      background: var(--mica-card-elevated);
+      backdrop-filter: blur(25px);
+      border-top: 1px solid var(--border-subtle);
+      padding: 12px 28px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 12px;
+      position: sticky;
+      bottom: 0;
+      z-index: 90;
+      box-shadow: 0 -4px 20px rgba(0, 0, 0, 0.06);
+    }
+    .gate-status-text {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      font-weight: 600;
+      font-size: 0.92rem;
+    }
+    .gate-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    /* Modal */
+    .modal-overlay {
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.4);
+      backdrop-filter: blur(6px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 14px;
+      z-index: 1000;
+    }
+    .modal-card {
+      background: white;
+      width: 540px;
+      max-width: 96vw;
+      max-height: 90vh;
+      overflow-y: auto;
+      border-radius: var(--radius-lg);
+      padding: 22px;
+      box-shadow: var(--shadow-depth-16);
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .form-group {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .form-group label {
+      font-size: 0.85rem;
+      font-weight: 600;
+    }
+    .form-control {
+      padding: 9px 12px;
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      font-family: inherit;
+      font-size: 0.9rem;
+      outline: none;
+    }
+    .form-control:focus { border-color: var(--primary); }
+    textarea.form-control { min-height: 90px; resize: vertical; }
+
+    /* Live Audit Log Section */
+    .audit-section {
+      background: var(--mica-card);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-lg);
+      padding: 18px 24px;
+      box-shadow: var(--shadow-depth-8);
+    }
+    .audit-header {
+      font-size: 1rem;
+      font-weight: 600;
+      margin-bottom: 12px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .audit-timeline {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      max-height: 180px;
+      overflow-y: auto;
+    }
+    .audit-item {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 10px;
+      font-size: 0.84rem;
+      padding: 8px 12px;
+      background: white;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--border-subtle);
+    }
+    .audit-time { color: var(--text-tertiary); font-size: 0.78rem; font-family: monospace; }
+    .audit-actor { font-weight: 600; color: var(--primary); }
+    .audit-action { padding: 2px 8px; border-radius: 10px; font-size: 0.72rem; font-weight: 700; background: #eee; }
+
+    /* Toast Notifications */
+    .toast-container {
+      position: fixed;
+      top: 20px;
+      right: 24px;
+      z-index: 99999;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      pointer-events: none;
+    }
+    .toast-card {
+      pointer-events: auto;
+      background: var(--mica-card-elevated);
+      backdrop-filter: blur(25px);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      padding: 12px 18px;
+      width: 350px;
+      max-width: calc(100vw - 32px);
+      box-shadow: var(--shadow-depth-16);
+      display: flex;
+      align-items: flex-start;
+      gap: 12px;
+      position: relative;
+      overflow: hidden;
+      animation: slideInToast 0.3s cubic-bezier(0.1, 0.9, 0.2, 1);
+      transition: all 0.3s;
+    }
+    @keyframes slideInToast {
+      from { transform: translateX(100%); opacity: 0; }
+      to { transform: translateX(0); opacity: 1; }
+    }
+    .toast-card.fade-out {
+      transform: translateX(100%);
+      opacity: 0;
+    }
+    .toast-icon { font-size: 1.15rem; margin-top: 2px; }
+    .toast-info .toast-icon { color: var(--primary); }
+    .toast-success .toast-icon { color: var(--success); }
+    .toast-warning .toast-icon { color: var(--warning); }
+    .toast-error .toast-icon { color: #d13438; }
+    .toast-info { border-left: 4px solid var(--primary); }
+    .toast-success { border-left: 4px solid var(--success); }
+    .toast-warning { border-left: 4px solid var(--warning); }
+    .toast-error { border-left: 4px solid #d13438; }
+    .toast-content { flex: 1; }
+    .toast-title { font-size: 0.88rem; font-weight: 600; margin-bottom: 2px; }
+    .toast-msg { font-size: 0.8rem; color: var(--text-secondary); line-height: 1.4; }
+
+    /* Floating Activity HUD */
+    .activity-hud {
+      position: fixed;
+      bottom: 78px;
+      right: 28px;
+      background: var(--mica-card-elevated);
+      backdrop-filter: blur(25px);
+      border: 1px solid var(--border-accent);
+      border-radius: var(--radius-lg);
+      padding: 14px 20px;
+      width: 400px;
+      max-width: calc(100vw - 32px);
+      box-shadow: 0 8px 32px rgba(0, 120, 212, 0.2);
+      z-index: 95;
+      display: none;
+      flex-direction: column;
+      gap: 8px;
+      animation: popInHud 0.35s cubic-bezier(0.1, 0.9, 0.2, 1);
+    }
+    @keyframes popInHud {
+      from { transform: translateY(30px); opacity: 0; }
+      to { transform: translateY(0); opacity: 1; }
+    }
+    .hud-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 0.84rem;
+      font-weight: 700;
+      color: var(--primary);
+    }
+    .hud-pulse {
+      display: inline-block;
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: var(--primary);
+      margin-right: 6px;
+      box-shadow: 0 0 0 0 rgba(0, 120, 212, 0.7);
+      animation: pulseDot 1.4s infinite;
+    }
+    @keyframes pulseDot {
+      0% { box-shadow: 0 0 0 0 rgba(0, 120, 212, 0.7); }
+      70% { box-shadow: 0 0 0 8px rgba(0, 120, 212, 0); }
+      100% { box-shadow: 0 0 0 0 rgba(0, 120, 212, 0); }
+    }
+    .hud-body {
+      font-size: 0.82rem;
+      line-height: 1.45;
+      color: var(--text-main);
+    }
+    .hud-agent {
+      font-weight: 600;
+      color: var(--review);
+      margin-right: 6px;
+    }
+    .hud-progress-bar {
+      height: 5px;
+      background: #e1dfdd;
+      border-radius: 3px;
+      overflow: hidden;
+      margin-top: 4px;
+    }
+    .hud-progress-fill {
+      height: 100%;
+      background: linear-gradient(90deg, var(--primary), var(--review));
+      width: 0%;
+      transition: width 0.3s ease;
+    }
+    button.is-loading {
+      opacity: 0.75 !important;
+      cursor: not-allowed !important;
+      pointer-events: none !important;
+    }
+
+    /* Workspace Explorer Responsive Grid */
+    .ws-explorer-grid {
+      display: grid;
+      grid-template-columns: 280px 1fr;
+      gap: 16px;
+      flex: 1;
+      min-height: 440px;
+      overflow: hidden;
+    }
+    .ws-sidebar {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      border-right: 1px solid var(--border-subtle);
+      padding-right: 12px;
+      overflow-y: auto;
+    }
+
+    /* Responsive Breakpoints (Hyprland Tiling Splits, Tablet & Mobile) */
+    @media (max-width: 1280px) {
+      header { padding: 10px 18px; }
+      main { padding: 18px 20px; }
+      .btn { padding: 6px 12px; font-size: 0.82rem; }
+      .gate-bar { padding: 12px 20px; }
+    }
+
+    @media (max-width: 992px) {
+      .meta-grid { grid-template-columns: 1fr; gap: 14px; }
+      .header-controls { width: 100%; justify-content: flex-start; }
+      .project-select { flex: 1; min-width: 200px; }
+      .ws-explorer-grid { grid-template-columns: 1fr; overflow-y: auto; }
+      .ws-sidebar {
+        border-right: none;
+        border-bottom: 1px solid var(--border-subtle);
+        padding-right: 0;
+        padding-bottom: 10px;
+        max-height: 220px;
+      }
+    }
+
+    @media (max-width: 768px) {
+      header { padding: 10px 14px; position: relative; }
+      .brand-subtitle { display: none; }
+      main { padding: 14px 12px; gap: 14px; }
+      .project-card, .cb-card, .reviewer-panel, .content-panel, .audit-section {
+        padding: 14px 14px;
+      }
+      .criteria-list { grid-template-columns: 1fr 1fr; }
+      .gate-bar {
+        padding: 10px 14px;
+        flex-direction: column;
+        align-items: stretch;
+      }
+      .gate-actions {
+        width: 100%;
+        justify-content: stretch;
+      }
+      .gate-actions .btn {
+        flex: 1;
+        justify-content: center;
+      }
+      .activity-hud {
+        right: 14px;
+        left: 14px;
+        bottom: 92px;
+        width: auto;
+      }
+      .toast-container {
+        right: 14px;
+        left: 14px;
+      }
+      .toast-card { width: 100%; }
+    }
+
+    @media (max-width: 480px) {
+      .criteria-list { grid-template-columns: 1fr; }
+      .header-controls .btn { flex: 1 1 calc(50% - 8px); justify-content: center; }
+      .approver-badge { width: 100%; justify-content: center; }
+      .big-score { font-size: 1.75rem; }
+      .markdown-body h1 { font-size: 1.25rem; }
+      .markdown-body h2 { font-size: 1.08rem; }
+    }
+  </style>
+</head>
+<body>
+
+  <!-- Header -->
+  <header>
+    <div class="brand-wrap">
+      <div class="brand-icon"><i class="fa-solid fa-wand-magic-sparkles"></i></div>
+      <div>
+        <div class="brand-title">AISDO Enterprise v3.0</div>
+        <div class="brand-subtitle">Company Production • Multi-Stack • In-Place Git & Branching • RBAC Gate PIN</div>
+      </div>
+    </div>
+
+    <div class="header-controls">
+      <select id="projectSelector" class="project-select" onchange="switchProject(this.value)">
+        <!-- Dynamic Options -->
+      </select>
+      <button class="btn btn-secondary" onclick="openDocsRegisterModal()">
+        <i class="fa-solid fa-book-bookmark" style="color:#0078d4;"></i> Sổ Hồ Sơ (Docs)
+      </button>
+      <button class="btn btn-secondary" onclick="openChangeRequestModal()">
+        <i class="fa-solid fa-code-branch" style="color:#107c41;"></i> + Change Request (Sprint Mới)
+      </button>
+      <button class="btn btn-secondary" onclick="openTaskEditorModal(null)">
+        <i class="fa-solid fa-list-check" style="color:#5c2d91;"></i> + Thêm / Sửa Task
+      </button>
+      <button class="btn btn-secondary" onclick="openProductionSettingsModal()">
+        <i class="fa-solid fa-sliders" style="color:#d83b01;"></i> Production & Git Branch
+      </button>
+      <button class="btn btn-secondary" onclick="openWorkspaceModal()">
+        <i class="fa-solid fa-folder-tree" style="color:var(--primary);"></i> Workspace & Git
+      </button>
+      <button class="btn btn-secondary" onclick="exportBlueprintUI()">
+        <i class="fa-solid fa-file-arrow-down" style="color:var(--review);"></i> Xuất Hồ Sơ (.md)
+      </button>
+      <button class="btn btn-secondary" onclick="verifyAuditChainUI(this)">
+        <i class="fa-solid fa-link" style="color:var(--success);"></i> Xác Thực Audit
+      </button>
+      <button class="btn btn-primary" onclick="openNewProjectModal()">
+        <i class="fa-solid fa-plus"></i> Dự Án Mới
+      </button>
+      <button class="btn btn-secondary" title="Chuyển dự án hiện tại vào thùng rác (trash)" onclick="deleteCurrentProjectUI(this)">
+        <i class="fa-solid fa-trash-can" style="color:#d13438;"></i>
+      </button>
+      <div class="approver-badge" style="padding: 3px 10px;">
+        <span class="dot"></span>
+        <i class="fa-solid fa-user-shield"></i>
+        <select id="activeRoleSelector" title="Chuyển đổi Vai trò RBAC để kiểm thử phân quyền Ký duyệt Gate 1/2/3" style="border:none; background:transparent; color:inherit; font-weight:600; font-size:0.78rem; cursor:pointer; outline:none;">
+          <option value="Fox|CTO">Fox (CTO — Full Gate 1/2/3)</option>
+          <option value="Alice|PM">Alice (PM — Gate 1 PRD)</option>
+          <option value="Bob|ARCHITECT">Bob (Architect — Gate 2 Arch)</option>
+          <option value="Alex|DEV">Alex (Senior Dev — Không quyền Gate)</option>
+          <option value="Charlie|QA">Charlie (QA Lead — Không quyền Gate)</option>
+        </select>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <!-- 9-Stage Pipeline Scrollable Stepper Bar -->
+    <div class="pipeline-bar" id="pipelineBar">
+      <!-- Dynamically generated 9 stages -->
+    </div>
+
+    <!-- Project Overview & Circuit Breaker Meta -->
+    <div class="meta-grid">
+      <div class="project-card">
+        <div class="project-header-title">
+          <span id="projName">Đang tải...</span>
+          <span class="badge badge-primary" id="projType">Enterprise</span>
+          <span class="badge badge-success" id="projPrivacy"><i class="fa-solid fa-shield-halved"></i> Source Privacy Shield</span>
+          <span class="badge" id="projTraceBadge" style="background:#f2eafd; color:#5c2d91;"><i class="fa-solid fa-sitemap"></i> RTM: 100% REQ</span>
+        </div>
+        <p id="projIdea" style="font-size: 0.88rem; color: var(--text-secondary); line-height: 1.5;"></p>
+      </div>
+
+      <div class="cb-card">
+        <div class="cb-header">
+          <span style="font-size: 0.9rem; font-weight: 600;"><i class="fa-solid fa-bolt"></i> Circuit Breaker Safety</span>
+          <button class="btn btn-secondary" style="padding: 4px 10px; font-size: 0.76rem;" onclick="resetCircuitBreaker()">
+            <i class="fa-solid fa-rotate-left"></i> Reset
+          </button>
+        </div>
+        <div style="font-size: 0.82rem; color: var(--text-secondary);">
+          Giới hạn lặp lỗi tối đa giữa Dev & QA trước khi ngắt mạch chuyển Human:
+        </div>
+        <div class="cb-gauge">
+          <div class="cb-dots">
+            <div class="cb-dot safe" id="cb-dot-1"></div>
+            <div class="cb-dot safe" id="cb-dot-2"></div>
+            <div class="cb-dot safe" id="cb-dot-3"></div>
+          </div>
+          <span id="cbStatus" style="font-size: 0.84rem; font-weight: 600; color: var(--success);">0 / 3 Vòng lặp (Bình thường)</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- 1-Column Main Content Stack -->
+    <div class="content-grid">
+      <!-- Reviewer Scorecard Horizontal Ribbon -->
+      <div class="reviewer-panel">
+        <div class="reviewer-top-row">
+          <div style="display: flex; align-items: center; gap: 12px;">
+            <h4 style="font-size: 1rem; font-weight: 600; display: flex; align-items: center; gap: 8px;">
+              <i class="fa-solid fa-clipboard-check" style="color: var(--review);"></i> Auto-Reviewer Scorecard
+            </h4>
+            <span class="badge badge-review" id="reviewPhaseBadge">Phase 1</span>
+          </div>
+
+          <div class="review-score-horizontal">
+            <div class="big-score" id="reviewScore">--</div>
+            <div style="display: flex; flex-direction: column; align-items: flex-start;">
+              <span class="score-max">/ 10.0</span>
+              <span class="verdict-tag" id="reviewVerdict">CHƯA THẨM ĐỊNH</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="criteria-list" id="criteriaContainer">
+          <!-- Dynamic Criteria Bars in responsive grid -->
+        </div>
+
+        <div class="reviewer-bottom-grid">
+          <div class="critique-box">
+            <h5><i class="fa-solid fa-triangle-exclamation"></i> Điểm cần hiệu chỉnh (Critique):</h5>
+            <ul class="crit-list" id="critiqueList">
+              <li style="color: var(--text-secondary);">Chưa có góp ý từ Reviewer.</li>
+            </ul>
+          </div>
+
+          <div class="recs-box">
+            <h5><i class="fa-solid fa-circle-check"></i> Khuyến nghị của Reviewer:</h5>
+            <ul class="crit-list recs-list" id="recsList">
+              <li style="color: var(--text-secondary);">Tiêu chuẩn đang được duy trì.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+
+      <!-- Main Content / Artifact Viewer -->
+      <div class="content-panel">
+        <div class="content-header">
+          <div>
+            <h3 id="artifactTitle" style="font-size: 1.15rem; font-weight: 600;">Tài Liệu Yêu Cầu Sản Phẩm (PRD)</h3>
+            <span id="artifactAuthor" style="font-size: 0.82rem; color: var(--text-secondary); display: block; margin-top: 4px;">Biên soạn bởi Alice (PM)</span>
+          </div>
+          <div class="version-pills" id="versionPills">
+            <!-- Dynamic Version Pills -->
+          </div>
+        </div>
+
+        <!-- Section Template Explorer Rail -->
+        <div class="sections-nav-bar" id="sectionsNavBar" style="display: flex; gap: 8px; flex-wrap: wrap; padding: 10px 0; border-bottom: 1px solid var(--border-subtle); align-items: center; justify-content: space-between;">
+          <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;" id="sectionsPills">
+            <!-- Dynamic Section Pills -->
+          </div>
+          <div id="sectionActionBox" style="display: none;">
+            <button class="btn btn-secondary" style="padding: 5px 12px; font-size: 0.78rem; border-color: var(--primary); color: var(--primary);" onclick="openRegenSectionModal()">
+              <i class="fa-solid fa-arrows-rotate"></i> Sinh Lại Riêng Phần Này
+            </button>
+          </div>
+        </div>
+
+        <!-- Interactive Multi-Sprint WBS & Task Manager Panel (Stages 04, 05, 06) -->
+        <div id="taskManagerPanel" style="display: none; background: #f8fafd; border: 1px solid var(--border-accent); border-radius: var(--radius-md); padding: 14px 16px; margin-bottom: 10px;">
+          <!-- Dynamically rendered by renderTaskManagerPanel() -->
+        </div>
+
+        <div class="markdown-body" id="markdownContent">
+          <!-- Markdown Rendered Here -->
+        </div>
+      </div>
+    </div>
+
+    <!-- Audit Log -->
+    <div class="audit-section">
+      <div class="audit-header">
+        <i class="fa-solid fa-list-check" style="color: var(--primary);"></i>
+        <span>Nhật Ký Kiểm Toán Bất Biến (Audit Trail & Collaboration Stream)</span>
+      </div>
+      <div class="audit-timeline" id="auditTimeline">
+        <!-- Dynamic Audit items -->
+      </div>
+    </div>
+  </main>
+
+  <!-- Toast Notification Container -->
+  <div class="toast-container" id="toastContainer"></div>
+
+  <!-- Floating Activity HUD -->
+  <div class="activity-hud" id="activityHud">
+    <div class="hud-header">
+      <div>
+        <span class="hud-pulse"></span>
+        <span id="hudTaskName">Tiến Trình Đang Chạy...</span>
+      </div>
+      <span id="hudPercent" style="font-size: 0.78rem; opacity: 0.85;">0%</span>
+    </div>
+    <div class="hud-body">
+      <span class="hud-agent" id="hudAgent">Alice (PM):</span>
+      <span id="hudStepTitle">Đang xử lý...</span>
+    </div>
+    <div class="hud-progress-bar">
+      <div class="hud-progress-fill" id="hudProgressFill"></div>
+    </div>
+  </div>
+
+  <!-- Human Gate Action Bar -->
+  <footer class="gate-bar">
+    <div class="gate-status-text" id="gateLabel">
+      <!-- Dynamic Gate Label & Icon -->
+    </div>
+
+    <div class="gate-actions">
+      <button class="btn btn-secondary" id="btnRevise" onclick="openReviseModal()">
+        <i class="fa-solid fa-pen-to-square"></i> Góp Ý & Tự Động Sửa Lại
+      </button>
+      <button class="btn btn-primary" id="btnRunPhase" onclick="triggerRunPhase(this)">
+        <i class="fa-solid fa-play"></i> Chạy Lại Auto-Review
+      </button>
+      <button class="btn btn-success" id="btnApprove" onclick="approveCurrentPhase(this)">
+        <i class="fa-solid fa-signature"></i> Ký Duyệt Gate & Tiến Bước Kế
+      </button>
+    </div>
+  </footer>
+
+  <!-- Modal New Project -->
+  <div class="modal-overlay" id="newProjectModal">
+    <div class="modal-card">
+      <h3 style="font-size: 1.15rem; font-weight: 600;">Khởi Tạo Dự Án Mới</h3>
+      <div class="form-group">
+        <label>Tên Dự Án</label>
+        <input type="text" id="npName" class="form-control" placeholder="Ví dụ: AI Travel CRM Studio">
+      </div>
+      <div class="form-group">
+        <label>Mô Tả Ý Tưởng / Yêu Cầu Cốt Lõi</label>
+        <textarea id="npIdea" class="form-control" placeholder="Mô tả mục tiêu sản phẩm, tính năng chính cần có..."></textarea>
+      </div>
+      <div class="form-group">
+        <label>Loại Hình Quy Trình SDLC (Configurable SDLC)</label>
+        <select id="npType" class="form-control">
+          <option value="enterprise">Enterprise — Đầy đủ 9 giai đoạn & 3 Gate phê duyệt</option>
+          <option value="standard_agile">Standard / Agile — Sprint 9 giai đoạn linh hoạt</option>
+          <option value="hotfix">Hotfix — Luồng rút gọn khẩn cấp (Break-Glass Protocol)</option>
+          <option value="maintenance">Maintenance — Đánh giá tác động & Tái sử dụng Baseline</option>
+        </select>
+      </div>
+      <div class="form-group">
+        <label>Đường Dẫn Mã Nguồn Có Sẵn Trên Máy (Tùy chọn — Brownfield Repo Import / In-Place Git)</label>
+        <input type="text" id="npRepoPath" class="form-control" placeholder="Để trống nếu tạo mới, hoặc nhập VD: /home/fox/Projects/my-company-repo">
+      </div>
+      <div style="display:grid; grid-template-columns: 1fr 1fr; gap:10px;">
+        <div class="form-group">
+          <label>Tech Stack Công Ty</label>
+          <select id="npTechStack" class="form-control">
+            <option value="python-fastapi">Python 3.12 / FastAPI / SQLite-Postgres</option>
+            <option value="node-typescript">Node.js / TypeScript / NestJS / Next.js</option>
+            <option value="golang-gin">Golang / Gin / GORM Microservice</option>
+            <option value="rust-axum">Rust / Axum / Tokio High-Perf</option>
+            <option value="polyglot-enterprise">Polyglot Enterprise Monorepo</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label>Lệnh Test Tùy Chỉnh (Test Runner Command)</label>
+          <input type="text" id="npTestCommand" class="form-control" placeholder="Mặc định: python3 -m unittest (hoặc pytest -v)">
+        </div>
+      </div>
+      <div class="form-group" style="display: flex; flex-direction: row; align-items: center; gap: 8px;">
+        <input type="checkbox" id="npInPlaceRepo" style="width: 18px; height: 18px;">
+        <label for="npInPlaceRepo" style="margin: 0; cursor: pointer;"><b>In-Place Git Repo Mode:</b> Làm việc trực tiếp trên thư mục Repo gốc (không copy, bảo vệ tuyệt đối khi xóa dự án)</label>
+      </div>
+      <div class="form-group" style="display: flex; flex-direction: row; align-items: center; gap: 8px;">
+        <input type="checkbox" id="npStrictMode" style="width: 18px; height: 18px;">
+        <label for="npStrictMode" style="margin: 0; cursor: pointer;"><b>Strict Production Mode:</b> Báo lỗi thật <code>FAILED</code> nếu LLM/Test lỗi (cấm sinh code mẫu fallback)</label>
+      </div>
+      <div class="form-group" style="display: flex; flex-direction: row; align-items: center; gap: 8px;">
+        <input type="checkbox" id="npPrivacy" checked style="width: 18px; height: 18px;">
+        <label for="npPrivacy" style="margin: 0; cursor: pointer;">Bật chế độ Bảo mật Dữ liệu Nguồn (Source Privacy Shield)</label>
+      </div>
+      <div style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 10px;">
+        <button class="btn btn-secondary" onclick="closeNewProjectModal()">Hủy</button>
+        <button class="btn btn-primary" id="btnSubmitNewProject" onclick="submitNewProject(this)">Khởi Tạo & Kích Hoạt AI Agents</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal Revise -->
+  <div class="modal-overlay" id="reviseModal">
+    <div class="modal-card">
+      <h3 style="font-size: 1.15rem; font-weight: 600;">Góp Ý Chỉ Đạo & Tự Động Sửa Lại</h3>
+      <p style="font-size: 0.84rem; color: var(--text-secondary);">
+        Ý kiến chỉ đạo của Fox sẽ được nạp trực tiếp cho AI Agent để tự động hiệu chỉnh tài liệu/mã nguồn và kích hoạt lại vòng thẩm định Auto-Review.
+      </p>
+      <div class="form-group">
+        <label>Chỉ Đạo Cụ Thể Của Fox</label>
+        <textarea id="humanFeedbackText" class="form-control" placeholder="Ví dụ: Bổ sung thêm API bảo mật JWT, tăng tiêu chuẩn Circuit Breaker lên 5 vòng..."></textarea>
+      </div>
+      <div style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 10px;">
+        <button class="btn btn-secondary" onclick="closeReviseModal()">Hủy</button>
+        <button class="btn btn-primary" id="btnSubmitRevise" onclick="submitHumanRevision(this)">Gửi & Tự Động Sửa Lại</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal Regenerate Single Section -->
+  <div class="modal-overlay" id="regenSectionModal">
+    <div class="modal-card">
+      <h3 style="font-size: 1.15rem; font-weight: 600;"><i class="fa-solid fa-arrows-rotate" style="color: var(--primary);"></i> Sinh Lại Riêng Phần Nhỏ Theo Template</h3>
+      <p style="font-size: 0.84rem; color: var(--text-secondary);" id="regenSectionModalDesc">
+        Hệ thống sẽ chỉ sinh lại duy nhất phần này theo template chuẩn hóa, không ảnh hưởng đến các phần khác của tài liệu, tránh hoàn toàn lỗi cắt cụt chữ.
+      </p>
+      <div class="form-group">
+        <label>Góp Ý / Chỉ Đạo Cụ Thể Cho Phần Này (Tùy chọn)</label>
+        <textarea id="sectionFeedbackText" class="form-control" placeholder="Ví dụ: Bổ sung thêm bảng chi tiết, làm rõ tiêu chí nghiệm thu..."></textarea>
+      </div>
+      <div style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 10px;">
+        <button class="btn btn-secondary" onclick="closeRegenSectionModal()">Hủy</button>
+        <button class="btn btn-primary" id="btnSubmitRegenSection" onclick="submitRegenSection(this)">Kích Hoạt Sinh Lại & Thẩm Định</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    let currentProject = null;
+    let selectedPhase = 1;
+    let selectedVersion = null;
+    let selectedSectionKey = null;
+
+    const STAGES = [
+      { id: 1, code: 'INTAKE', name: '01 Intake', icon: 'fa-inbox', desc: 'Tiếp nhận' },
+      { id: 2, code: 'DISCOVERY_PRD', name: '02 PRD', icon: 'fa-file-lines', gate: 'gate_1', desc: 'Gate 1: PRD' },
+      { id: 3, code: 'ARCHITECTURE', name: '03 Arch', icon: 'fa-cubes', gate: 'gate_2', desc: 'Gate 2: Kiến trúc' },
+      { id: 4, code: 'PLANNING', name: '04 Planning', icon: 'fa-list-check', desc: 'WBS Sprint' },
+      { id: 5, code: 'DEVELOPMENT', name: '05 Dev', icon: 'fa-code', desc: 'Mã nguồn' },
+      { id: 6, code: 'QA_SECURITY', name: '06 QA & Sec', icon: 'fa-shield-halved', desc: 'Kiểm thử' },
+      { id: 7, code: 'RELEASE_APPROVAL', name: '07 Release', icon: 'fa-stamp', gate: 'gate_3', desc: 'Gate 3: Release' },
+      { id: 8, code: 'DEPLOY_OPERATE', name: '08 Deploy', icon: 'fa-rocket', desc: 'Vận hành' },
+      { id: 9, code: 'CLOSE_LEARN', name: '09 Close', icon: 'fa-box-archive', desc: 'Nghiệm thu' }
+    ];
+
+    async function fetchProjects() {
+      const res = await fetch('/api/projects');
+      const list = await res.json();
+      const sel = document.getElementById('projectSelector');
+      sel.innerHTML = '';
+      list.forEach(p => {
+        const opt = document.createElement('option');
+        opt.value = p.id;
+        opt.textContent = `${p.name} (${p.project_type})`;
+        sel.appendChild(opt);
+      });
+      if (list.length > 0) {
+        if (!currentProject || !list.find(x => x.id === currentProject.id)) {
+          loadProject(list[0].id);
+        } else {
+          loadProject(currentProject.id);
+        }
+      }
+    }
+
+    async function loadProject(id) {
+      const res = await fetch(`/api/projects/${id}`);
+      currentProject = await res.json();
+      document.getElementById('projectSelector').value = id;
+      selectedPhase = (currentProject.workflow && currentProject.workflow.current_stage) || 1;
+      renderProject();
+    }
+
+    function switchProject(id) {
+      loadProject(id);
+    }
+
+    function selectPhase(num) {
+      selectedPhase = num;
+      selectedVersion = null;
+      selectedSectionKey = null;
+      renderProject();
+    }
+
+    function renderProject() {
+      if (!currentProject) return;
+
+      document.getElementById('projName').textContent = currentProject.name;
+      document.getElementById('projType').textContent = (currentProject.project_type || 'enterprise').toUpperCase();
+      document.getElementById('projIdea').textContent = currentProject.idea || '';
+      
+      const privBadge = document.getElementById('projPrivacy');
+      privBadge.style.display = 'inline-block';
+      privBadge.textContent = currentProject.status || 'ACTIVE';
+
+      const traceBadge = document.getElementById('projTraceBadge');
+      if (traceBadge) {
+        const tr = currentProject.traceability || {};
+        const cov = tr.wbs_coverage_percent !== undefined ? tr.wbs_coverage_percent : 100;
+        const totalReqs = tr.total_prd_reqs || 4;
+        const invCount = (tr.prd_invariants || []).length || 4;
+        const codeSync = tr.code_sync_percent !== undefined ? tr.code_sync_percent : 100;
+        const relVer = currentProject.release_version || 'v1.0';
+        const spNum = currentProject.sprint_number || 1;
+        traceBadge.innerHTML = `<i class="fa-solid fa-sitemap"></i> ${relVer} (Sprint ${spNum}) • RTM: ${cov}% (${totalReqs} REQ / ${invCount} INV) • Code: ${codeSync}%`;
+      }
+
+      // Circuit Breaker render
+      const cb = currentProject.circuit_breaker || { failure_count: 0, threshold: 3, is_tripped: false, state: 'CLOSED' };
+      const cbStatus = document.getElementById('cbStatus');
+      const dots = [document.getElementById('cb-dot-1'), document.getElementById('cb-dot-2'), document.getElementById('cb-dot-3')];
+      
+      dots.forEach((d, idx) => {
+        if (idx < cb.failure_count) {
+          d.className = 'cb-dot fail';
+        } else {
+          d.className = 'cb-dot safe';
+        }
+      });
+
+      if (cb.is_tripped || cb.state === 'OPEN') {
+        cbStatus.textContent = `NGẮT MẠCH! (${cb.failure_count}/${cb.threshold} Lỗi lặp) — Yêu cầu can thiệp!`;
+        cbStatus.style.color = 'var(--warning)';
+      } else {
+        cbStatus.textContent = `${cb.failure_count} / ${cb.threshold} Lặp (State: ${cb.state || 'CLOSED'})`;
+        cbStatus.style.color = 'var(--success)';
+      }
+
+      // Render 9-Stage Pipeline Stepper
+      const pBar = document.getElementById('pipelineBar');
+      pBar.innerHTML = '';
+      const currentWfStage = (currentProject.workflow && currentProject.workflow.current_stage) || 1;
+
+      STAGES.forEach((s, idx) => {
+        const step = document.createElement('div');
+        const isActive = s.id === selectedPhase;
+        const isPassed = s.id < currentWfStage;
+
+        step.className = `phase-step ${isActive ? 'active' : ''} ${isPassed ? 'passed' : ''} ${s.gate ? 'has-gate' : ''}`;
+        step.onclick = () => selectPhase(s.id);
+
+        let gateBadge = '';
+        if (s.gate && currentProject.workflow && currentProject.workflow.gates) {
+          const g = currentProject.workflow.gates[s.gate];
+          if (g && g.status === 'APPROVED') {
+            gateBadge = '<i class="fa-solid fa-check" style="font-size:0.65rem; color:var(--success); margin-left:4px;"></i>';
+          } else if (g && g.status === 'PENDING') {
+            gateBadge = '<i class="fa-solid fa-clock" style="font-size:0.65rem; color:var(--warning); margin-left:4px;"></i>';
+          }
+        }
+
+        step.innerHTML = `
+          <div class="phase-circle">${isPassed ? '<i class="fa-solid fa-check"></i>' : s.id}</div>
+          <div class="phase-info">
+            <h4>${s.name} ${gateBadge}</h4>
+            <span>${s.desc}</span>
+          </div>
+        `;
+        pBar.appendChild(step);
+
+        if (idx < STAGES.length - 1) {
+          const arr = document.createElement('div');
+          arr.className = 'step-arrow';
+          arr.innerHTML = '<i class="fa-solid fa-angle-right"></i>';
+          pBar.appendChild(arr);
+        }
+      });
+
+      // Render Artifacts & Review
+      renderArtifactAndReview();
+
+      // Render Gate Footer
+      renderGateFooter();
+
+      // Render Audit Log
+      renderAuditLog();
+    }
+
+    function renderArtifactAndReview() {
+      const stageKey = String(selectedPhase);
+      const stageData = (currentProject.stages && currentProject.stages[stageKey]) || {
+        name: STAGES[selectedPhase - 1].name,
+        agent: "AI Agent",
+        content: `# GIAI ĐOẠN ${STAGES[selectedPhase - 1].name}\\n\\n*Chưa có dữ liệu cho giai đoạn này.*`,
+        review: { overall_score: 9.0, verdict: "APPROVED", scores: {}, critique_points: [], recommendations: [] }
+      };
+
+      document.getElementById('artifactTitle').textContent = stageData.name;
+      document.getElementById('artifactAuthor').textContent = `Phụ trách: ${stageData.agent}`;
+      document.getElementById('reviewPhaseBadge').textContent = `Stage ${selectedPhase}`;
+
+      // Render Version History Pills & ARB Stress-Test / Revise actions
+      const vPills = document.getElementById('versionPills');
+      if (vPills) {
+        vPills.innerHTML = '';
+        const versions = stageData.versions || [];
+        versions.forEach((v, idx) => {
+          const isLatest = (idx === versions.length - 1);
+          const isSelectedVer = selectedVersion ? (selectedVersion === v.version) : isLatest;
+          const vBtn = document.createElement('button');
+          vBtn.className = `btn ${isSelectedVer ? 'btn-primary' : 'btn-secondary'}`;
+          vBtn.style.cssText = 'padding: 4px 10px; font-size: 0.76rem;';
+          vBtn.title = `${v.label || ''} (${v.author || ''}) — Score: ${v.score || '--'}/10`;
+          vBtn.innerHTML = `<i class="fa-solid fa-code-commit"></i> ${v.version} (${v.label || 'Bản lưu'})`;
+          vBtn.onclick = () => {
+            selectedVersion = v.version;
+            selectedSectionKey = null;
+            renderArtifactAndReview();
+          };
+          vPills.appendChild(vBtn);
+        });
+
+        if (selectedPhase <= 4) {
+          const arbBtn = document.createElement('button');
+          arbBtn.className = 'btn btn-secondary';
+          arbBtn.style.cssText = 'padding: 5px 11px; font-size: 0.78rem; border-color: var(--review); color: var(--review);';
+          arbBtn.innerHTML = `<i class="fa-solid fa-shield-virus"></i> Phản Biện ARB (Stress-Test)`;
+          arbBtn.onclick = () => triggerArbStressTest(arbBtn);
+          vPills.appendChild(arbBtn);
+
+          const revBtn = document.createElement('button');
+          revBtn.className = 'btn btn-secondary';
+          revBtn.style.cssText = 'padding: 5px 11px; font-size: 0.78rem;';
+          revBtn.innerHTML = `<i class="fa-solid fa-pen-to-square"></i> Chỉ Đạo AI Sửa`;
+          revBtn.onclick = () => openReviseModal();
+          vPills.appendChild(revBtn);
+        }
+
+        const directEditBtn = document.createElement('button');
+        directEditBtn.className = 'btn btn-secondary';
+        directEditBtn.style.cssText = 'padding: 5px 11px; font-size: 0.78rem; border-color: var(--primary); color: var(--primary);';
+        directEditBtn.innerHTML = `<i class="fa-solid fa-file-pen"></i> Sửa Trực Tiếp`;
+        directEditBtn.onclick = () => openDirectEditModal();
+        vPills.appendChild(directEditBtn);
+
+        if ((stageData.versions || []).length >= 2) {
+          const diffBtn = document.createElement('button');
+          diffBtn.className = 'btn btn-secondary';
+          diffBtn.style.cssText = 'padding: 5px 11px; font-size: 0.78rem; border-color: #107c41; color: #107c41;';
+          diffBtn.innerHTML = `<i class="fa-solid fa-code-compare"></i> So Sánh Diff`;
+          diffBtn.onclick = () => openVersionDiffModal();
+          vPills.appendChild(diffBtn);
+        }
+      }
+
+      const STAGE_SECTION_SPECS = {
+        1: [
+          { key: 'problem_scope', title: '1. Bài Toán & Phạm Vi' },
+          { key: 'stakeholders_assumptions', title: '2. Giả Định & Ràng Buộc' },
+          { key: 'risk_feasibility', title: '3. Ma Trận Rủi Ro' }
+        ],
+        2: [
+          { key: 'overview', title: '1. Tổng Quan & KPIs' },
+          { key: 'user_stories', title: '2. User Stories & UI Flow' },
+          { key: 'competitors', title: '3. Định Vị Giải Pháp' },
+          { key: 'requirements', title: '4. REQ (WHEN-THEN) & Invariants' },
+          { key: 'nfr_security', title: '5. NFR & Bảo Mật' },
+          { key: 'raci_dod', title: '6. DoD & Ma Trận RACI' }
+        ],
+        3: [
+          { key: 'adr_decisions', title: '1. Quyết Định ADR' },
+          { key: 'pattern_diagram', title: '2. Sơ Đồ Kiến Trúc' },
+          { key: 'tech_stack', title: '3. Code Blueprint & Sizing' },
+          { key: 'data_models', title: '4. SQL DDL, Locks & Migration' },
+          { key: 'apis_events', title: '5. REST API Contracts' },
+          { key: 'security_circuit', title: '6. STRIDE & Ngắt Mạch' }
+        ],
+        4: [
+          { key: 'rtm_matrix', title: '1. Ma Trận Truy Vết RTM' },
+          { key: 'wbs_sprint', title: '2. Phân Rã Sprint WBS' },
+          { key: 'uat_test_plan', title: '3. Kế Hoạch Kiểm Thử & UAT' }
+        ]
+      };
+
+      const sectionsNavBar = document.getElementById('sectionsNavBar');
+      const sectionsPills = document.getElementById('sectionsPills');
+      const sectionActionBox = document.getElementById('sectionActionBox');
+      const specs = STAGE_SECTION_SPECS[selectedPhase] || [];
+
+      if (sectionsNavBar && specs.length > 0) {
+        sectionsNavBar.style.display = 'flex';
+        sectionsPills.innerHTML = '';
+
+        const allPill = document.createElement('button');
+        allPill.className = `btn ${!selectedSectionKey ? 'btn-primary' : 'btn-secondary'}`;
+        allPill.style.cssText = 'padding: 5px 11px; font-size: 0.78rem;';
+        allPill.innerHTML = `<i class="fa-solid fa-layer-group"></i> Toàn Bộ Tài Liệu`;
+        allPill.onclick = () => {
+          selectedSectionKey = null;
+          renderArtifactAndReview();
+        };
+        sectionsPills.appendChild(allPill);
+
+        specs.forEach(sp => {
+          const pill = document.createElement('button');
+          const isSelected = selectedSectionKey === sp.key;
+          pill.className = `btn ${isSelected ? 'btn-primary' : 'btn-secondary'}`;
+          pill.style.cssText = 'padding: 5px 11px; font-size: 0.78rem;';
+          pill.textContent = sp.title;
+          pill.onclick = () => {
+            selectedSectionKey = sp.key;
+            renderArtifactAndReview();
+          };
+          sectionsPills.appendChild(pill);
+        });
+
+        sectionActionBox.style.display = selectedSectionKey ? 'block' : 'none';
+      } else if (sectionsNavBar) {
+        sectionsNavBar.style.display = 'none';
+      }
+
+      // Render Markdown & Diagrams (Full document, version snapshot, or selected modular section)
+      let mdToRender = stageData.content || '';
+      if (selectedVersion && Array.isArray(stageData.versions)) {
+        const verObj = stageData.versions.find(v => v.version === selectedVersion);
+        if (verObj && verObj.content) {
+          mdToRender = verObj.content;
+        }
+      }
+      if (selectedSectionKey && specs.length > 0) {
+        const storedSec = stageData.sections && stageData.sections[selectedSectionKey];
+        if (storedSec && storedSec.content && storedSec.content.trim()) {
+          mdToRender = storedSec.content;
+        } else {
+          const idx = specs.findIndex(s => s.key === selectedSectionKey);
+          const chunks = (mdToRender || '').split(/\n(?=#{2}\s+\d+\.\s+)/);
+          const numbered = chunks.filter(c => /^#{2}\s+\d+\.\s+/.test(c.trim()));
+          if (idx >= 0 && idx < numbered.length) {
+            mdToRender = numbered[idx];
+          }
+        }
+      }
+      renderTaskManagerPanel();
+      renderMarkdownWithMermaid(mdToRender);
+
+      // Render Review
+      if (stageData.review) {
+        renderReview(stageData.review);
+      } else {
+        renderEmptyReview();
+      }
+    }
+
+    let selectedSprintFilter = 'ALL';
+
+    function renderTaskManagerPanel() {
+      const panel = document.getElementById('taskManagerPanel');
+      if (!panel || !currentProject) return;
+
+      // Show Interactive Task Manager on Stages 4 (Planning), 5 (Dev), and 6 (QA)
+      if (![4, 5, 6].includes(selectedPhase)) {
+        panel.style.display = 'none';
+        return;
+      }
+      panel.style.display = 'block';
+
+      const allTasks = currentProject.wbs_tasks || [];
+      const sprints = Array.from(new Set(allTasks.map(t => t.sprint_version || 'v1.0')));
+      if (selectedSprintFilter !== 'ALL' && !sprints.includes(selectedSprintFilter)) {
+        selectedSprintFilter = 'ALL';
+      }
+      const visibleTasks = selectedSprintFilter === 'ALL'
+        ? allTasks
+        : allTasks.filter(t => (t.sprint_version || 'v1.0') === selectedSprintFilter);
+
+      const filterPillsHtml = [
+        `<button class="btn ${selectedSprintFilter === 'ALL' ? 'btn-primary' : 'btn-secondary'}" style="padding:3px 10px; font-size:0.75rem;" onclick="selectedSprintFilter='ALL'; renderTaskManagerPanel();">Tất cả (${allTasks.length})</button>`,
+        ...sprints.map(sp => {
+          const cnt = allTasks.filter(t => (t.sprint_version || 'v1.0') === sp).length;
+          return `<button class="btn ${selectedSprintFilter === sp ? 'btn-primary' : 'btn-secondary'}" style="padding:3px 10px; font-size:0.75rem;" onclick="selectedSprintFilter='${sp}'; renderTaskManagerPanel();">${sp} (${cnt})</button>`;
+        })
+      ].join('');
+
+      const pendingCount = visibleTasks.filter(t => t.status !== 'VERIFIED').length;
+      const rowsHtml = visibleTasks.map(t => {
+        const stColor = t.status === 'VERIFIED' ? 'badge-success' : (t.status === 'IMPLEMENTED' ? 'badge-primary' : 'badge-warning');
+        const actType = (t.action_type || 'CREATE').toUpperCase();
+        const actBadgeStyle = actType === 'CREATE'
+          ? 'background:#e5f1fb; color:#0078d4;'
+          : (actType === 'BUGFIX' ? 'background:#fde7e9; color:#d13438;' : 'background:#f2eafd; color:#5c2d91;');
+        const locInfo = t.loc ? `${t.loc} LOC` : '--';
+        const commitInfo = t.git_commit ? `#${t.git_commit}` : '';
+        const depBadge = t.depends_on ? `<div style="font-size:0.72rem; color:#5c2d91; margin-top:2px;"><i class="fa-solid fa-diagram-next"></i> Phụ thuộc: <b>${t.depends_on}</b></div>` : '';
+        return `
+          <tr>
+            <td style="font-weight:700; white-space:nowrap;">${t.task_id}</td>
+            <td style="white-space:nowrap;"><span class="badge badge-primary">${t.sprint_version || 'v1.0'}</span></td>
+            <td style="white-space:nowrap;"><span class="badge" style="${actBadgeStyle}">${actType}</span></td>
+            <td>
+              <div style="font-weight:600; color:var(--text-main);">${t.title}</div>
+              <div style="font-size:0.76rem; color:var(--text-secondary); margin-top:2px;">${t.description || ''}</div>
+              ${depBadge}
+            </td>
+            <td style="font-family:monospace; font-size:0.78rem; color:var(--primary); white-space:nowrap;">src/${t.module_name}.py</td>
+            <td style="white-space:nowrap;">
+              <span class="badge ${stColor}">${t.status || 'PENDING'}</span>
+              <div style="font-size:0.72rem; color:var(--text-tertiary); font-family:monospace; margin-top:2px;">${locInfo} ${commitInfo}</div>
+            </td>
+            <td style="white-space:nowrap;">
+              <div style="display:flex; gap:5px; flex-wrap:wrap;">
+                <button class="btn btn-success" style="padding:4px 9px; font-size:0.74rem;" title="AI Code & Chạy Unit Test riêng cho Task này" onclick="runSingleTaskUI('${t.task_id}', this)">
+                  <i class="fa-solid fa-play"></i> Code & Test
+                </button>
+                <button class="btn btn-secondary" style="padding:4px 9px; font-size:0.74rem; border-color:var(--primary); color:var(--primary);" title="Mở trình soạn thảo Code & Unit Test trực tiếp của Task này" onclick="openTaskCodeIdeModal('${t.task_id}')">
+                  <i class="fa-solid fa-laptop-code"></i> IDE
+                </button>
+                <button class="btn btn-secondary" style="padding:4px 9px; font-size:0.74rem;" title="Chỉnh sửa yêu cầu hoặc đổi sang MODIFY/BUGFIX" onclick="openTaskEditorModal('${t.task_id}')">
+                  <i class="fa-solid fa-pen"></i> Sửa
+                </button>
+                <button class="btn btn-secondary" style="padding:4px 9px; font-size:0.74rem; color:#d13438;" title="Bớt / Xóa Task khỏi Backlog" onclick="deleteSingleTaskUI('${t.task_id}', this)">
+                  <i class="fa-solid fa-trash-can"></i>
+                </button>
+              </div>
+            </td>
+          </tr>
+        `;
+      }).join('') || `<tr><td colspan="7" style="text-align:center; color:var(--text-secondary); padding:14px;">Chưa có task nào trong bộ lọc này. Bấm <b>+ Thêm Task Mới</b> để tạo task.</td></tr>`;
+
+      panel.innerHTML = `
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:10px;">
+          <div>
+            <div style="font-size:0.95rem; font-weight:700; color:var(--primary); display:flex; align-items:center; gap:8px;">
+              <i class="fa-solid fa-sliders"></i> Bảng Điều Khiển Task & Phát Triển Liên Tục (Interactive Multi-Sprint Backlog)
+            </div>
+            <div style="font-size:0.78rem; color:var(--text-secondary); margin-top:2px;">
+              Thêm/Sửa/Xóa task linh hoạt, chọn chế độ <code>CREATE</code> hoặc <code>MODIFY / BUGFIX / REFACTOR</code>, mở <b>IDE</b> sửa code trực tiếp hoặc chạy từng task theo thứ tự phụ thuộc.
+            </div>
+          </div>
+          <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+            ${filterPillsHtml}
+            ${pendingCount > 0 ? `<button class="btn btn-success" style="padding:5px 12px; font-size:0.78rem;" onclick="runPendingTasksUI(this)"><i class="fa-solid fa-bolt"></i> Chạy Task Chờ (${pendingCount})</button>` : ''}
+            <button class="btn btn-primary" style="padding:5px 12px; font-size:0.78rem;" onclick="openTaskEditorModal(null)">
+              <i class="fa-solid fa-plus"></i> Thêm Task Mới
+            </button>
+          </div>
+        </div>
+        <div style="overflow-x:auto; background:white; border-radius:8px; border:1px solid var(--border-subtle);">
+          <table style="width:100%; border-collapse:collapse; font-size:0.82rem;">
+            <thead>
+              <tr style="background:#f1f4f9; text-align:left; border-bottom:1px solid var(--border-subtle);">
+                <th style="padding:8px 10px;">Mã</th>
+                <th style="padding:8px 10px;">Sprint</th>
+                <th style="padding:8px 10px;">Chế Độ</th>
+                <th style="padding:8px 10px;">Nội Dung Công Việc</th>
+                <th style="padding:8px 10px;">Module Đích</th>
+                <th style="padding:8px 10px;">Trạng Thái</th>
+                <th style="padding:8px 10px;">Thao Tác Trực Tiếp</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${rowsHtml}
+            </tbody>
+          </table>
+        </div>
+      `;
+    }
+
+    function openTaskEditorModal(taskId) {
+      if (!currentProject) return;
+      const allTasks = currentProject.wbs_tasks || [];
+      const existing = taskId ? allTasks.find(t => t.task_id === taskId) : null;
+      const existingModules = Array.from(new Set(allTasks.map(t => t.module_name).filter(Boolean)));
+
+      let modal = document.getElementById('taskEditorModal');
+      if (!modal) {
+        modal = document.createElement('div');
+        modal.id = 'taskEditorModal';
+        modal.className = 'modal-overlay';
+        modal.innerHTML = `
+          <div class="modal-card" style="width: 640px; max-width: 95vw;">
+            <div style="display:flex; justify-content:space-between; align-items:center;">
+              <h3 id="tskModalTitle" style="font-size:1.1rem; font-weight:600;"></h3>
+              <button class="btn btn-secondary" onclick="document.getElementById('taskEditorModal').style.display='none'">Đóng</button>
+            </div>
+            <div style="display:grid; grid-template-columns: 1fr 1fr 1fr; gap:10px;">
+              <div class="form-group">
+                <label>Mã Task (Để trống = Tự sinh)</label>
+                <input type="text" id="tskIdInput" class="form-control" placeholder="VD: TSK-05">
+              </div>
+              <div class="form-group">
+                <label>Chu Kỳ Sprint / Phiên Bản</label>
+                <input type="text" id="tskSprintInput" class="form-control" placeholder="VD: v1.1">
+              </div>
+              <div class="form-group">
+                <label>Loại Tác Vụ (Action Mode)</label>
+                <select id="tskActionInput" class="form-control">
+                  <option value="CREATE">CREATE — Tạo module mới</option>
+                  <option value="MODIFY">MODIFY — Nâng cấp module đã có</option>
+                  <option value="BUGFIX">BUGFIX — Vá lỗi module đã có</option>
+                  <option value="REFACTOR">REFACTOR — Tối ưu hóa mã nguồn</option>
+                </select>
+              </div>
+            </div>
+            <div class="form-group">
+              <label>Tên Công Việc / Tính Năng</label>
+              <input type="text" id="tskTitleInput" class="form-control" placeholder="VD: Bổ sung bộ lọc hạn mức giao dịch & cảnh báo bất thường">
+            </div>
+            <div style="display:grid; grid-template-columns: 2fr 1.2fr 0.8fr 0.8fr; gap:10px;">
+              <div class="form-group">
+                <label>Tên Module Python (<code>src/</code>)</label>
+                <input type="text" id="tskModuleInput" list="existingModulesList" class="form-control" placeholder="VD: payment_guard">
+                <datalist id="existingModulesList"></datalist>
+              </div>
+              <div class="form-group">
+                <label>Phụ Thuộc (Depends On)</label>
+                <input type="text" id="tskDependsInput" class="form-control" placeholder="VD: TSK-01">
+              </div>
+              <div class="form-group">
+                <label>Ưu Tiên</label>
+                <select id="tskPriorityInput" class="form-control">
+                  <option value="P0">P0</option>
+                  <option value="P1">P1</option>
+                  <option value="P2">P2</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label>Points</label>
+                <input type="number" id="tskPointsInput" class="form-control" value="5" min="1" max="21">
+              </div>
+            </div>
+            <div class="form-group">
+              <label>Mô Tả Chi Tiết Yêu Cầu Kỹ Thuật</label>
+              <textarea id="tskDescInput" class="form-control" style="min-height:70px;" placeholder="Mô tả logic nghiệp vụ, hàm/class cần tạo hoặc nâng cấp..."></textarea>
+            </div>
+            <div class="form-group">
+              <label>Tiêu Chí Nghiệm Thu (Acceptance Criteria & Edge Cases)</label>
+              <textarea id="tskAcInput" class="form-control" style="min-height:60px;" placeholder="VD: Pass 100% unit tests, kiểm tra dữ liệu rỗng, bảo toàn tương thích ngược..."></textarea>
+            </div>
+            <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:6px;">
+              <button class="btn btn-secondary" onclick="document.getElementById('taskEditorModal').style.display='none'">Hủy</button>
+              <button class="btn btn-primary" onclick="submitTaskEditorUI(false, this)"><i class="fa-solid fa-floppy-disk"></i> Lưu Vào Backlog</button>
+              <button class="btn btn-success" onclick="submitTaskEditorUI(true, this)"><i class="fa-solid fa-bolt"></i> Lưu & Chạy Code + Test Ngay</button>
+            </div>
+          </div>
+        `;
+        document.body.appendChild(modal);
+      }
+
+      const dl = document.getElementById('existingModulesList');
+      if (dl) {
+        dl.innerHTML = existingModules.map(m => `<option value="${m}">`).join('');
+      }
+
+      document.getElementById('tskModalTitle').innerHTML = existing
+        ? `<i class="fa-solid fa-pen-to-square" style="color:var(--primary);"></i> Chỉnh Sửa Task ${existing.task_id}`
+        : `<i class="fa-solid fa-plus-circle" style="color:var(--success);"></i> Thêm Task Mới Vào Backlog Dự Án`;
+
+      document.getElementById('tskIdInput').value = existing ? existing.task_id : '';
+      document.getElementById('tskIdInput').readOnly = !!existing;
+      document.getElementById('tskSprintInput').value = existing ? (existing.sprint_version || 'v1.0') : (currentProject.release_version || 'v1.0');
+      document.getElementById('tskActionInput').value = existing ? (existing.action_type || 'CREATE') : 'CREATE';
+      document.getElementById('tskTitleInput').value = existing ? (existing.title || '') : '';
+      document.getElementById('tskModuleInput').value = existing ? (existing.module_name || '') : '';
+      document.getElementById('tskDependsInput').value = existing ? (existing.depends_on || '') : '';
+      document.getElementById('tskPriorityInput').value = existing ? (existing.priority || 'P0') : 'P0';
+      document.getElementById('tskPointsInput').value = existing ? (existing.points || 5) : 5;
+      document.getElementById('tskDescInput').value = existing ? (existing.description || '') : '';
+      document.getElementById('tskAcInput').value = existing ? (existing.acceptance_criteria || '') : '';
+
+      modal.style.display = 'flex';
+    }
+
+    async function submitTaskEditorUI(runImmediately, btn) {
+      if (!currentProject) return;
+      const payload = {
+        task_id: document.getElementById('tskIdInput').value.trim(),
+        sprint_version: document.getElementById('tskSprintInput').value.trim() || (currentProject.release_version || 'v1.0'),
+        action_type: document.getElementById('tskActionInput').value,
+        title: document.getElementById('tskTitleInput').value.trim(),
+        module_name: document.getElementById('tskModuleInput').value.trim(),
+        depends_on: document.getElementById('tskDependsInput').value.trim(),
+        priority: document.getElementById('tskPriorityInput').value,
+        points: parseInt(document.getElementById('tskPointsInput').value || '5', 10),
+        description: document.getElementById('tskDescInput').value.trim(),
+        acceptance_criteria: document.getElementById('tskAcInput').value.trim()
+      };
+      if (!payload.title) {
+        showToast("Thiếu tên Task", "Vui lòng nhập tên công việc / tính năng!", "warning");
+        return;
+      }
+      document.getElementById('taskEditorModal').style.display = 'none';
+
+      await withLoading(btn, runImmediately ? "Đang Lưu & Chạy Code + Test Task..." : "Đang Lưu Task & Đồng Bộ Hồ Sơ Stage 04...", async () => {
+        const res = await fetch(`/api/projects/${currentProject.id}/tasks`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        if (!res.ok) throw new Error("Lỗi lưu Task: " + (await res.text()));
+        currentProject = await res.json();
+
+        if (runImmediately) {
+          const savedTasks = currentProject.wbs_tasks || [];
+          const targetId = payload.task_id || (savedTasks.length > 0 ? savedTasks[savedTasks.length - 1].task_id : '');
+          if (targetId) {
+            const runRes = await fetch(`/api/projects/${currentProject.id}/tasks/${encodeURIComponent(targetId)}/run`, { method: 'POST' });
+            if (!runRes.ok) throw new Error("Lỗi thực thi Task: " + (await runRes.text()));
+            currentProject = await runRes.json();
+          }
+        }
+        if (![4, 5, 6].includes(selectedPhase)) {
+          selectedPhase = 4;
+        }
+        selectedVersion = null;
+        selectedSectionKey = null;
+        renderProject();
+      });
+    }
+
+    async function runPendingTasksUI(btn) {
+      if (!currentProject) return;
+      const spQuery = selectedSprintFilter && selectedSprintFilter !== 'ALL' ? `?sprint_version=${encodeURIComponent(selectedSprintFilter)}` : '';
+      await withLoading(btn, "Đang Thực Thi Loạt Task Chờ Theo Thứ Tự Phụ Thuộc...", async () => {
+        const res = await fetch(`/api/projects/${currentProject.id}/tasks/run-pending${spQuery}`, { method: 'POST' });
+        if (!res.ok) throw new Error("Lỗi chạy loạt Task: " + (await res.text()));
+        currentProject = await res.json();
+        selectedVersion = null;
+        renderProject();
+      });
+    }
+
+    let currentIdeTaskId = null;
+
+    async function openTaskCodeIdeModal(taskId) {
+      if (!currentProject) return;
+      currentIdeTaskId = taskId;
+      let modal = document.getElementById('taskCodeIdeModal');
+      if (!modal) {
+        modal = document.createElement('div');
+        modal.id = 'taskCodeIdeModal';
+        modal.className = 'modal-overlay';
+        modal.innerHTML = `
+          <div class="modal-card" style="width: 1080px; max-width: 96vw; max-height: 90vh; display: flex; flex-direction: column; gap: 12px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid var(--border-subtle); padding-bottom:8px;">
+              <div>
+                <h3 id="ideModalTitle" style="font-size:1.08rem; font-weight:600;"></h3>
+                <div id="ideModalSub" style="font-size:0.78rem; color:var(--text-secondary); font-family:monospace; margin-top:2px;"></div>
+              </div>
+              <button class="btn btn-secondary" onclick="document.getElementById('taskCodeIdeModal').style.display='none'">Đóng</button>
+            </div>
+            <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap:12px; flex:1; min-height:360px;">
+              <div style="display:flex; flex-direction:column; gap:6px;">
+                <label id="ideSrcLabel" style="font-size:0.82rem; font-weight:700; color:var(--primary); font-family:monospace;">src/module.py</label>
+                <textarea id="ideSrcTextarea" class="form-control" style="flex:1; min-height:320px; background:#1e1e1e; color:#d4d4d4; font-family:'JetBrains Mono', monospace; font-size:0.82rem; line-height:1.5;"></textarea>
+              </div>
+              <div style="display:flex; flex-direction:column; gap:6px;">
+                <label id="ideTestLabel" style="font-size:0.82rem; font-weight:700; color:#107c41; font-family:monospace;">tests/test_module.py</label>
+                <textarea id="ideTestTextarea" class="form-control" style="flex:1; min-height:320px; background:#1e1e1e; color:#d4d4d4; font-family:'JetBrains Mono', monospace; font-size:0.82rem; line-height:1.5;"></textarea>
+              </div>
+            </div>
+            <div id="ideOutputBox" style="display:none; background:#111; color:#a6e22e; font-family:monospace; font-size:0.78rem; padding:10px 12px; border-radius:6px; max-height:130px; overflow-y:auto; white-space:pre-wrap;"></div>
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
+              <input type="text" id="ideCommitNote" class="form-control" style="flex:1; min-width:220px;" placeholder="Ghi chú Git Commit (VD: Tinh chỉnh logic nghiệp vụ & bổ sung edge case)...">
+              <div style="display:flex; gap:8px;">
+                <button class="btn btn-secondary" onclick="runSingleTaskUI(currentIdeTaskId, this); document.getElementById('taskCodeIdeModal').style.display='none';">
+                  <i class="fa-solid fa-wand-magic-sparkles"></i> Để AI Code Lại Task Này
+                </button>
+                <button class="btn btn-success" onclick="submitTaskCodeIdeUI(this)">
+                  <i class="fa-solid fa-vial-circle-check"></i> Lưu, Quét SAST & Chạy Unit Test
+                </button>
+              </div>
+            </div>
+          </div>
+        `;
+        document.body.appendChild(modal);
+      }
+
+      modal.style.display = 'flex';
+      document.getElementById('ideOutputBox').style.display = 'none';
+      const res = await fetch(`/api/projects/${currentProject.id}/tasks/${encodeURIComponent(taskId)}/code`);
+      const data = await res.json();
+      const t = data.task || {};
+      document.getElementById('ideModalTitle').innerHTML = `<i class="fa-solid fa-laptop-code" style="color:var(--primary);"></i> Live Task IDE — ${taskId}: ${t.title || ''}`;
+      document.getElementById('ideModalSub').textContent = `Chu kỳ: ${t.sprint_version || 'v1.0'} • Chế độ: ${t.action_type || 'CREATE'} • Trạng thái: ${t.status || 'PENDING'}`;
+      document.getElementById('ideSrcLabel').textContent = data.source_path || `src/${data.module_name}.py`;
+      document.getElementById('ideTestLabel').textContent = data.test_path || `tests/test_${data.module_name}.py`;
+      document.getElementById('ideSrcTextarea').value = data.source_code || `# Chưa có mã nguồn trên đĩa. Bấm "Để AI Code Lại Task Này" hoặc viết trực tiếp tại đây.\n`;
+      document.getElementById('ideTestTextarea').value = data.test_code || `import unittest\n\nclass TestModule(unittest.TestCase):\n    pass\n`;
+      document.getElementById('ideCommitNote').value = `feat(${data.module_name}): Fox cập nhật & kiểm thử trực tiếp ${taskId}`;
+    }
+
+    async function submitTaskCodeIdeUI(btn) {
+      if (!currentProject || !currentIdeTaskId) return;
+      const source_code = document.getElementById('ideSrcTextarea').value;
+      const test_code = document.getElementById('ideTestTextarea').value;
+      const commit_note = document.getElementById('ideCommitNote').value.trim();
+
+      await withLoading(btn, "Đang Lưu, Quét AST SAST & Chạy Unittest...", async () => {
+        const res = await fetch(`/api/projects/${currentProject.id}/tasks/${encodeURIComponent(currentIdeTaskId)}/code`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ source_code, test_code, commit_note })
+        });
+        if (!res.ok) throw new Error("Lỗi cập nhật code: " + (await res.text()));
+        const data = await res.json();
+        currentProject = data.project;
+        const ver = data.verification || {};
+        const outBox = document.getElementById('ideOutputBox');
+        outBox.style.display = 'block';
+        outBox.style.color = (ver.test_passed && ver.sast_passed) ? '#89d185' : '#f48771';
+        outBox.textContent = `[Unit Test: ${ver.test_passed ? 'PASSED' : 'FAILED'}] [AST SAST: ${ver.sast_passed ? 'PASSED' : 'VIOLATION'}] [Commit: #${ver.git_commit}]\n` + (ver.test_output || '');
+        renderProject();
+      });
+    }
+
+    async function runSingleTaskUI(taskId, btn) {
+      if (!currentProject) return;
+      await withLoading(btn, `Đang Code & Test ${taskId}...`, async () => {
+        const res = await fetch(`/api/projects/${currentProject.id}/tasks/${encodeURIComponent(taskId)}/run`, { method: 'POST' });
+        if (!res.ok) throw new Error("Lỗi chạy Task: " + (await res.text()));
+        currentProject = await res.json();
+        selectedVersion = null;
+        renderProject();
+      });
+    }
+
+    async function deleteSingleTaskUI(taskId, btn) {
+      if (!currentProject) return;
+      const tObj = (currentProject.wbs_tasks || []).find(t => t.task_id === taskId);
+      if (!confirm(`Xóa Task '${taskId}' (${tObj ? tObj.title : ''}) khỏi Backlog dự án?`)) return;
+      const trashFiles = (tObj && tObj.loc > 0)
+        ? confirm(`Bạn có muốn chuyển luôn file module 'src/${tObj.module_name}.py' vào Thùng rác (trash) không?\n(Bấm Cancel để giữ lại file mã nguồn trên đĩa)`)
+        : false;
+
+      await withLoading(btn, `Đang xóa ${taskId}...`, async () => {
+        const res = await fetch(`/api/projects/${currentProject.id}/tasks/${encodeURIComponent(taskId)}?trash_files=${trashFiles}`, { method: 'DELETE' });
+        if (!res.ok) throw new Error("Lỗi xóa Task: " + (await res.text()));
+        currentProject = await res.json();
+        selectedVersion = null;
+        renderProject();
+      });
+    }
+
+    async function triggerArbStressTest(btn) {
+      if (!currentProject) return;
+      await withLoading(btn, "Hội Đồng ARB Đang Phản Biện & Stress-Test...", async () => {
+        const res = await fetch(`/api/projects/${currentProject.id}/stages/${selectedPhase}/stress-test`, { method: 'POST' });
+        if (!res.ok) throw new Error("Lỗi phản biện ARB: " + (await res.text()));
+        currentProject = await res.json();
+        selectedVersion = null;
+        selectedSectionKey = null;
+        renderProject();
+      });
+    }
+
+    function exportBlueprintUI() {
+      if (!currentProject) return;
+      window.open(`/api/projects/${currentProject.id}/export-blueprint`, '_blank');
+      showToast(
+        "Đang Xuất Hồ Sơ Giải Pháp",
+        `Đã tổng hợp Executive Solution Blueprint (.md) cho dự án ${currentProject.name}!`,
+        "success"
+      );
+    }
+
+    function sanitizeMermaid(raw) {
+      if (!raw) return "";
+      let text = raw.trim();
+      text = text.replace(/^```(?:mermaid)?\s*/i, '').replace(/\s*```$/i, '').trim();
+
+      // 1. Quadrant Chart cleanup
+      if (/^quadrantChart/i.test(text)) {
+        let lines = text.split('\n');
+        let clean = [];
+        for (let line of lines) {
+          let l = line.trim();
+          if (!l) continue;
+          // Strip quotes and parentheses completely to prevent Mermaid lexer errors
+          l = l.replace(/["'()]/g, '');
+          clean.push(l);
+        }
+        return clean.join('\n');
+      }
+
+      // 2. Flowchart cleanup (graph TD / flowchart TD)
+      if (/^(?:graph|flowchart)\s+/i.test(text)) {
+        // Quote unquoted edge labels containing +, &, /, <br/>
+        text = text.replace(/-->\|([^"\|\n]*[+&/<>,][^"\|\n]*)\|/g, '-->|"$1"|');
+        text = text.replace(/---\|([^"\|\n]*[+&/<>,][^"\|\n]*)\|/g, '---|"$1"|');
+        // Quote database cylinder nodes
+        text = text.replace(/([a-zA-Z0-9_-]+)\[\(([^"\]\n]*[+&/<>,][^"\]\n]*)\)\]/g, '$1[("$2")]');
+        // Quote standard bracket nodes
+        text = text.replace(/([a-zA-Z0-9_-]+)\[([^"\]\n]*[+&/<>,][^"\]\n]*)\]/g, '$1["$2"]');
+      }
+
+      // 3. State diagram cleanup (stateDiagram / stateDiagram-v2)
+      if (/^stateDiagram/i.test(text)) {
+        // Replace invalid angle bracket combos in descriptions
+        text = text.replace(/<->/g, 'qua lại');
+        // Replace hyphens in state identifiers with underscores (e.g. HALF-OPEN -> HALF_OPEN)
+        text = text.replace(/\b([A-Z0-9]+)-([A-Z0-9]+)\b/g, '$1_$2');
+      }
+
+      return text;
+    }
+
+    async function renderMarkdownWithMermaid(mdText) {
+      const container = document.getElementById('markdownContent');
+      container.innerHTML = marked.parse(mdText || '');
+
+      if (typeof mermaid === 'undefined') return;
+
+      const blocks = container.querySelectorAll('pre code.language-mermaid');
+      if (!blocks || blocks.length === 0) return;
+
+      for (let i = 0; i < blocks.length; i++) {
+        const block = blocks[i];
+        const raw = block.textContent.trim();
+        const pre = block.parentElement;
+        const cleanCode = sanitizeMermaid(raw);
+        const chartId = 'mm_' + Math.random().toString(36).substring(2, 9);
+        const wrap = document.createElement('div');
+        wrap.className = 'mermaid-container';
+        pre.replaceWith(wrap);
+
+        try {
+          const { svg } = await mermaid.render(chartId, cleanCode);
+          wrap.innerHTML = svg;
+        } catch (err) {
+          console.warn('Mermaid render error:', err);
+          let fallbackSuccess = false;
+          if (/^graph\s+/i.test(cleanCode)) {
+            try {
+              const simpler = cleanCode.replace(/\[\("?(.*?)"?\)\]/g, '["$1"]').replace(/\|"?(.*?)"?\|/g, '');
+              const fId = 'fb_' + Math.random().toString(36).substring(2, 9);
+              const { svg: fbSvg } = await mermaid.render(fId, simpler);
+              wrap.innerHTML = fbSvg;
+              fallbackSuccess = true;
+            } catch (e2) {}
+          }
+          if (!fallbackSuccess) {
+            wrap.innerHTML = `
+              <div class="mermaid-fallback-box">
+                <div style="font-size:0.8rem; font-weight:600; color:var(--primary); margin-bottom:6px;">
+                  <i class="fa-solid fa-diagram-project"></i> Sơ đồ luồng (Mermaid Code):
+                </div>
+                <pre style="background:#f9f9f9; padding:12px; border-radius:6px; font-size:0.78rem; text-align:left; overflow-x:auto; border:1px solid var(--border-subtle);"><code>${cleanCode}</code></pre>
+              </div>
+            `;
+          }
+        }
+      }
+
+      // Syntax highlight code blocks
+      highlightCodeBlocks();
+    }
+
+    function highlightCodeBlocks() {
+      if (typeof hljs === 'undefined') return;
+      const container = document.getElementById('markdownContent');
+      const blocks = container.querySelectorAll('pre code');
+
+      blocks.forEach(block => {
+        if (block.classList.contains('language-mermaid')) return;
+
+        hljs.highlightElement(block);
+
+        const pre = block.parentElement;
+        if (pre && !pre.querySelector('.code-header-bar')) {
+          let lang = 'CODE';
+          block.classList.forEach(cls => {
+            if (cls.startsWith('language-')) {
+              lang = cls.replace('language-', '').toUpperCase();
+            }
+          });
+
+          const headerBar = document.createElement('div');
+          headerBar.className = 'code-header-bar';
+          headerBar.innerHTML = `
+            <span><i class="fa-solid fa-code"></i> ${lang}</span>
+            <button class="code-copy-btn" onclick="copyCode(this)"><i class="fa-regular fa-copy"></i> Sao chép</button>
+          `;
+          pre.insertBefore(headerBar, pre.firstChild);
+        }
+      });
+    }
+
+    function copyCode(btn) {
+      const pre = btn.closest('pre');
+      const code = pre.querySelector('code');
+      if (code) {
+        navigator.clipboard.writeText(code.innerText).then(() => {
+          const orig = btn.innerHTML;
+          btn.innerHTML = `<i class="fa-solid fa-check"></i> Đã chép!`;
+          btn.style.color = 'var(--success)';
+          setTimeout(() => {
+            btn.innerHTML = orig;
+            btn.style.color = '';
+          }, 2000);
+        });
+      }
+    }
+
+    function renderReview(rev) {
+      document.getElementById('reviewScore').textContent = rev.overall_score || '--';
+      const verd = document.getElementById('reviewVerdict');
+      verd.textContent = rev.verdict === 'APPROVED' ? 'ĐẠT CHUẨN' : 'CẦN HIỆU CHỈNH';
+      verd.className = `verdict-tag ${rev.verdict}`;
+
+      // Criteria Bars
+      const critBox = document.getElementById('criteriaContainer');
+      critBox.innerHTML = '';
+      const scores = rev.scores || {};
+      for (const [key, val] of Object.entries(scores)) {
+        const item = document.createElement('div');
+        item.className = 'crit-item';
+        item.innerHTML = `
+          <div class="crit-label">
+            <span>${formatCriteriaName(key)}</span>
+            <b>${val}/10</b>
+          </div>
+          <div class="progress-bar">
+            <div class="progress-fill" style="width: ${val * 10}%;"></div>
+          </div>
+        `;
+        critBox.appendChild(item);
+      }
+
+      // Critique List
+      const cl = document.getElementById('critiqueList');
+      cl.innerHTML = '';
+      const crits = rev.critique_points || [];
+      if (crits.length === 0) {
+        cl.innerHTML = '<li style="color:var(--success); border-left-color: var(--success);"><i class="fa-solid fa-check"></i> Không có điểm thiếu sót nào!</li>';
+      } else {
+        crits.forEach(c => {
+          const li = document.createElement('li');
+          li.textContent = c;
+          cl.appendChild(li);
+        });
+      }
+
+      // Recs List
+      const rl = document.getElementById('recsList');
+      rl.innerHTML = '';
+      const recs = rev.recommendations || [];
+      if (recs.length === 0) {
+        rl.innerHTML = '<li>Tiêu chuẩn được duy trì.</li>';
+      } else {
+        recs.forEach(r => {
+          const li = document.createElement('li');
+          li.textContent = r;
+          rl.appendChild(li);
+        });
+      }
+    }
+
+    function renderEmptyReview() {
+      document.getElementById('reviewScore').textContent = '--';
+      const verd = document.getElementById('reviewVerdict');
+      verd.textContent = 'CHƯA CÓ BẢN REVIEW';
+      verd.className = 'verdict-tag';
+      document.getElementById('criteriaContainer').innerHTML = '<span style="font-size:0.8rem; color:var(--text-secondary);">Chưa có dữ liệu đánh giá</span>';
+      document.getElementById('critiqueList').innerHTML = '<li>Chưa có phản hồi.</li>';
+      document.getElementById('recsList').innerHTML = '<li>Chưa có khuyến nghị.</li>';
+    }
+
+    function formatCriteriaName(k) {
+      const map = {
+        completeness: "Độ hoàn thiện (Completeness)",
+        feasibility: "Tính khả thi (Feasibility)",
+        security: "Bảo mật nguồn (Security)",
+        clarity: "Độ rõ ràng & AC (Clarity)",
+        scalability: "Khả năng mở rộng (Scalability)",
+        resiliency: "Độ kiên cố (Resiliency)",
+        task_coverage: "Bao phủ yêu cầu (Coverage)",
+        estimation_clarity: "Định lượng Points (Estimation)",
+        dependency_mapping: "Phụ thuộc logic (Dependencies)",
+        test_pass_rate: "Tỷ lệ test pass",
+        code_quality: "Chất lượng mã nguồn",
+        circuit_safety: "An toàn Circuit Breaker"
+      };
+      return map[k] || k;
+    }
+
+    // Toast Notifications
+    function showToast(title, message, type = 'info', duration = 4500) {
+      const container = document.getElementById('toastContainer');
+      const toast = document.createElement('div');
+      toast.className = `toast-card toast-${type}`;
+      
+      const iconMap = {
+        info: 'fa-circle-info',
+        success: 'fa-circle-check',
+        warning: 'fa-triangle-exclamation',
+        error: 'fa-circle-xmark'
+      };
+      
+      toast.innerHTML = `
+        <div class="toast-icon"><i class="fa-solid ${iconMap[type] || 'fa-info'}"></i></div>
+        <div class="toast-content">
+          <div class="toast-title">${title}</div>
+          <div class="toast-msg">${message}</div>
+        </div>
+      `;
+      container.appendChild(toast);
+
+      setTimeout(() => {
+        toast.classList.add('fade-out');
+        setTimeout(() => toast.remove(), 350);
+      }, duration);
+
+      // Web Notification API (Browser push) if granted
+      if (window.Notification && Notification.permission === 'granted') {
+        try { new Notification(title, { body: message }); } catch (e) {}
+      }
+    }
+
+    // Activity HUD & Live Polling
+    let activityInterval = null;
+
+    function pollActivity() {
+      if (!currentProject) return;
+      fetch(`/api/projects/${currentProject.id}/activity`)
+        .then(r => r.json())
+        .then(act => {
+          const hud = document.getElementById('activityHud');
+          if (act.active) {
+            hud.style.display = 'flex';
+            document.getElementById('hudTaskName').textContent = act.task_name || 'Đang thực thi...';
+            document.getElementById('hudPercent').textContent = `${act.percent || 0}%`;
+            document.getElementById('hudAgent').textContent = `${act.agent || 'AI'}:`;
+            document.getElementById('hudStepTitle').textContent = act.step_title || 'Đang xử lý...';
+            document.getElementById('hudProgressFill').style.width = `${act.percent || 0}%`;
+          } else {
+            if (hud.style.display === 'flex') {
+              document.getElementById('hudPercent').textContent = '100%';
+              document.getElementById('hudStepTitle').textContent = act.step_title || 'Hoàn tất!';
+              document.getElementById('hudProgressFill').style.width = '100%';
+              setTimeout(() => {
+                hud.style.display = 'none';
+              }, 3000);
+            }
+          }
+        })
+        .catch(() => {});
+    }
+
+    function startActivityPolling() {
+      if (activityInterval) clearInterval(activityInterval);
+      pollActivity();
+      activityInterval = setInterval(pollActivity, 1200);
+    }
+
+    function stopActivityPolling() {
+      if (activityInterval) {
+        clearInterval(activityInterval);
+        activityInterval = null;
+      }
+      pollActivity();
+    }
+
+    // Universal Button Loading Helper
+    async function withLoading(btn, loadingText, asyncFn) {
+      if (!btn) return asyncFn();
+      const origHtml = btn.innerHTML;
+      btn.disabled = true;
+      btn.classList.add('is-loading');
+      btn.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> ${loadingText}`;
+
+      showToast("Tác Vụ Bắt Đầu", loadingText, "info", 3000);
+      startActivityPolling();
+
+      try {
+        const result = await asyncFn();
+        showToast("Hoàn Tất Thành Công", "Dữ liệu và trạng thái đã được đồng bộ chuẩn mực!", "success", 4000);
+        return result;
+      } catch (err) {
+        console.error(err);
+        showToast("Có Lỗi Xảy Ra", err.message || "Tác vụ gặp sự cố, vui lòng thử lại.", "error", 5000);
+        throw err;
+      } finally {
+        btn.disabled = false;
+        btn.classList.remove('is-loading');
+        btn.innerHTML = origHtml;
+        stopActivityPolling();
+      }
+    }
+
+    function renderGateFooter() {
+          const gateLabel = document.getElementById('gateLabel');
+          const gateActions = document.querySelector('.gate-actions');
+          const stageId = selectedPhase;
+          const wf = currentProject.workflow || { current_stage: 1, status: 'RUNNING', gates: {} };
+          const gates = wf.gates || {};
+
+          gateActions.innerHTML = '';
+
+          if (stageId === 2) {
+            // Gate 1: PRD Approval
+            const g1 = gates.gate_1 || { status: 'PENDING' };
+            gateLabel.innerHTML = `<i class="fa-solid fa-stamp" style="color:var(--primary); font-size:1.1rem; margin-right:8px;"></i> <span><b>Gate 1 (PRD Approval):</b> Trạng thái: <span class="badge ${g1.status === 'APPROVED' ? 'badge-success' : 'badge-warning'}">${g1.status}</span></span>`;
+            if (g1.status === 'APPROVED') {
+              gateActions.innerHTML = `
+                <button class="btn btn-primary" onclick="triggerRunStage(this)"><i class="fa-solid fa-arrows-rotate"></i> Chạy Lại Thẩm Định</button>
+                <button class="btn btn-success" onclick="triggerAdvanceStage(this)"><i class="fa-solid fa-arrow-right"></i> Tiến Sang Giai Đoạn 03 (Kiến Trúc)</button>
+              `;
+            } else {
+              gateActions.innerHTML = `
+                <button class="btn btn-danger" style="background:#d13438; color:white; border:none;" onclick="submitGateDecision('gate_1', 'REJECTED', this)"><i class="fa-solid fa-xmark"></i> Từ Chối</button>
+                <button class="btn btn-secondary" onclick="submitGateDecision('gate_1', 'CHANGES_REQUESTED', this)"><i class="fa-solid fa-pen"></i> Yêu Cầu Sửa</button>
+                <button class="btn btn-success" onclick="submitGateDecision('gate_1', 'APPROVED', this)"><i class="fa-solid fa-signature"></i> Ký Duyệt Gate 1 (Fox)</button>
+              `;
+            }
+          } else if (stageId === 3) {
+            // Gate 2: Architecture Approval
+            const g2 = gates.gate_2 || { status: 'PENDING' };
+            gateLabel.innerHTML = `<i class="fa-solid fa-shield-cat" style="color:var(--primary); font-size:1.1rem; margin-right:8px;"></i> <span><b>Gate 2 (Architecture Approval):</b> Trạng thái: <span class="badge ${g2.status === 'APPROVED' ? 'badge-success' : 'badge-warning'}">${g2.status}</span></span>`;
+            if (g2.status === 'APPROVED') {
+              gateActions.innerHTML = `
+                <button class="btn btn-primary" onclick="triggerRunStage(this)"><i class="fa-solid fa-arrows-rotate"></i> Chạy Lại Thẩm Định</button>
+                <button class="btn btn-success" onclick="triggerAdvanceStage(this)"><i class="fa-solid fa-arrow-right"></i> Tiến Sang Giai Đoạn 04 (Planning)</button>
+              `;
+            } else {
+              gateActions.innerHTML = `
+                <button class="btn btn-danger" style="background:#d13438; color:white; border:none;" onclick="submitGateDecision('gate_2', 'REJECTED', this)"><i class="fa-solid fa-xmark"></i> Từ Chối</button>
+                <button class="btn btn-secondary" onclick="submitGateDecision('gate_2', 'CHANGES_REQUESTED', this)"><i class="fa-solid fa-pen"></i> Yêu Cầu Sửa</button>
+                <button class="btn btn-success" onclick="submitGateDecision('gate_2', 'APPROVED', this)"><i class="fa-solid fa-signature"></i> Ký Duyệt Gate 2 (Fox)</button>
+              `;
+            }
+          } else if (stageId === 7) {
+            // Gate 3: Release Approval
+            const g3 = gates.gate_3 || { status: 'PENDING' };
+            gateLabel.innerHTML = `<i class="fa-solid fa-rocket" style="color:var(--primary); font-size:1.1rem; margin-right:8px;"></i> <span><b>Gate 3 (Release Approval):</b> Trạng thái: <span class="badge ${g3.status === 'APPROVED' ? 'badge-success' : 'badge-warning'}">${g3.status}</span></span>`;
+            if (g3.status === 'APPROVED') {
+              gateActions.innerHTML = `
+                <button class="btn btn-success" onclick="triggerAdvanceStage(this)"><i class="fa-solid fa-cloud-arrow-up"></i> Triển Khai Sang Giai Đoạn 08 (Deploy)</button>
+              `;
+            } else {
+              gateActions.innerHTML = `
+                <button class="btn btn-danger" style="background:#d13438; color:white; border:none;" onclick="submitGateDecision('gate_3', 'REJECTED', this)"><i class="fa-solid fa-xmark"></i> Từ Chối Phát Hành</button>
+                <button class="btn btn-secondary" onclick="submitGateDecision('gate_3', 'CHANGES_REQUESTED', this)"><i class="fa-solid fa-rotate-left"></i> Yêu Cầu Sửa</button>
+                <button class="btn btn-success" onclick="submitGateDecision('gate_3', 'APPROVED', this)"><i class="fa-solid fa-signature"></i> Ký Duyệt Phát Hành (Fox)</button>
+              `;
+            }
+          } else {
+            const stInfo = STAGES[stageId - 1];
+            gateLabel.innerHTML = `<i class="fa-solid fa-circle-check" style="color:var(--primary); font-size:1.1rem; margin-right:8px;"></i> <span><b>Giai đoạn ${stInfo.name}:</b> ${stInfo.desc}</span>`;
+            gateActions.innerHTML = `
+              <button class="btn btn-primary" onclick="triggerRunStage(this)"><i class="fa-solid fa-play"></i> Thực Thi ${stInfo.name}</button>
+              <button class="btn btn-success" onclick="triggerAdvanceStage(this)"><i class="fa-solid fa-arrow-right"></i> Tiến Bước Kế Tiếp</button>
+            `;
+          }
+        }
+
+        function renderAuditLog() {
+          const at = document.getElementById('auditTimeline');
+          at.innerHTML = '';
+          const logs = (currentProject && currentProject.audit_log) || [];
+          logs.slice().reverse().forEach(l => {
+            const item = document.createElement('div');
+            item.className = 'audit-item';
+            const hashBadge = l.entry_hash
+              ? `<span class="badge" style="background:#eef2f7; color:#004578; font-family:monospace; font-size:0.72rem;" title="Prev: ${l.prev_hash || ''} -> Hash: ${l.entry_hash}"><i class="fa-solid fa-link"></i> ${l.entry_hash.slice(0, 10)}</span>`
+              : '';
+            item.innerHTML = `
+              <span class="audit-time">${(l.timestamp || '').slice(11, 19)}</span>
+              <span class="audit-actor">${l.actor}</span>
+              <span class="audit-action">${l.action}</span>
+              <span style="flex:1;">${l.details}</span>
+              ${hashBadge}
+            `;
+            at.appendChild(item);
+          });
+        }
+
+        async function verifyAuditChainUI(btn) {
+          if (!currentProject) return;
+          await withLoading(btn, "Đang Xác Thực...", async () => {
+            const res = await fetch(`/api/projects/${currentProject.id}/audit/verify`);
+            const data = await res.json();
+            if (data.valid) {
+              showToast(
+                "Chuỗi Kiểm Toán Toàn Vẹn (VALID)",
+                `Đã xác thực ${data.entries_checked} bản ghi nối chuỗi SHA-256 trên SQLite WAL. Head Hash: ${data.head_hash.slice(0, 16)}...`,
+                "success"
+              );
+            } else {
+              showToast(
+                "Cảnh Báo Toàn Vẹn Kiểm Toán!",
+                `Phát hiện sai lệch mã băm tại bản ghi #${data.tampered_seq_id}!`,
+                "warning"
+              );
+            }
+          });
+        }
+
+        async function openWorkspaceModal() {
+          if (!currentProject) return;
+          let modal = document.getElementById('workspaceModal');
+          if (!modal) {
+            modal = document.createElement('div');
+            modal.id = 'workspaceModal';
+            modal.className = 'modal-overlay';
+            modal.innerHTML = `
+              <div class="modal-card" style="width: 960px; max-width: 94vw; max-height: 86vh; display: flex; flex-direction: column; gap: 14px;">
+                <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid var(--border-subtle); padding-bottom:10px;">
+                  <div>
+                    <h3 style="font-size:1.1rem; font-weight:600;"><i class="fa-solid fa-folder-tree" style="color:var(--primary);"></i> Isolated Git Workspace & Code Explorer</h3>
+                    <div id="wsPathLabel" style="font-size:0.78rem; color:var(--text-secondary); font-family:monospace; margin-top:2px;"></div>
+                  </div>
+                  <button class="btn btn-secondary" onclick="document.getElementById('workspaceModal').style.display='none'">Đóng</button>
+                </div>
+                <div class="ws-explorer-grid">
+                  <div class="ws-sidebar">
+                    <div>
+                      <div style="font-size:0.8rem; font-weight:700; color:var(--text-secondary); margin-bottom:6px;">FILES TRONG WORKSPACE</div>
+                      <div id="wsFileList" style="display:flex; flex-direction:column; gap:4px;"></div>
+                    </div>
+                    <div>
+                      <div style="font-size:0.8rem; font-weight:700; color:var(--text-secondary); margin-bottom:6px;">LỊCH SỬ GIT COMMIT</div>
+                      <div id="wsGitLog" style="display:flex; flex-direction:column; gap:6px; font-size:0.78rem;"></div>
+                    </div>
+                  </div>
+                  <div style="display:flex; flex-direction:column; overflow:hidden; background:#1e1e1e; color:#d4d4d4; border-radius:8px; padding:12px;">
+                    <div id="wsActiveFileHeader" style="font-size:0.8rem; font-family:monospace; color:#9cdcfe; border-bottom:1px solid #333; padding-bottom:8px; margin-bottom:8px;">Chọn một file bên trái để xem mã nguồn thực tế</div>
+                    <pre id="wsFileContent" style="flex:1; overflow:auto; font-family:'JetBrains Mono', monospace; font-size:0.82rem; line-height:1.5; margin:0; white-space:pre;"></pre>
+                  </div>
+                </div>
+              </div>
+            `;
+            document.body.appendChild(modal);
+          }
+          modal.style.display = 'flex';
+          const res = await fetch(`/api/projects/${currentProject.id}/workspace`);
+          const data = await res.json();
+          document.getElementById('wsPathLabel').textContent = data.workspace_path || '';
+          const fileListEl = document.getElementById('wsFileList');
+          fileListEl.innerHTML = '';
+          (data.files || []).forEach((f, idx) => {
+            const btn = document.createElement('button');
+            btn.className = 'btn btn-secondary';
+            btn.style.cssText = 'justify-content:space-between; padding:6px 10px; font-size:0.8rem; font-family:monospace; text-align:left;';
+            btn.innerHTML = `<span><i class="fa-regular fa-file-code" style="color:var(--primary); margin-right:6px;"></i>${f.path}</span><span style="color:var(--text-tertiary); font-size:0.72rem;">${f.size_bytes}B</span>`;
+            btn.onclick = () => loadWorkspaceFile(f.path);
+            fileListEl.appendChild(btn);
+            if (idx === 0) loadWorkspaceFile(f.path);
+          });
+          const gitEl = document.getElementById('wsGitLog');
+          gitEl.innerHTML = '';
+          (data.git_log || []).forEach(c => {
+            const row = document.createElement('div');
+            row.style.cssText = 'padding:6px 8px; background:#f8f9fa; border-radius:6px; border:1px solid var(--border-subtle);';
+            row.innerHTML = `<div style="font-family:monospace; font-weight:700; color:var(--primary);">#${c.hash} <span style="font-weight:400; color:var(--text-tertiary);">(${c.date})</span></div><div style="color:var(--text-main); margin-top:2px;">${c.message}</div>`;
+            gitEl.appendChild(row);
+          });
+        }
+
+        async function loadWorkspaceFile(relPath) {
+          if (!currentProject) return;
+          const res = await fetch(`/api/projects/${currentProject.id}/workspace/file?path=${encodeURIComponent(relPath)}`);
+          if (!res.ok) return;
+          const data = await res.json();
+          document.getElementById('wsActiveFileHeader').textContent = `${data.path} (${data.size_bytes} bytes)`;
+          document.getElementById('wsFileContent').textContent = data.content;
+        }
+
+        // API Actions with 9 Stages and Gate Control
+        async function triggerRunStage(btn) {
+          if (!currentProject) return;
+          await withLoading(btn, "Đang Thực Thi & Thẩm Định Giai Đoạn...", async () => {
+            const res = await fetch(`/api/projects/${currentProject.id}/stages/${selectedPhase}/run`, { method: 'POST' });
+            if (!res.ok) throw new Error("Lỗi thực thi: " + (await res.text()));
+            currentProject = await res.json();
+            renderProject();
+          });
+        }
+
+        async function triggerAdvanceStage(btn) {
+          if (!currentProject) return;
+          await withLoading(btn, "Đang Chuyển Tiếp Bước Kế...", async () => {
+            const res = await fetch(`/api/projects/${currentProject.id}/stages/advance`, { method: 'POST' });
+            if (!res.ok) {
+              const err = await res.json();
+              throw new Error(err.detail || "Không thể chuyển bước");
+            }
+            currentProject = await res.json();
+            selectedPhase = (currentProject.workflow && currentProject.workflow.current_stage) || selectedPhase;
+            renderProject();
+          });
+        }
+
+        function getActiveActorInfo() {
+          const sel = document.getElementById('activeRoleSelector');
+          const raw = (sel && sel.value) ? sel.value : 'Fox|CTO';
+          const [actor_name, actor_role] = raw.split('|');
+          return { actor_name: actor_name || 'Fox', actor_role: actor_role || 'CTO' };
+        }
+
+        async function submitGateDecision(gateKey, decision, btn) {
+          if (!currentProject) return;
+          const { actor_name, actor_role } = getActiveActorInfo();
+          const comment = prompt(
+            `[${actor_name} - Vai trò: ${actor_role}] Nhập ghi chú cho quyết định ${decision} tại ${gateKey.toUpperCase()}:`,
+            decision === 'APPROVED' ? `Đã thẩm định và ký duyệt theo thẩm quyền ${actor_role}.` : 'Yêu cầu điều chỉnh bổ sung.'
+          );
+          if (comment === null) return;
+
+          let gate_pin = '2026';
+          if (decision === 'APPROVED') {
+            const inputPin = prompt(`🔐 Nhập mã PIN chữ ký số Gate Approval cho ${actor_name} (${actor_role}):`, '2026');
+            if (inputPin === null) return;
+            gate_pin = inputPin.trim();
+          }
+
+          await withLoading(btn, `Đang xử lý ${decision} (${actor_role})...`, async () => {
+            const res = await fetch(`/api/projects/${currentProject.id}/gates/${gateKey}/decision`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ decision, comment, actor_name, actor_role, gate_pin })
+            });
+            if (!res.ok) {
+              let errMsg = await res.text();
+              try { errMsg = JSON.parse(errMsg).detail || errMsg; } catch(e) {}
+              throw new Error(errMsg);
+            }
+            currentProject = await res.json();
+            selectedPhase = (currentProject.workflow && currentProject.workflow.current_stage) || selectedPhase;
+            renderProject();
+          });
+        }
+
+        async function resetCircuitBreaker(btn) {
+          if (!currentProject) return;
+          await withLoading(btn, "Đang Reset...", async () => {
+            const res = await fetch(`/api/projects/${currentProject.id}/circuit-breaker/reset`, { method: 'POST' });
+            currentProject = await res.json();
+            renderProject();
+          });
+        }
+
+    // Modals
+    function openNewProjectModal() {
+      document.getElementById('newProjectModal').style.display = 'flex';
+    }
+    function closeNewProjectModal() {
+      document.getElementById('newProjectModal').style.display = 'none';
+    }
+    async function submitNewProject(btn) {
+      const name = document.getElementById('npName').value.trim();
+      const idea = document.getElementById('npIdea').value.trim();
+      const type = document.getElementById('npType').value;
+      const privacy = document.getElementById('npPrivacy').checked;
+      const existing_repo_path = (document.getElementById('npRepoPath') && document.getElementById('npRepoPath').value.trim()) || '';
+      const in_place_repo = !!(document.getElementById('npInPlaceRepo') && document.getElementById('npInPlaceRepo').checked);
+      const tech_stack = (document.getElementById('npTechStack') && document.getElementById('npTechStack').value) || 'python-fastapi';
+      const test_command = (document.getElementById('npTestCommand') && document.getElementById('npTestCommand').value.trim()) || '';
+      const strict_production_mode = !!(document.getElementById('npStrictMode') && document.getElementById('npStrictMode').checked);
+
+      if (!name || !idea) {
+        showToast("Thiếu thông tin", "Vui lòng nhập đầy đủ tên và ý tưởng dự án!", "warning");
+        return;
+      }
+
+      await withLoading(btn || document.getElementById('btnSubmitNewProject'), "Đang Khởi Tạo & Kích Hoạt AI Agents...", async () => {
+        const res = await fetch('/api/projects', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name,
+            idea,
+            project_type: type,
+            privacy_mode: privacy,
+            existing_repo_path,
+            in_place_repo,
+            tech_stack,
+            test_command,
+            strict_production_mode
+          })
+        });
+        if (!res.ok) throw new Error("Lỗi khởi tạo dự án: " + (await res.text()));
+        const newProj = await res.json();
+        closeNewProjectModal();
+        await fetchProjects();
+        loadProject(newProj.id);
+      });
+    }
+
+    async function openProductionSettingsModal() {
+      if (!currentProject) return;
+      let modal = document.getElementById('productionSettingsModal');
+      if (!modal) {
+        modal = document.createElement('div');
+        modal.id = 'productionSettingsModal';
+        modal.className = 'modal-overlay';
+        modal.innerHTML = `
+          <div class="modal-card" style="width: 780px; max-width: 95vw; max-height: 88vh; overflow-y: auto; display: flex; flex-direction: column; gap: 14px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid var(--border-subtle); padding-bottom:10px;">
+              <div>
+                <h3 style="font-size:1.12rem; font-weight:600;"><i class="fa-solid fa-sliders" style="color:#d83b01;"></i> Cấu Hình Production, Multi-Stack & Quản Trị Nhánh Git</h3>
+                <div id="prodModalSub" style="font-size:0.78rem; color:var(--text-secondary); font-family:monospace; margin-top:2px;"></div>
+              </div>
+              <button class="btn btn-secondary" onclick="document.getElementById('productionSettingsModal').style.display='none'">Đóng</button>
+            </div>
+
+            <div style="display:grid; grid-template-columns: 1fr 1fr; gap:12px;">
+              <div class="form-group">
+                <label>Tech Stack Dự Án</label>
+                <select id="psTechStack" class="form-control">
+                  <option value="python-fastapi">Python 3.12 / FastAPI / SQLite-Postgres</option>
+                  <option value="node-typescript">Node.js / TypeScript / NestJS / Next.js</option>
+                  <option value="golang-gin">Golang / Gin / GORM Microservice</option>
+                  <option value="rust-axum">Rust / Axum / Tokio High-Perf</option>
+                  <option value="polyglot-enterprise">Polyglot Enterprise Monorepo</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label>Lệnh Chạy Test Tùy Chỉnh (Stage 06 QA Runner)</label>
+                <input type="text" id="psTestCommand" class="form-control" placeholder="Mặc định: python3 -m unittest (hoặc pytest -v, npm test)">
+              </div>
+            </div>
+
+            <div style="display:flex; gap:20px; flex-wrap:wrap; background:#f8fafd; padding:10px 14px; border-radius:8px; border:1px solid var(--border-subtle);">
+              <label style="display:flex; align-items:center; gap:8px; font-size:0.84rem; cursor:pointer;">
+                <input type="checkbox" id="psStrictMode" style="width:17px; height:17px;">
+                <span><b>Strict Production Mode:</b> Cấm sinh code mẫu fallback khi LLM lỗi (báo <code>FAILED</code> trung thực)</span>
+              </label>
+              <label style="display:flex; align-items:center; gap:8px; font-size:0.84rem; cursor:pointer;">
+                <input type="checkbox" id="psPrivacyMode" style="width:17px; height:17px;">
+                <span><b>Source Privacy Shield:</b> Ẩn thông tin nhạy cảm khi gọi Cloud LLM</span>
+              </label>
+            </div>
+
+            <div style="display:flex; justify-content:flex-end;">
+              <button class="btn btn-primary" onclick="saveProductionSettingsUI(this)"><i class="fa-solid fa-floppy-disk"></i> Lưu Cấu Hình Production</button>
+            </div>
+
+            <hr style="border:none; border-top:1px solid var(--border-subtle); margin:2px 0;">
+
+            <h4 style="font-size:0.95rem; font-weight:700; margin:0;"><i class="fa-solid fa-code-branch" style="color:#107c41;"></i> Quản Trị Nhánh Git (Branching) & Đồng Bộ Remote (GitHub / GitLab)</h4>
+            <div style="display:grid; grid-template-columns: 1fr 1fr; gap:12px;">
+              <div class="form-group">
+                <label>Nhánh Hiện Tại & Danh Sách Nhánh (Branches)</label>
+                <div style="display:flex; gap:8px;">
+                  <select id="psBranchSelect" class="form-control" style="flex:1;"></select>
+                  <button class="btn btn-secondary" onclick="switchGitBranchUI(false, this)"><i class="fa-solid fa-right-left"></i> Chuyển Nhánh</button>
+                </div>
+              </div>
+              <div class="form-group">
+                <label>Tạo & Chuyển Sang Nhánh Mới (Feature / Sprint Branch)</label>
+                <div style="display:flex; gap:8px;">
+                  <input type="text" id="psNewBranchInput" class="form-control" style="flex:1;" placeholder="VD: feat/TSK-05 hoặc sprint/v1.2">
+                  <button class="btn btn-success" onclick="switchGitBranchUI(true, this)"><i class="fa-solid fa-plus"></i> Tạo Nhánh</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="form-group">
+              <label>Git Remote Origin URL (GitHub / GitLab / Gitea của Công ty)</label>
+              <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                <input type="text" id="psRemoteUrl" class="form-control" style="flex:1; font-family:monospace;" placeholder="VD: git@github.com:my-org/my-repo.git hoặc https://gitlab.com/org/repo.git">
+                <button class="btn btn-secondary" onclick="syncGitRemoteUI('status', this)"><i class="fa-solid fa-link"></i> Lưu Remote</button>
+                <button class="btn btn-secondary" onclick="syncGitRemoteUI('pull', this)"><i class="fa-solid fa-cloud-arrow-down" style="color:var(--primary);"></i> Git Pull</button>
+                <button class="btn btn-primary" onclick="syncGitRemoteUI('push', this)"><i class="fa-solid fa-cloud-arrow-up"></i> Git Push</button>
+              </div>
+            </div>
+            <div id="psGitStatusBox" style="font-family:'JetBrains Mono', monospace; font-size:0.78rem; background:#1e1e1e; color:#d4d4d4; padding:10px 12px; border-radius:6px; white-space:pre-wrap;">Đang tải trạng thái Git...</div>
+          </div>
+        `;
+        document.body.appendChild(modal);
+      }
+      modal.style.display = 'flex';
+      document.getElementById('psTechStack').value = currentProject.tech_stack || 'python-fastapi';
+      document.getElementById('psTestCommand').value = currentProject.test_command || '';
+      document.getElementById('psStrictMode').checked = !!currentProject.strict_production_mode;
+      document.getElementById('psPrivacyMode').checked = currentProject.privacy_mode !== false;
+
+      const gitRes = await fetch(`/api/projects/${currentProject.id}/git`);
+      const gitData = await gitRes.json();
+      document.getElementById('prodModalSub').textContent = `Workspace: ${gitData.workspace_path} • Chế độ: ${gitData.in_place_repo ? 'IN-PLACE REPO (Trực tiếp)' : 'SANDBOX REPO'} • Nhánh: ${gitData.current_branch}`;
+      const bSel = document.getElementById('psBranchSelect');
+      bSel.innerHTML = '';
+      (gitData.branches || [gitData.current_branch]).forEach(b => {
+        const opt = document.createElement('option');
+        opt.value = b;
+        opt.textContent = b === gitData.current_branch ? `${b} (current)` : b;
+        if (b === gitData.current_branch) opt.selected = true;
+        bSel.appendChild(opt);
+      });
+      document.getElementById('psRemoteUrl').value = (gitData.remotes && gitData.remotes.origin) || '';
+      document.getElementById('psGitStatusBox').textContent = `Branch: ${gitData.current_branch} | Dirty files: ${(gitData.dirty_files || []).length}\nRemotes: ${JSON.stringify(gitData.remotes || {})}`;
+    }
+
+    async function saveProductionSettingsUI(btn) {
+      if (!currentProject) return;
+      const { actor_name, actor_role } = getActiveActorInfo();
+      const payload = {
+        tech_stack: document.getElementById('psTechStack').value,
+        test_command: document.getElementById('psTestCommand').value.trim(),
+        strict_production_mode: document.getElementById('psStrictMode').checked,
+        privacy_mode: document.getElementById('psPrivacyMode').checked,
+        actor: `${actor_name} (${actor_role})`
+      };
+      await withLoading(btn, "Đang Lưu Cấu Hình Production...", async () => {
+        const res = await fetch(`/api/projects/${currentProject.id}/settings`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        if (!res.ok) throw new Error(await res.text());
+        currentProject = await res.json();
+        renderProject();
+      });
+    }
+
+    async function switchGitBranchUI(createNew, btn) {
+      if (!currentProject) return;
+      const { actor_name, actor_role } = getActiveActorInfo();
+      const branch_name = createNew
+        ? document.getElementById('psNewBranchInput').value.trim()
+        : document.getElementById('psBranchSelect').value;
+      if (!branch_name) {
+        showToast("Thiếu tên nhánh", "Vui lòng nhập tên nhánh Git!", "warning");
+        return;
+      }
+      await withLoading(btn, `Đang chuyển nhánh ${branch_name}...`, async () => {
+        const res = await fetch(`/api/projects/${currentProject.id}/git/branch`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ branch_name, create_new: createNew, actor: `${actor_name} (${actor_role})` })
+        });
+        if (!res.ok) throw new Error(await res.text());
+        const data = await res.json();
+        currentProject = data.project;
+        document.getElementById('psNewBranchInput').value = '';
+        await openProductionSettingsModal();
+        renderProject();
+      });
+    }
+
+    async function syncGitRemoteUI(action, btn) {
+      if (!currentProject) return;
+      const { actor_name, actor_role } = getActiveActorInfo();
+      const remote_url = document.getElementById('psRemoteUrl').value.trim();
+      await withLoading(btn, `Đang thực thi Git Remote (${action})...`, async () => {
+        const res = await fetch(`/api/projects/${currentProject.id}/git/remote`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ remote_url, action, actor: `${actor_name} (${actor_role})` })
+        });
+        if (!res.ok) throw new Error(await res.text());
+        const data = await res.json();
+        currentProject = data.project;
+        document.getElementById('psGitStatusBox').textContent = `[${action.toUpperCase()}] Branch: ${data.git.branch}\nOutput: ${data.git.output}`;
+        renderProject();
+      });
+    }
+
+    async function deleteCurrentProjectUI(btn) {
+      if (!currentProject) return;
+      if (currentProject.id === 'aisdo') {
+        showToast("Dự Án Hệ Thống", "Không thể xóa dự án lõi AISDO Flagship!", "warning");
+        return;
+      }
+      if (!confirm(`Chuyển dự án '${currentProject.name}' (${currentProject.id}) vào thùng rác an toàn (trash)?`)) return;
+      await withLoading(btn, "Đang Chuyển Vào Trash...", async () => {
+        const res = await fetch(`/api/projects/${currentProject.id}`, { method: 'DELETE' });
+        if (!res.ok) throw new Error("Không thể xóa dự án: " + (await res.text()));
+        currentProject = null;
+        await fetchProjects();
+      });
+    }
+
+    async function openVersionDiffModal() {
+      if (!currentProject) return;
+      let modal = document.getElementById('versionDiffModal');
+      if (!modal) {
+        modal = document.createElement('div');
+        modal.id = 'versionDiffModal';
+        modal.className = 'modal-overlay';
+        modal.innerHTML = `
+          <div class="modal-card" style="width: 980px; max-width: 95vw; max-height: 88vh; display: flex; flex-direction: column; gap: 12px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid var(--border-subtle); padding-bottom:10px;">
+              <div>
+                <h3 style="font-size:1.1rem; font-weight:600;"><i class="fa-solid fa-code-compare" style="color:var(--success);"></i> So Sánh Thay Đổi Giữa Các Phiên Bản Tài Liệu (Visual Diff)</h3>
+                <div id="diffMetaLabel" style="font-size:0.8rem; color:var(--text-secondary); margin-top:2px;"></div>
+              </div>
+              <button class="btn btn-secondary" onclick="document.getElementById('versionDiffModal').style.display='none'">Đóng</button>
+            </div>
+            <div id="diffBodyBox" style="flex:1; overflow:auto; background:#1e1e1e; color:#d4d4d4; border-radius:8px; padding:14px; font-family:'JetBrains Mono', monospace; font-size:0.82rem; line-height:1.55;"></div>
+          </div>
+        `;
+        document.body.appendChild(modal);
+      }
+      modal.style.display = 'flex';
+      const res = await fetch(`/api/projects/${currentProject.id}/stages/${selectedPhase}/diff`);
+      const data = await res.json();
+      document.getElementById('diffMetaLabel').innerHTML = `So sánh <b>${data.from_version}</b> &rarr; <b>${data.to_version}</b> • <span style="color:#107c41; font-weight:700;">+${data.added_lines} dòng thêm</span> / <span style="color:#d13438; font-weight:700;">-${data.removed_lines} dòng bớt</span>`;
+      const escaped = (data.diff_text || '').split('\n').map(line => {
+        const safe = line.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+        if (safe.startsWith('+') && !safe.startsWith('+++')) {
+          return `<div style="background:rgba(16,124,65,0.28); color:#89d185; padding:1px 6px; border-left:3px solid #107c41;">${safe}</div>`;
+        }
+        if (safe.startsWith('-') && !safe.startsWith('---')) {
+          return `<div style="background:rgba(209,52,56,0.28); color:#f48771; padding:1px 6px; border-left:3px solid #d13438;">${safe}</div>`;
+        }
+        if (safe.startsWith('@@')) {
+          return `<div style="color:#569cd6; font-weight:700; margin-top:6px;">${safe}</div>`;
+        }
+        return `<div style="padding:1px 6px; opacity:0.85;">${safe}</div>`;
+      }).join('');
+      document.getElementById('diffBodyBox').innerHTML = escaped;
+    }
+
+    function openReviseModal() {
+      document.getElementById('reviseModal').style.display = 'flex';
+    }
+    function closeReviseModal() {
+      document.getElementById('reviseModal').style.display = 'none';
+    }
+    async function submitHumanRevision(btn) {
+      const feedback = document.getElementById('humanFeedbackText').value.trim();
+      if (!feedback) {
+        showToast("Thiếu chỉ đạo", "Vui lòng nhập ý kiến góp ý của Fox!", "warning");
+        return;
+      }
+      closeReviseModal();
+
+      await withLoading(btn || document.getElementById('btnSubmitRevise'), "Đang Hiệu Chỉnh & Tự Động Sửa Lại...", async () => {
+        const res = await fetch(`/api/projects/${currentProject.id}/phases/${selectedPhase}/revise`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ feedback })
+        });
+        if (!res.ok) throw new Error("Lỗi sửa đổi: " + (await res.text()));
+        currentProject = await res.json();
+        renderProject();
+      });
+    }
+
+    function openRegenSectionModal() {
+      if (!selectedSectionKey) return;
+      document.getElementById('regenSectionModalDesc').textContent = `Hệ thống sẽ chỉ sinh lại duy nhất phần đang chọn theo template chuẩn hóa, không ảnh hưởng đến các phần khác.`;
+      document.getElementById('regenSectionModal').style.display = 'flex';
+    }
+    function closeRegenSectionModal() {
+      document.getElementById('regenSectionModal').style.display = 'none';
+    }
+    async function submitRegenSection(btn) {
+      const feedback = document.getElementById('sectionFeedbackText').value.trim();
+      closeRegenSectionModal();
+
+      await withLoading(btn || document.getElementById('btnSubmitRegenSection'), "Đang Sinh Lại Phần Nhỏ Này...", async () => {
+        const res = await fetch(`/api/projects/${currentProject.id}/phases/${selectedPhase}/sections/${selectedSectionKey}/regenerate`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ feedback })
+        });
+        if (!res.ok) throw new Error("Lỗi sinh lại: " + (await res.text()));
+        currentProject = await res.json();
+        renderProject();
+      });
+    }
+
+    // Master Document Register Modal (Docs-as-Code Hub)
+    async function openDocsRegisterModal() {
+      if (!currentProject) return;
+      let modal = document.getElementById('docsRegisterModal');
+      if (!modal) {
+        modal = document.createElement('div');
+        modal.id = 'docsRegisterModal';
+        modal.className = 'modal-overlay';
+        modal.innerHTML = `
+          <div class="modal-card" style="width: 1020px; max-width: 95vw; max-height: 86vh; display: flex; flex-direction: column; gap: 14px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid var(--border-subtle); padding-bottom:10px;">
+              <div>
+                <h3 style="font-size:1.12rem; font-weight:600;"><i class="fa-solid fa-book-bookmark" style="color:var(--primary);"></i> Sổ Đăng Ký & Kiểm Soát Hồ Sơ Dự Án (Docs-as-Code Register)</h3>
+                <div id="docsRegSub" style="font-size:0.8rem; color:var(--text-secondary); margin-top:2px;"></div>
+              </div>
+              <div style="display:flex; gap:8px;">
+                <button class="btn btn-secondary" onclick="openWorkspaceModal(); document.getElementById('docsRegisterModal').style.display='none';"><i class="fa-solid fa-folder-tree"></i> Xem Trong Git</button>
+                <button class="btn btn-secondary" onclick="document.getElementById('docsRegisterModal').style.display='none'">Đóng</button>
+              </div>
+            </div>
+            <div style="overflow-y:auto; flex:1; padding-right:4px;" id="docsRegBody">Đang đồng bộ danh mục hồ sơ...</div>
+          </div>
+        `;
+        document.body.appendChild(modal);
+      }
+      modal.style.display = 'flex';
+      const res = await fetch(`/api/projects/${currentProject.id}/documents`);
+      const data = await res.json();
+      document.getElementById('docsRegSub').textContent = `Chu kỳ hiện tại: ${data.release_version || 'v1.0'} (Sprint ${data.sprint_number || 1}) • Git Commit: #${data.git_commit || 'HEAD'} • Tự động đồng bộ vào workspaces/${currentProject.id}/docs/`;
+      const rows = (data.documents || []).map(d => `
+        <tr>
+          <td><b>${d.doc_id}</b></td>
+          <td style="font-family:monospace; font-size:0.8rem; color:var(--primary);">${d.path}</td>
+          <td>${d.title}</td>
+          <td><span class="badge badge-primary">${d.release_version} (${d.doc_version})</span></td>
+          <td><span class="badge ${d.status === 'COMPLETED' ? 'badge-success' : 'badge-warning'}">${d.status}</span></td>
+          <td><b>${d.score}/10</b></td>
+          <td style="font-family:monospace; font-size:0.75rem;">${d.sha256.slice(0, 14)}...</td>
+          <td><button class="btn btn-secondary" style="padding:3px 9px; font-size:0.74rem;" onclick="selectPhase(${d.stage_id}); document.getElementById('docsRegisterModal').style.display='none';">Mở Stage 0${d.stage_id}</button></td>
+        </tr>
+      `).join('');
+
+      const crRows = (data.change_requests || []).map(cr => `
+        <tr>
+          <td><b>${cr.cr_id}</b></td>
+          <td><span class="badge badge-success">${cr.target_version} (Sprint ${cr.sprint_number})</span></td>
+          <td><b>${cr.title}</b> — ${cr.description}</td>
+          <td style="font-family:monospace; font-size:0.78rem;">+${cr.req_added}, +${cr.inv_added}, +${cr.task_added}</td>
+          <td style="font-family:monospace; font-size:0.78rem;">docs/${cr.filename}</td>
+        </tr>
+      `).join('') || `<tr><td colspan="5" style="text-align:center; color:var(--text-secondary);">Dự án đang ở chu kỳ cơ sở (Baseline v1.0). Bấm "+ Change Request (Sprint Mới)" để nâng cấp tính năng liên tục.</td></tr>`;
+
+      document.getElementById('docsRegBody').innerHTML = `
+        <div class="markdown-body">
+          <h4 style="margin-bottom:8px;">1. Ma Trận 9 Hồ Sơ Giai Đoạn SDLC (Tự Động Lưu Vào Git <code>docs/</code>)</h4>
+          <table>
+            <thead>
+              <tr><th>Mã</th><th>Tệp Git</th><th>Tên Hồ Sơ</th><th>Phiên Bản</th><th>Trạng Thái</th><th>Điểm</th><th>SHA-256</th><th>Thao Tác</th></tr>
+            </thead>
+            <tbody>${rows}</tbody>
+          </table>
+          <h4 style="margin-top:16px; margin-bottom:8px;">2. Lịch Sử Tiến Hóa & Yêu Cầu Thay Đổi (Project Continuity & Change Requests)</h4>
+          <table>
+            <thead>
+              <tr><th>Mã CR</th><th>Chu Kỳ Đích</th><th>Nội Dung Thay Đổi</th><th>Hạng Mục Cấy Thêm (Delta)</th><th>Hồ Sơ Tác Động</th></tr>
+            </thead>
+            <tbody>${crRows}</tbody>
+          </table>
+        </div>
+      `;
+    }
+
+    // Change Request (Project Continuity / Multi-Sprint Evolution) Modal
+    function openChangeRequestModal() {
+      if (!currentProject) return;
+      let modal = document.getElementById('changeRequestModal');
+      if (!modal) {
+        modal = document.createElement('div');
+        modal.id = 'changeRequestModal';
+        modal.className = 'modal-overlay';
+        modal.innerHTML = `
+          <div class="modal-card" style="width: 580px; max-width: 94vw;">
+            <h3 style="font-size:1.12rem; font-weight:600;"><i class="fa-solid fa-code-branch" style="color:var(--success);"></i> Mở Chu Kỳ Mới / Yêu Cầu Thay Đổi (Change Request — CR)</h3>
+            <p style="font-size:0.83rem; color:var(--text-secondary); line-height:1.45;">
+              Đảm bảo <b>tính liên tục của dự án</b>: Hệ thống sẽ phân tích tác động (Impact Analysis) và <b>cập nhật tăng trưởng (Incremental Delta)</b> thêm REQ mới, Invariant mới, Migration DB và Task Sprint mới mà <b>không xóa hoặc ghi đè</b> các yêu cầu/task đã hoàn thành của chu kỳ trước.
+            </p>
+            <div class="form-group">
+              <label>Tiêu Đề Tính Năng / Yêu Cầu Thay Đổi</label>
+              <input type="text" id="crTitleInput" class="form-control" placeholder="Ví dụ: Bổ sung xác thực 2 lớp (2FA) & Webhook cảnh báo">
+            </div>
+            <div class="form-group">
+              <label>Mô Tả Chi Tiết Nghiệp Vụ & Kỹ Thuật Cần Bổ Sung</label>
+              <textarea id="crDescInput" class="form-control" placeholder="Mô tả luồng xử lý mới, dữ liệu cần lưu thêm hoặc thay đổi quy tắc nghiệp vụ..."></textarea>
+            </div>
+            <div class="form-group">
+              <label>Phiên Bản Phát Hành Đích (Để trống sẽ tự động tăng v1.1, v1.2...)</label>
+              <input type="text" id="crVerInput" class="form-control" placeholder="Ví dụ: v1.1 hoặc v2.0">
+            </div>
+            <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:8px;">
+              <button class="btn btn-secondary" onclick="document.getElementById('changeRequestModal').style.display='none'">Hủy</button>
+              <button class="btn btn-success" id="btnSubmitCR" onclick="submitChangeRequestUI(this)"><i class="fa-solid fa-rocket"></i> Phân Tích Tác Động & Nâng Cấp Sprint</button>
+            </div>
+          </div>
+        `;
+        document.body.appendChild(modal);
+      }
+      modal.style.display = 'flex';
+    }
+
+    async function submitChangeRequestUI(btn) {
+      if (!currentProject) return;
+      const title = document.getElementById('crTitleInput').value.trim();
+      const description = document.getElementById('crDescInput').value.trim();
+      const target_version = document.getElementById('crVerInput').value.trim();
+      if (!title || !description) {
+        showToast("Thiếu thông tin CR", "Vui lòng nhập tiêu đề và mô tả yêu cầu thay đổi!", "warning");
+        return;
+      }
+      document.getElementById('changeRequestModal').style.display = 'none';
+      await withLoading(btn, "Đang Phân Tích Tác Động & Tiến Hóa Đa Sprint...", async () => {
+        const res = await fetch(`/api/projects/${currentProject.id}/change-request`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ title, description, target_version })
+        });
+        if (!res.ok) throw new Error("Lỗi tạo Change Request: " + (await res.text()));
+        currentProject = await res.json();
+        document.getElementById('crTitleInput').value = '';
+        document.getElementById('crDescInput').value = '';
+        document.getElementById('crVerInput').value = '';
+        selectedVersion = null;
+        selectedSectionKey = null;
+        renderProject();
+      });
+    }
+
+    // Direct Markdown Editor Modal (Live Edit & Version Restore)
+    function openDirectEditModal() {
+      if (!currentProject) return;
+      const stageData = (currentProject.stages && currentProject.stages[String(selectedPhase)]) || {};
+      let contentToEdit = stageData.content || '';
+      if (selectedVersion && Array.isArray(stageData.versions)) {
+        const verObj = stageData.versions.find(v => v.version === selectedVersion);
+        if (verObj && verObj.content) contentToEdit = verObj.content;
+      }
+
+      let modal = document.getElementById('directEditModal');
+      if (!modal) {
+        modal = document.createElement('div');
+        modal.id = 'directEditModal';
+        modal.className = 'modal-overlay';
+        modal.innerHTML = `
+          <div class="modal-card" style="width: 920px; max-width: 95vw; max-height: 88vh; display: flex; flex-direction: column; gap: 12px;">
+            <div style="display:flex; justify-content:space-between; align-items:center;">
+              <h3 style="font-size:1.1rem; font-weight:600;"><i class="fa-solid fa-file-pen" style="color:var(--primary);"></i> Chỉnh Sửa Trực Tiếp / Khôi Phục Hồ Sơ (Đồng Bộ Git <code>docs/</code>)</h3>
+              <button class="btn btn-secondary" onclick="document.getElementById('directEditModal').style.display='none'">Đóng</button>
+            </div>
+            <textarea id="directEditTextarea" class="form-control" style="flex:1; min-height: 440px; font-family:'JetBrains Mono', monospace; font-size:0.84rem; line-height:1.55;"></textarea>
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:12px;">
+              <input type="text" id="directEditNote" class="form-control" style="flex:1;" placeholder="Ghi chú phiên bản (VD: Fox tinh chỉnh SLA & bảng REQ)...">
+              <button class="btn btn-primary" onclick="submitDirectEditUI(this)"><i class="fa-solid fa-floppy-disk"></i> Lưu Phiên Bản Mới & Commit Git</button>
+            </div>
+          </div>
+        `;
+        document.body.appendChild(modal);
+      }
+      document.getElementById('directEditTextarea').value = contentToEdit;
+      document.getElementById('directEditNote').value = selectedVersion ? `Khôi phục & chỉnh sửa từ ${selectedVersion}` : 'Chỉnh sửa trực tiếp (Fox)';
+      modal.style.display = 'flex';
+    }
+
+    async function submitDirectEditUI(btn) {
+      if (!currentProject) return;
+      const content = document.getElementById('directEditTextarea').value;
+      const commit_note = document.getElementById('directEditNote').value.trim() || 'Chỉnh sửa trực tiếp (Fox)';
+      document.getElementById('directEditModal').style.display = 'none';
+      await withLoading(btn, "Đang Lưu & Đồng Bộ Vào Git Workspace...", async () => {
+        const res = await fetch(`/api/projects/${currentProject.id}/stages/${selectedPhase}/content`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ content, commit_note })
+        });
+        if (!res.ok) throw new Error("Lỗi lưu tài liệu: " + (await res.text()));
+        currentProject = await res.json();
+        selectedVersion = null;
+        selectedSectionKey = null;
+        renderProject();
+      });
+    }
+
+    // Request desktop notifications if available
+    if (window.Notification && Notification.permission === 'default') {
+      Notification.requestPermission();
+    }
+
+    // Init
+    if (typeof mermaid !== 'undefined') {
+      mermaid.initialize({
+        startOnLoad: false,
+        theme: 'neutral',
+        fontFamily: "'Segoe UI Variable', 'Segoe UI', -apple-system, sans-serif",
+        securityLevel: 'loose'
+      });
+    }
+
+    fetchProjects();
+    setInterval(pollActivity, 3000);
+  </script>
+</body>
+</html>
