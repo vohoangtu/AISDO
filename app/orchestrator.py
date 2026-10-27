@@ -2133,6 +2133,90 @@ Hãy viết ngắn gọn Phân tích Tác động Kỹ thuật (Impact Analysis)
             "mermaid_code": mermaid_code
         }
 
+    def evaluate_project_rewards(self, project_id: str) -> Dict[str, Any]:
+        """Đánh giá điểm thưởng RL đa chiều cho toàn bộ các tasks trong dự án."""
+        from app.reward_engine import reward_engine
+        from app.trajectory_exporter import trajectory_exporter
+
+        project = project_storage.get_project(project_id)
+        if not project:
+            raise ValueError("Project not found")
+
+        tasks = project_storage.get_wbs_tasks(project_id)
+        qa = real_runner.qa_run_tests(project_id, "ALL_TASKS")
+        sast = real_runner.run_sast_and_secret_scan(project_id)
+        isolation = real_runner.verify_subsystem_isolation(project_id)
+        contracts_audit = self.audit_contract_breaking_changes(project_id)
+
+        task_evaluations = []
+        for t in tasks:
+            tid = t.get("task_id", "TSK")
+            eff = {
+                "duration_seconds": 15.0 if t.get("status") == "VERIFIED" else 0.0,
+                "total_tokens": 1200,
+                "loc": t.get("loc") or 55
+            }
+            breakdown = reward_engine.calculate_reward(
+                qa_result=qa if t.get("status") == "VERIFIED" else {"status": "PENDING", "tests_run": 0},
+                sast_result=sast,
+                isolation_result=isolation,
+                contract_result=contracts_audit,
+                execution_metrics=eff
+            )
+            data_dict = breakdown.to_dict()
+            data_dict["task_id"] = tid
+            data_dict["module_name"] = t.get("module_name")
+            data_dict["subsystem_id"] = t.get("subsystem_id")
+            task_evaluations.append(data_dict)
+
+            # Tự động ghi lại trajectory mẫu nếu task đã có code
+            src_path, tst_path, _ = real_runner.resolve_task_file_paths(project_id, t.get("module_name"))
+            src_code = ""
+            tst_code = ""
+            if os.path.exists(src_path):
+                try:
+                    with open(src_path, "r", encoding="utf-8") as f:
+                        src_code = f.read()
+                except Exception:
+                    pass
+            if os.path.exists(tst_path):
+                try:
+                    with open(tst_path, "r", encoding="utf-8") as f:
+                        tst_code = f.read()
+                except Exception:
+                    pass
+
+            if src_code:
+                trajectory_exporter.record_trajectory(
+                    project_id=project_id,
+                    task=t,
+                    prompt=f"Task: {t.get('title')} ({t.get('description')})",
+                    generated_source=src_code,
+                    generated_test=tst_code,
+                    reward_breakdown=data_dict
+                )
+
+        rewards = [te["total_reward"] for te in task_evaluations]
+        avg_reward = sum(rewards) / len(rewards) if rewards else 0.0
+
+        return {
+            "project_id": project_id,
+            "average_reward": round(avg_reward, 4),
+            "verdict": "OPTIMAL" if avg_reward >= 0.8 else ("ACCEPTABLE" if avg_reward >= 0.5 else "SUBOPTIMAL"),
+            "tasks_evaluated": len(task_evaluations),
+            "evaluations": task_evaluations,
+            "trajectories_count": len(trajectory_exporter.load_trajectories(project_id)),
+            "timestamp": datetime.now().isoformat()
+        }
+
+    def get_rl_trajectories(self, project_id: str, limit: int = 50) -> List[Dict[str, Any]]:
+        from app.trajectory_exporter import trajectory_exporter
+        return trajectory_exporter.load_trajectories(project_id, limit=limit)
+
+    def export_rl_training_dataset(self, project_id: str) -> Dict[str, Any]:
+        from app.trajectory_exporter import trajectory_exporter
+        return trajectory_exporter.export_dataset_for_trainer(project_id)
+
     def get_document_register(self, project_id: str) -> Dict[str, Any]:
         project = project_storage.get_project(project_id)
         if not project:

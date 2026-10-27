@@ -437,6 +437,30 @@ async def diff_contracts_api(project_id: str, req: ContractDiffPayload):
         raise HTTPException(status_code=400, detail=str(e))
 
 
+@app.post("/api/projects/{project_id}/rl/evaluate")
+async def evaluate_rl_rewards(project_id: str):
+    try:
+        return orchestrator.evaluate_project_rewards(project_id)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.get("/api/projects/{project_id}/rl/trajectories")
+async def get_rl_trajectories(project_id: str, limit: int = 50):
+    try:
+        return orchestrator.get_rl_trajectories(project_id, limit=limit)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.post("/api/projects/{project_id}/rl/export")
+async def export_rl_dataset(project_id: str):
+    try:
+        return orchestrator.export_rl_training_dataset(project_id)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
 @app.post("/api/projects/{project_id}/break-glass")
 async def break_glass(project_id: str, req: BreakGlassRequest):
     try:

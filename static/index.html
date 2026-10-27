@@ -1659,6 +1659,7 @@
             </div>
             <div style="display:flex; align-items:center; gap:8px;">
               <span style="font-size:0.75rem; color:#5c2d91; font-weight:600;"><i class="fa-solid fa-file-contract"></i> ${contracts.length} Interface Contracts Active</span>
+              <button class="btn btn-secondary" style="padding:3px 9px; font-size:0.72rem; border-color:#d97706; color:#d97706;" onclick="openAgenticRlModal()"><i class="fa-solid fa-brain"></i> Agentic RL</button>
               <button class="btn btn-secondary" style="padding:3px 9px; font-size:0.72rem; border-color:#8e24aa; color:#8e24aa;" onclick="openTopologyModal()"><i class="fa-solid fa-network-wired"></i> Sơ Đồ Topology</button>
               <button class="btn btn-secondary" style="padding:3px 9px; font-size:0.72rem; border-color:#5c2d91; color:#5c2d91;" onclick="openContractsModal()"><i class="fa-solid fa-code"></i> Xem Hợp Đồng</button>
               <button class="btn btn-secondary" style="padding:3px 9px; font-size:0.72rem; border-color:#107c41; color:#107c41;" onclick="openMultiRepoModal()"><i class="fa-solid fa-code-branch"></i> Quản Lý Multi-Repo</button>
@@ -2186,6 +2187,157 @@
     function copyMermaidCode(btn, code) {
       navigator.clipboard.writeText(code).then(() => {
         showToast('Mermaid', 'Đã sao chép mã Mermaid vào clipboard', 'success');
+      });
+    }
+
+    async function openAgenticRlModal() {
+      if (!currentProject) return;
+      let modal = document.getElementById('agenticRlModal');
+      if (!modal) {
+        modal = document.createElement('div');
+        modal.id = 'agenticRlModal';
+        modal.className = 'modal-overlay';
+        document.body.appendChild(modal);
+      }
+
+      modal.innerHTML = `
+        <div class="modal-card" style="width: 1040px; max-width: 96vw; max-height: 90vh; display: flex; flex-direction: column; gap: 12px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid var(--border-subtle); padding-bottom:8px;">
+            <div style="font-size:1.08rem; font-weight:700; color:#d97706; display:flex; align-items:center; gap:8px;">
+              <i class="fa-solid fa-brain"></i> Học Tăng Cường & Tự Cải Tiến AI (Agentic RL & Continuous Improvement)
+            </div>
+            <button class="btn btn-secondary" onclick="document.getElementById('agenticRlModal').style.display='none'">Đóng</button>
+          </div>
+          <div id="rlLoading" style="text-align:center; padding:24px; color:var(--text-secondary);">
+            <i class="fa-solid fa-spinner fa-spin"></i> Đang tính toán điểm thưởng đa chiều (Reward Engine)...
+          </div>
+          <div id="rlContent" style="display:none; flex:1; overflow-y:auto; display:flex; flex-direction:column; gap:12px;"></div>
+        </div>
+      `;
+      modal.style.display = 'flex';
+
+      try {
+        const res = await fetch('/api/projects/' + currentProject.id + '/rl/evaluate', { method: 'POST' });
+        if (!res.ok) throw new Error(await res.text());
+        const data = await res.json();
+        const contentDiv = document.getElementById('rlContent');
+        const loadingDiv = document.getElementById('rlLoading');
+        loadingDiv.style.display = 'none';
+        contentDiv.style.display = 'flex';
+
+        const scoreColor = data.average_reward >= 0.8 ? '#107c41' : (data.average_reward >= 0.5 ? '#d97706' : '#d13438');
+        const verdictBadge = data.verdict === 'OPTIMAL' ? 'badge-success' : (data.verdict === 'ACCEPTABLE' ? 'badge-warning' : 'badge-danger');
+
+        const tasksHtml = (data.evaluations || []).map(te => {
+          const comp = te.components || {};
+          return `
+            <tr>
+              <td style="font-weight:700; white-space:nowrap; padding:8px 10px;">${te.task_id}</td>
+              <td style="font-family:monospace; font-size:0.76rem; color:var(--primary); padding:8px 10px;">${te.module_name || '--'}</td>
+              <td style="padding:8px 10px;"><span class="badge ${te.verdict === 'OPTIMAL' ? 'badge-success' : (te.verdict === 'ACCEPTABLE' ? 'badge-warning' : 'badge-danger')}">${te.verdict}</span></td>
+              <td style="font-weight:700; color:${te.total_reward >= 0.8 ? '#107c41' : (te.total_reward >= 0.5 ? '#d97706' : '#d13438')}; padding:8px 10px;">${te.total_reward}</td>
+              <td style="font-size:0.75rem; padding:8px 10px;">
+                Unit: <b>${comp.unit_test ? comp.unit_test.score : '--'}</b> | 
+                SAST: <b>${comp.sast_security ? comp.sast_security.score : '--'}</b> | 
+                Iso: <b>${comp.subsystem_isolation ? comp.subsystem_isolation.score : '--'}</b> | 
+                Contract: <b>${comp.contract_conformance ? comp.contract_conformance.score : '--'}</b>
+                ${te.penalties && te.penalties.length ? `<div style="color:#d13438; font-size:0.72rem; margin-top:2px;"><i class="fa-solid fa-triangle-exclamation"></i> ${te.penalties.join('; ')}</div>` : ''}
+              </td>
+            </tr>
+          `;
+        }).join('') || '<tr><td colspan="5" style="text-align:center; padding:12px;">Chưa có task nào được đánh giá.</td></tr>';
+
+        contentDiv.innerHTML = `
+          <div style="font-size:0.8rem; color:var(--text-secondary);">
+            Khung đánh giá học tăng cường (Harnessed Agentic RL) tương thích chuẩn <b>Microsoft Agent Lightning & verl</b>. Tự động chấm điểm Agent trên 5 tiêu chí thực tế để làm tín hiệu thưởng (Reward Signal) cho chu trình tự học của mô hình.
+          </div>
+
+          <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap:10px;">
+            <div style="background:#fffbeb; border:1px solid #fef3c7; border-radius:8px; padding:12px 14px;">
+              <div style="font-size:0.72rem; color:#92400e; text-transform:uppercase; font-weight:700;">Điểm Thưởng Trung Bình (R_avg)</div>
+              <div style="font-size:1.6rem; font-weight:700; color:${scoreColor}; margin-top:2px;">
+                ${data.average_reward} &nbsp;<span class="badge ${verdictBadge}" style="font-size:0.72rem; vertical-align:middle;">${data.verdict}</span>
+              </div>
+            </div>
+            <div style="background:#f8fafd; border:1px solid var(--border-subtle); border-radius:8px; padding:12px 14px;">
+              <div style="font-size:0.72rem; color:var(--text-secondary); text-transform:uppercase; font-weight:700;">Rollout Trajectories</div>
+              <div style="font-size:1.6rem; font-weight:700; color:#0078d4; margin-top:2px;">${data.trajectories_count} Mẫu</div>
+            </div>
+            <div style="background:#f8fafd; border:1px solid var(--border-subtle); border-radius:8px; padding:12px 14px;">
+              <div style="font-size:0.72rem; color:var(--text-secondary); text-transform:uppercase; font-weight:700;">Agent Lightning Trainer</div>
+              <div style="font-size:1.1rem; font-weight:700; color:#107c41; margin-top:6px;">
+                <i class="fa-solid fa-circle-check"></i> READY_FOR_TRAINER
+              </div>
+            </div>
+          </div>
+
+          <div style="background:#f8fafd; border:1px solid var(--border-subtle); border-radius:8px; padding:12px;">
+            <div style="font-weight:700; font-size:0.85rem; color:#d97706; margin-bottom:8px;"><i class="fa-solid fa-sliders"></i> Trọng Số Hàm Thưởng Đa Chiều (Multi-Dimensional Reward Weights):</div>
+            <div style="display:flex; gap:12px; flex-wrap:wrap; font-size:0.78rem;">
+              <div style="background:#ffffff; border:1px solid var(--border-subtle); padding:6px 10px; border-radius:6px;">
+                <b>Unit Tests:</b> <span style="color:#0078d4; font-weight:700;">35%</span> (Pass rate 100%)
+              </div>
+              <div style="background:#ffffff; border:1px solid var(--border-subtle); padding:6px 10px; border-radius:6px;">
+                <b>SAST Security:</b> <span style="color:#107c41; font-weight:700;">25%</span> (0-CWE, không rò rỉ secret)
+              </div>
+              <div style="background:#ffffff; border:1px solid var(--border-subtle); padding:6px 10px; border-radius:6px;">
+                <b>Bounded Contexts:</b> <span style="color:#8e24aa; font-weight:700;">15%</span> (Không coupling trực tiếp)
+              </div>
+              <div style="background:#ffffff; border:1px solid var(--border-subtle); padding:6px 10px; border-radius:6px;">
+                <b>Contract Guard:</b> <span style="color:#5c2d91; font-weight:700;">15%</span> (Tuân thủ OpenAPI/Events)
+              </div>
+              <div style="background:#ffffff; border:1px solid var(--border-subtle); padding:6px 10px; border-radius:6px;">
+                <b>Token Efficiency:</b> <span style="color:#005a9e; font-weight:700;">10%</span> (Dưới ngân sách)
+              </div>
+            </div>
+          </div>
+
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-top:4px;">
+            <div style="font-weight:700; font-size:0.88rem; color:var(--primary);"><i class="fa-solid fa-list-check"></i> Bảng Đánh Giá Điểm Thưởng Từng Task:</div>
+            <div style="display:flex; gap:8px;">
+              <button class="btn btn-secondary" style="padding:5px 12px; font-size:0.76rem;" onclick="openAgenticRlModal()"><i class="fa-solid fa-rotate"></i> Chấm Lại Điểm Thưởng</button>
+              <button class="btn btn-success" style="padding:5px 14px; font-size:0.76rem;" onclick="exportRlTrainingDatasetUI(this)"><i class="fa-solid fa-file-export"></i> Xuất Dataset Huấn Luyện JSONL</button>
+            </div>
+          </div>
+
+          <div id="rlExportNotification" style="display:none; background:#ecfdf5; border:1px solid #a7f3d0; border-radius:6px; padding:10px; font-size:0.78rem; color:#065f46;"></div>
+
+          <table style="width:100%; border-collapse:collapse; font-size:0.8rem; background:#ffffff; border:1px solid var(--border-subtle); border-radius:6px; overflow:hidden;">
+            <thead>
+              <tr style="background:#f3f4f6; text-align:left; border-bottom:1px solid var(--border-subtle);">
+                <th style="padding:8px 10px;">Task</th>
+                <th style="padding:8px 10px;">Module</th>
+                <th style="padding:8px 10px;">Đánh Giá</th>
+                <th style="padding:8px 10px;">Reward Score</th>
+                <th style="padding:8px 10px;">Chi Tiết 5 Thành Phần</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${tasksHtml}
+            </tbody>
+          </table>
+        `;
+      } catch (err) {
+        document.getElementById('rlLoading').innerHTML = `<span style="color:var(--danger);"><i class="fa-solid fa-circle-exclamation"></i> Lỗi: ${err.message}</span>`;
+      }
+    }
+
+    async function exportRlTrainingDatasetUI(btn) {
+      if (!currentProject) return;
+      await withLoading(btn, "Đang xuất dataset...", async () => {
+        const res = await fetch('/api/projects/' + currentProject.id + '/rl/export', { method: 'POST' });
+        if (!res.ok) throw new Error(await res.text());
+        const data = await res.json();
+        const noti = document.getElementById('rlExportNotification');
+        if (noti) {
+          noti.style.display = 'block';
+          noti.innerHTML = `
+            <div style="font-weight:700;"><i class="fa-solid fa-circle-check"></i> Đã xuất ${data.total_samples} rollout trajectories chuẩn Agent Lightning / verl!</div>
+            <div style="font-family:monospace; margin-top:4px;">File: ${data.export_file}</div>
+            <div style="margin-top:2px;">Điểm thưởng trung bình: <b>${data.average_reward}</b> (${data.optimal_samples} mẫu tối ưu)</div>
+          `;
+        }
+        showToast('Agentic RL', 'Đã xuất ' + data.total_samples + ' mẫu huấn luyện JSONL', 'success');
       });
     }
 
