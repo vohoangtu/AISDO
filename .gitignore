@@ -3,3 +3,8 @@ __pycache__/
 *.log
 .env
 .DS_Store
+.venv/
+*.db-shm
+*.db-wal
+workspaces/aisdo_automated_verification_suite/
+

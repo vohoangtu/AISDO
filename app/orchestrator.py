@@ -168,10 +168,10 @@ class SDCOrchestrator:
             intake_md += f"\n\n---\n\n### 📦 HỒ SƠ TIẾP NHẬN MÃ NGUỒN HIỆN HỮU (BROWNFIELD REPO IMPORT)\n- **Đường dẫn gốc:** `{brownfield_info['source_repo_path']}`\n- **Số module đã nhập & quét AST:** `{brownfield_info['imported_count']} files` ({', '.join(brownfield_info['imported_files'][:8])})"
 
         prd_md = pm_agent._fallback_prd(name, idea, project_type)
-        arch_md = architect_agent._fallback_arch(name)
+        arch_md = architect_agent._fallback_arch(name, idea)
         if brownfield_info and brownfield_info.get("codemap_content"):
             arch_md += f"\n\n---\n\n{brownfield_info['codemap_content']}"
-        wbs_md = planner_agent._fallback_tasks(name)
+        wbs_md = planner_agent._fallback_tasks(name, idea)
 
         baseline_docs = {1: intake_md, 2: prd_md, 3: arch_md, 4: wbs_md}
         for s_id, md_text in baseline_docs.items():
@@ -317,7 +317,8 @@ class SDCOrchestrator:
                 content_v1 = await architect_agent.generate_section(
                     {"title": "Kiến Trúc Giải Pháp Doanh Nghiệp", "prompt": "Thiết kế kiến trúc đầy đủ 6 phần"},
                     project["name"],
-                    prd_content
+                    prd_content,
+                    idea=project.get("idea", "")
                 )
             elif stage_id == 4:  # RTM Traceability Matrix, Sprint WBS & UAT Test Plan (Reasoning Model)
                 prd_c = project.get("stages", {}).get("2", {}).get("content", "")
@@ -328,8 +329,8 @@ class SDCOrchestrator:
                     # Continuous Evolution Mode: preserve existing multi-sprint backlog & sync into Stage 4
                     content_v1 = self._build_synced_stage4_markdown(curr_content, existing_tasks)
                 else:
-                    content_v1 = await planner_agent.draft_tasks(prd_c, arch_c, project["name"])
-                    structured_tasks = planner_agent.extract_structured_tasks(content_v1, project["name"], project["idea"])
+                    content_v1 = await planner_agent.draft_tasks(prd_c, arch_c, project["name"], idea=project.get("idea", ""))
+                    structured_tasks = planner_agent.extract_structured_tasks(content_v1, project["name"], project.get("idea", ""))
                     project_storage.save_wbs_tasks(project_id, structured_tasks, sprint_version=rel_ver)
             elif stage_id == 5:  # Real LLM Code & Unit Test Generation into Git Workspace (Task-by-Task Topological Execution)
                 tasks = project_storage.get_wbs_tasks(project_id)
@@ -574,6 +575,9 @@ Hãy viết **Hồ sơ Nghiệm thu & Tổng kết Dự án (Enterprise Close & 
 2. Đánh giá chỉ số chất lượng & bảo mật (Quality & Security SLA)
 3. Bài học kinh nghiệm & Tri thức tái sử dụng (Lessons Learned & Reusable Assets)."""
                 llm_summary = await pm_agent.execute_task(prompt, tier="reasoning", max_tokens=2000)
+                if llm_summary:
+                    llm_summary = re.sub(r"</?final_answer>", "", llm_summary, flags=re.IGNORECASE).strip()
+                    llm_summary = re.sub(r"<think>[\s\S]*?</think>", "", llm_summary, flags=re.IGNORECASE).strip()
                 base_close = llm_summary if (llm_summary and len(llm_summary) > 150) else f"""# HỒ SƠ NGHIỆM THU & ĐÓNG DỰ ÁN (CLOSE & LEARN DOSSIER)
 ## Dự án: {project['name']}
 - **Tổng số file bàn giao:** `{len(ws_files['files'])} files` trong `{ws_files['workspace_path']}`
@@ -651,6 +655,17 @@ Hãy viết **Hồ sơ Nghiệm thu & Tổng kết Dự án (Enterprise Close & 
             activity_tracker.complete(project_id, f"Giai đoạn {st_name} hoàn tất ({final_rev.get('overall_score', 9.0)}/10)!")
             send_desktop_notification(f"AISDO: {st_name} Hoàn Tất", f"Đạt điểm thẩm định {final_rev.get('overall_score', 9.0)}/10.")
             return project_storage.get_project(project_id)
+
+    async def generate_baseline_docs(self, project_id: str) -> Dict[str, Any]:
+        """Sequentially generates live AI documentation for Stage 1 (Intake), Stage 2 (PRD), Stage 3 (Architecture), and Stage 4 (WBS)."""
+        project = project_storage.get_project(project_id)
+        if not project:
+            raise ValueError(f"Project '{project_id}' not found")
+
+        for s_id in (1, 2, 3, 4):
+            await self.run_stage(project_id, s_id)
+
+        return project_storage.get_project(project_id)
 
     async def approve_gate(
         self,

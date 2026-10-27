@@ -953,6 +953,9 @@
       <select id="projectSelector" class="project-select" onchange="switchProject(this.value)">
         <!-- Dynamic Options -->
       </select>
+      <button class="btn btn-secondary" style="background:#e8f4ec; color:#107c41; border:1px solid #107c41; font-weight:600;" onclick="triggerGenerateAllBaseline(this)" title="AI tự động sinh toàn bộ tài liệu Stage 1 Intake, Stage 2 PRD, Stage 3 Kiến trúc, Stage 4 WBS">
+        <i class="fa-solid fa-wand-magic-sparkles" style="color:#107c41;"></i> ⚡ Sinh Toàn Bộ Hồ Sơ (Stage 1-4)
+      </button>
       <button class="btn btn-secondary" onclick="openDocsRegisterModal()">
         <i class="fa-solid fa-book-bookmark" style="color:#0078d4;"></i> Sổ Hồ Sơ (Docs)
       </button>
@@ -961,6 +964,9 @@
       </button>
       <button class="btn btn-secondary" onclick="openTaskEditorModal(null)">
         <i class="fa-solid fa-list-check" style="color:#5c2d91;"></i> + Thêm / Sửa Task
+      </button>
+      <button class="btn btn-secondary" onclick="openEngineSettingsModal()">
+        <i class="fa-solid fa-microchip" style="color:#8764b8;"></i> Cổng AI Engine
       </button>
       <button class="btn btn-secondary" onclick="openProductionSettingsModal()">
         <i class="fa-solid fa-sliders" style="color:#d83b01;"></i> Production & Git Branch
@@ -2027,9 +2033,18 @@
       return text;
     }
 
+    function cleanMarkdownTags(mdText) {
+      if (!mdText) return '';
+      let t = String(mdText);
+      t = t.replace(/<\/?final_answer>/gi, '');
+      t = t.replace(/<think>[\s\S]*?<\/think>/gi, '');
+      return t.trim();
+    }
+
     async function renderMarkdownWithMermaid(mdText) {
       const container = document.getElementById('markdownContent');
-      container.innerHTML = marked.parse(mdText || '');
+      const cleanMd = cleanMarkdownTags(mdText);
+      container.innerHTML = marked.parse(cleanMd || '');
 
       if (typeof mermaid === 'undefined') return;
 
@@ -2325,11 +2340,12 @@
             gateLabel.innerHTML = `<i class="fa-solid fa-stamp" style="color:var(--primary); font-size:1.1rem; margin-right:8px;"></i> <span><b>Gate 1 (PRD Approval):</b> Trạng thái: <span class="badge ${g1.status === 'APPROVED' ? 'badge-success' : 'badge-warning'}">${g1.status}</span></span>`;
             if (g1.status === 'APPROVED') {
               gateActions.innerHTML = `
-                <button class="btn btn-primary" onclick="triggerRunStage(this)"><i class="fa-solid fa-arrows-rotate"></i> Chạy Lại Thẩm Định</button>
+                <button class="btn btn-primary" onclick="triggerRunStage(this)"><i class="fa-solid fa-wand-magic-sparkles"></i> ⚡ Sinh Lại PRD Bằng AI</button>
                 <button class="btn btn-success" onclick="triggerAdvanceStage(this)"><i class="fa-solid fa-arrow-right"></i> Tiến Sang Giai Đoạn 03 (Kiến Trúc)</button>
               `;
             } else {
               gateActions.innerHTML = `
+                <button class="btn btn-primary" onclick="triggerRunStage(this)"><i class="fa-solid fa-wand-magic-sparkles"></i> ⚡ Sinh PRD Bằng AI</button>
                 <button class="btn btn-danger" style="background:#d13438; color:white; border:none;" onclick="submitGateDecision('gate_1', 'REJECTED', this)"><i class="fa-solid fa-xmark"></i> Từ Chối</button>
                 <button class="btn btn-secondary" onclick="submitGateDecision('gate_1', 'CHANGES_REQUESTED', this)"><i class="fa-solid fa-pen"></i> Yêu Cầu Sửa</button>
                 <button class="btn btn-success" onclick="submitGateDecision('gate_1', 'APPROVED', this)"><i class="fa-solid fa-signature"></i> Ký Duyệt Gate 1 (Fox)</button>
@@ -2341,11 +2357,12 @@
             gateLabel.innerHTML = `<i class="fa-solid fa-shield-cat" style="color:var(--primary); font-size:1.1rem; margin-right:8px;"></i> <span><b>Gate 2 (Architecture Approval):</b> Trạng thái: <span class="badge ${g2.status === 'APPROVED' ? 'badge-success' : 'badge-warning'}">${g2.status}</span></span>`;
             if (g2.status === 'APPROVED') {
               gateActions.innerHTML = `
-                <button class="btn btn-primary" onclick="triggerRunStage(this)"><i class="fa-solid fa-arrows-rotate"></i> Chạy Lại Thẩm Định</button>
+                <button class="btn btn-primary" onclick="triggerRunStage(this)"><i class="fa-solid fa-wand-magic-sparkles"></i> ⚡ Sinh Lại Kiến Trúc Bằng AI</button>
                 <button class="btn btn-success" onclick="triggerAdvanceStage(this)"><i class="fa-solid fa-arrow-right"></i> Tiến Sang Giai Đoạn 04 (Planning)</button>
               `;
             } else {
               gateActions.innerHTML = `
+                <button class="btn btn-primary" onclick="triggerRunStage(this)"><i class="fa-solid fa-wand-magic-sparkles"></i> ⚡ Sinh Kiến Trúc Bằng AI</button>
                 <button class="btn btn-danger" style="background:#d13438; color:white; border:none;" onclick="submitGateDecision('gate_2', 'REJECTED', this)"><i class="fa-solid fa-xmark"></i> Từ Chối</button>
                 <button class="btn btn-secondary" onclick="submitGateDecision('gate_2', 'CHANGES_REQUESTED', this)"><i class="fa-solid fa-pen"></i> Yêu Cầu Sửa</button>
                 <button class="btn btn-success" onclick="submitGateDecision('gate_2', 'APPROVED', this)"><i class="fa-solid fa-signature"></i> Ký Duyệt Gate 2 (Fox)</button>
@@ -2489,6 +2506,18 @@
         }
 
         // API Actions with 9 Stages and Gate Control
+        async function triggerGenerateAllBaseline(btn) {
+          if (!currentProject) return;
+          if (!confirm(`Bạn có muốn kích hoạt các AI Agents (Alice, Bob, Mike) tự động sinh toàn bộ hồ sơ (Stage 1 Intake -> Stage 2 PRD -> Stage 3 Kiến Trúc -> Stage 4 WBS) cho dự án "${currentProject.name}"?`)) return;
+          await withLoading(btn, "AI đang tự động sinh tuần tự 4 giai đoạn hồ sơ (Stage 1-4)...", async () => {
+            const res = await fetch(`/api/projects/${currentProject.id}/generate-baseline`, { method: 'POST' });
+            if (!res.ok) throw new Error("Lỗi sinh hồ sơ: " + (await res.text()));
+            currentProject = await res.json();
+            renderProject();
+            alert("Đã hoàn tất sinh toàn bộ 4 giai đoạn hồ sơ bằng AI Engine!");
+          });
+        }
+
         async function triggerRunStage(btn) {
           if (!currentProject) return;
           await withLoading(btn, "Đang Thực Thi & Thẩm Định Giai Đoạn...", async () => {
@@ -3025,10 +3054,10 @@
     function openDirectEditModal() {
       if (!currentProject) return;
       const stageData = (currentProject.stages && currentProject.stages[String(selectedPhase)]) || {};
-      let contentToEdit = stageData.content || '';
+      let contentToEdit = cleanMarkdownTags(stageData.content || '');
       if (selectedVersion && Array.isArray(stageData.versions)) {
         const verObj = stageData.versions.find(v => v.version === selectedVersion);
-        if (verObj && verObj.content) contentToEdit = verObj.content;
+        if (verObj && verObj.content) contentToEdit = cleanMarkdownTags(verObj.content);
       }
 
       let modal = document.getElementById('directEditModal');
@@ -3087,6 +3116,237 @@
         theme: 'neutral',
         fontFamily: "'Segoe UI Variable', 'Segoe UI', -apple-system, sans-serif",
         securityLevel: 'loose'
+      });
+    }
+
+
+    // --- AI Compute Engine Gateway (AgentPersona Architecture) ---
+// --- AI Compute Engine Gateway (AgentPersona Architecture) ---
+    async function openEngineSettingsModal() {
+      let modal = document.getElementById('engineSettingsModal');
+      if (!modal) {
+        modal = document.createElement('div');
+        modal.id = 'engineSettingsModal';
+        modal.className = 'modal-overlay';
+        modal.innerHTML = `
+          <div class="modal-card" style="width: 780px; max-width: 95vw; max-height: 90vh; display: flex; flex-direction: column; gap: 14px; overflow-y: auto;">
+            <div style="display:flex; justify-content:space-between; align-items:flex-start;">
+              <div>
+                <h3 style="font-size:1.15rem; font-weight:700; display:flex; align-items:center; gap:8px;">
+                  <i class="fa-solid fa-microchip" style="color:#8764b8;"></i> Cổng Kết Nối AI Engine (Kiến trúc AgentPersona)
+                </h3>
+                <div style="font-size:0.8rem; color:var(--text-secondary); margin-top:2px;">
+                  Điều phối linh hoạt giữa Antigravity CLI (agy cục bộ), OpenAI-Compatible (Ollama, DeepSeek, OpenAI) và Claude CLI.
+                </div>
+              </div>
+              <button class="btn btn-secondary" onclick="document.getElementById('engineSettingsModal').style.display='none'">Đóng</button>
+            </div>
+
+            <div class="form-group">
+              <label style="font-weight:700;">Chọn Engine Xử Lý Tính Toán Chính (Active Engine):</label>
+              <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap:10px; margin-top:6px;">
+                <label style="display:flex; align-items:center; gap:10px; padding:12px; border:1px solid var(--border-subtle); border-radius:8px; cursor:pointer; background:#f9f9fb;">
+                  <input type="radio" name="engineChoice" value="antigravity" onchange="toggleEngineFields('antigravity')">
+                  <div>
+                    <div style="font-weight:700; font-size:0.88rem;">⚡ Antigravity Native</div>
+                    <div style="font-size:0.75rem; color:#107c41;">Chạy trực tiếp qua agy CLI (Khuyên dùng)</div>
+                  </div>
+                </label>
+                <label style="display:flex; align-items:center; gap:10px; padding:12px; border:1px solid var(--border-subtle); border-radius:8px; cursor:pointer; background:#f9f9fb;">
+                  <input type="radio" name="engineChoice" value="openai_compat" onchange="toggleEngineFields('openai_compat')">
+                  <div>
+                    <div style="font-weight:700; font-size:0.88rem;">🌐 OpenAI-Compatible API</div>
+                    <div style="font-size:0.75rem; color:#0078d4;">Ollama (Offline), DeepSeek, OpenAI</div>
+                  </div>
+                </label>
+                <label style="display:flex; align-items:center; gap:10px; padding:12px; border:1px solid var(--border-subtle); border-radius:8px; cursor:pointer; background:#f9f9fb;">
+                  <input type="radio" name="engineChoice" value="claude_code" onchange="toggleEngineFields('claude_code')">
+                  <div>
+                    <div style="font-weight:700; font-size:0.88rem;">🤖 Claude Code CLI</div>
+                    <div style="font-size:0.75rem; color:#d83b01;">Gọi qua binary claude -p</div>
+                  </div>
+                </label>
+              </div>
+            </div>
+
+            <!-- Antigravity Settings Panel -->
+            <div id="panelAntigravity" style="background:#f3f6f9; padding:14px; border-radius:8px; border:1px solid #d2dbe5; display:flex; flex-direction:column; gap:10px;">
+              <div style="font-size:0.85rem; font-weight:700; color:#004b87;">
+                <i class="fa-solid fa-circle-check" style="color:#107c41;"></i> Antigravity CLI Driver (Đã phát hiện trên máy):
+              </div>
+              <div class="form-group" style="margin-bottom:0;">
+                <label style="font-size:0.8rem;">Đường Dẫn Binary <code>agy</code> (Để trống để tự động nhận diện):</label>
+                <input type="text" id="cfgAgyBin" class="form-control" style="font-family:monospace; font-size:0.82rem;" placeholder="Mặc định: C:\\Users\\...\\AppData\\Local\\agy\\bin\\agy.EXE">
+              </div>
+              <div class="form-group" style="margin-bottom:0;">
+                <label style="font-size:0.8rem;">Mô Hình Override (Tùy chọn, để trống sẽ dùng model mặc định của agy):</label>
+                <input type="text" id="cfgAgyModel" class="form-control" placeholder="Để trống hoặc nhập VD: pro, flash, inherit">
+              </div>
+            </div>
+
+            <!-- OpenAI-Compatible Settings Panel -->
+            <div id="panelOpenAi" style="background:#f3f6f9; padding:14px; border-radius:8px; border:1px solid #d2dbe5; display:none; flex-direction:column; gap:10px;">
+              <div style="display:flex; justify-content:space-between; align-items:center;">
+                <div style="font-size:0.85rem; font-weight:700; color:#004b87;">
+                  <i class="fa-solid fa-sliders"></i> Cấu Hình REST Endpoint (OpenAI API Format):
+                </div>
+                <div style="display:flex; gap:6px;">
+                  <button type="button" class="btn btn-secondary" style="font-size:0.72rem; padding:3px 8px;" onclick="applyOaiPreset('ollama')">Nạp Ollama Local</button>
+                  <button type="button" class="btn btn-secondary" style="font-size:0.72rem; padding:3px 8px;" onclick="applyOaiPreset('deepseek')">Nạp DeepSeek</button>
+                  <button type="button" class="btn btn-secondary" style="font-size:0.72rem; padding:3px 8px;" onclick="applyOaiPreset('openai')">Nạp OpenAI</button>
+                </div>
+              </div>
+
+              <div class="form-group" style="margin-bottom:0;">
+                <label style="font-size:0.8rem;">Base URL:</label>
+                <input type="text" id="cfgOaiUrl" class="form-control" style="font-family:monospace; font-size:0.82rem;" placeholder="VD: http://localhost:11434/v1 hoặc https://api.openai.com/v1">
+              </div>
+              <div style="display:grid; grid-template-columns: 1fr 1fr; gap:10px;">
+                <div class="form-group" style="margin-bottom:0;">
+                  <label style="font-size:0.8rem;">API Key:</label>
+                  <input type="password" id="cfgOaiKey" class="form-control" placeholder="sk-... hoặc ollama (nếu dùng local)">
+                </div>
+                <div class="form-group" style="margin-bottom:0;">
+                  <label style="font-size:0.8rem;">Model Name:</label>
+                  <input type="text" id="cfgOaiModel" class="form-control" placeholder="VD: qwen2.5-coder:latest, deepseek-chat, gpt-4o-mini">
+                </div>
+              </div>
+            </div>
+
+            <!-- Claude CLI Settings Panel -->
+            <div id="panelClaude" style="background:#f3f6f9; padding:14px; border-radius:8px; border:1px solid #d2dbe5; display:none; flex-direction:column; gap:10px;">
+              <div style="font-size:0.85rem; font-weight:700; color:#004b87;">
+                <i class="fa-solid fa-terminal"></i> Claude Code CLI Driver:
+              </div>
+              <div class="form-group" style="margin-bottom:0;">
+                <label style="font-size:0.8rem;">Đường dẫn CLI binary (claude):</label>
+                <input type="text" id="cfgClaudeBin" class="form-control" placeholder="Mặc định: claude">
+              </div>
+            </div>
+
+            <!-- Test Connection Box -->
+            <div id="engineTestBox" style="display:none; padding:12px; border-radius:8px; font-family:'JetBrains Mono', monospace; font-size:0.8rem; white-space:pre-wrap; line-height:1.45;"></div>
+
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-top:4px;">
+              <button class="btn btn-secondary" onclick="testCurrentEngineUI(this)">
+                <i class="fa-solid fa-bolt" style="color:#d83b01;"></i> Kiểm Tra Kết Nối (Ping Test)
+              </button>
+              <button class="btn btn-primary" onclick="saveEngineSettingsUI(this)">
+                <i class="fa-solid fa-floppy-disk"></i> Lưu & Áp Dụng Cấu Hình
+              </button>
+            </div>
+          </div>
+        `;
+        document.body.appendChild(modal);
+      }
+
+      // Fetch current settings
+      try {
+        const res = await fetch('/api/settings/engine');
+        const data = await res.json();
+        const cfg = data.config || {};
+        const active = data.active_engine || 'antigravity';
+
+        const r = modal.querySelector(`input[name="engineChoice"][value="${active}"]`);
+        if (r) r.checked = true;
+        toggleEngineFields(active);
+
+        document.getElementById('cfgAgyBin').value = (cfg.antigravity && cfg.antigravity.binary_path) || '';
+        document.getElementById('cfgAgyModel').value = (cfg.antigravity && cfg.antigravity.model) || '';
+
+        const oai = cfg.openai_compat || {};
+        document.getElementById('cfgOaiUrl').value = oai.base_url || 'http://localhost:11434/v1';
+        document.getElementById('cfgOaiKey').value = oai.api_key || 'ollama';
+        document.getElementById('cfgOaiModel').value = oai.model || 'qwen2.5-coder:latest';
+
+        document.getElementById('cfgClaudeBin').value = (cfg.claude_code && cfg.claude_code.binary_path) || '';
+      } catch (e) {
+        console.error('Failed loading engine settings:', e);
+      }
+
+      modal.style.display = 'flex';
+    }
+
+    function toggleEngineFields(engine) {
+      document.getElementById('panelAntigravity').style.display = (engine === 'antigravity') ? 'flex' : 'none';
+      document.getElementById('panelOpenAi').style.display = (engine === 'openai_compat') ? 'flex' : 'none';
+      document.getElementById('panelClaude').style.display = (engine === 'claude_code') ? 'flex' : 'none';
+    }
+
+    function applyOaiPreset(type) {
+      if (type === 'ollama') {
+        document.getElementById('cfgOaiUrl').value = 'http://localhost:11434/v1';
+        document.getElementById('cfgOaiKey').value = 'ollama';
+        document.getElementById('cfgOaiModel').value = 'qwen2.5-coder:latest';
+      } else if (type === 'deepseek') {
+        document.getElementById('cfgOaiUrl').value = 'https://api.deepseek.com/v1';
+        document.getElementById('cfgOaiKey').value = '';
+        document.getElementById('cfgOaiModel').value = 'deepseek-chat';
+      } else if (type === 'openai') {
+        document.getElementById('cfgOaiUrl').value = 'https://api.openai.com/v1';
+        document.getElementById('cfgOaiKey').value = '';
+        document.getElementById('cfgOaiModel').value = 'gpt-4o-mini';
+      }
+    }
+
+    async function testCurrentEngineUI(btn) {
+      const box = document.getElementById('engineTestBox');
+      box.style.display = 'block';
+      box.style.background = '#1e1e1e';
+      box.style.color = '#ffd54f';
+      box.textContent = '⏳ Đang gửi prompt thử nghiệm đến AI Engine, vui lòng chờ...';
+
+      const selected = document.querySelector('input[name="engineChoice"]:checked');
+      const engine_kind = selected ? selected.value : 'antigravity';
+
+      await withLoading(btn, "Đang Kiểm Tra...", async () => {
+        try {
+          const res = await fetch('/api/settings/engine/test', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ engine_kind })
+          });
+          const result = await res.json();
+          if (result.success) {
+            box.style.background = '#0d2818';
+            box.style.color = '#4ade80';
+            box.textContent = `✅ KẾT NỐI THÀNH CÔNG!\n• Engine: ${result.engine_used}\n• Độ trễ phản hồi: ${result.latency_ms} ms\n• Phản hồi từ AI:\n"${result.response}"`;
+          } else {
+            box.style.background = '#3b1111';
+            box.style.color = '#f87171';
+            box.textContent = `❌ KẾT NỐI THẤT BẠI!\n• Engine: ${result.engine_used}\n• Lỗi: ${result.error || 'Không nhận được phản hồi'}`;
+          }
+        } catch (err) {
+          box.style.background = '#3b1111';
+          box.style.color = '#f87171';
+          box.textContent = `❌ Lỗi thực thi mạng: ${err.message}`;
+        }
+      });
+    }
+
+    async function saveEngineSettingsUI(btn) {
+      const selected = document.querySelector('input[name="engineChoice"]:checked');
+      const active_engine = selected ? selected.value : 'antigravity';
+
+      const payload = {
+        active_engine,
+        antigravity_bin: document.getElementById('cfgAgyBin').value.trim(),
+        antigravity_model: document.getElementById('cfgAgyModel').value.trim(),
+        openai_base_url: document.getElementById('cfgOaiUrl').value.trim(),
+        openai_api_key: document.getElementById('cfgOaiKey').value.trim(),
+        openai_model: document.getElementById('cfgOaiModel').value.trim(),
+        claude_bin: document.getElementById('cfgClaudeBin').value.trim()
+      };
+
+      await withLoading(btn, "Đang Lưu Cấu Hình...", async () => {
+        const res = await fetch('/api/settings/engine', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        if (!res.ok) throw new Error(await res.text());
+        showToast("Đã lưu cấu hình AI Engine thành công!");
+        document.getElementById('engineSettingsModal').style.display = 'none';
       });
     }
 

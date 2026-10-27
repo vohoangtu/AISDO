@@ -175,7 +175,7 @@ class AutoReviewer:
             tier="reasoning",
             temperature=0.3,
             max_tokens=2800,
-            timeout=50.0
+            timeout=120.0
         )
         if res and len(res) > 200:
             return res
@@ -246,7 +246,7 @@ class AutoReviewer:
             tier="reasoning",
             temperature=0.2,
             max_tokens=1000,
-            timeout=35.0
+            timeout=120.0
         )
         parsed = self._parse_json_response(raw_resp)
         if parsed and isinstance(parsed.get("overall_score"), (int, float)):

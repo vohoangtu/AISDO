@@ -12,7 +12,10 @@ from app.templates import STAGE_SECTIONS
 
 app = FastAPI(title="AISDO Enterprise Platform — Company Production Edition", version="3.0.0")
 
-app.mount("/static", StaticFiles(directory="/home/fox/Projects/AISDO/static"), name="static")
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+STATIC_DIR = os.path.join(BASE_DIR, "static")
+
+app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 
 class CreateProjectRequest(BaseModel):
@@ -97,24 +100,85 @@ class TaskCodeUpdatePayload(BaseModel):
     commit_note: Optional[str] = ""
 
 
+class EngineConfigPayload(BaseModel):
+    active_engine: Optional[str] = None
+    antigravity_model: Optional[str] = None
+    antigravity_bin: Optional[str] = None
+    openai_base_url: Optional[str] = None
+    openai_api_key: Optional[str] = None
+    openai_model: Optional[str] = None
+    claude_bin: Optional[str] = None
+
+
+class EngineTestPayload(BaseModel):
+    engine_kind: Optional[str] = None
+
+
 @app.get("/")
 async def root():
-    return FileResponse("/home/fox/Projects/AISDO/static/index.html")
+    return FileResponse(os.path.join(STATIC_DIR, "index.html"))
 
 
 @app.get("/api/health")
 async def health():
+    from app.engines.router import engine_router
+    status = engine_router.get_status()
     return {
         "status": "ok",
         "app": "AISDO Enterprise",
-        "version": "2.0.0",
+        "version": "3.1.0",
         "sdlc_stages": 9,
         "storage_engine": "SQLite WAL + SHA-256 Hash Chain",
-        "llm_routing": {
-            "analysis_tier": "auto/pro-reasoning",
-            "execution_tier": "auto/best-fast"
-        }
+        "active_engine": status.get("active_engine"),
+        "available_engines": [k for k, v in status.get("engines", {}).items() if v.get("available")]
     }
+
+
+@app.get("/api/settings/engine")
+async def get_engine_settings():
+    from app.engines.router import engine_router
+    return engine_router.get_status()
+
+
+@app.post("/api/settings/engine")
+async def update_engine_settings(payload: EngineConfigPayload):
+    from app.engines.router import engine_router
+    new_cfg = {}
+    if payload.active_engine:
+        new_cfg["active_engine"] = payload.active_engine
+    
+    if payload.antigravity_model is not None or payload.antigravity_bin is not None:
+        agy = engine_router.config.get("antigravity", {}).copy()
+        if payload.antigravity_model is not None:
+            agy["model"] = payload.antigravity_model
+        if payload.antigravity_bin is not None:
+            agy["binary_path"] = payload.antigravity_bin
+        new_cfg["antigravity"] = agy
+
+    if payload.openai_base_url is not None or payload.openai_api_key is not None or payload.openai_model is not None:
+        oai = engine_router.config.get("openai_compat", {}).copy()
+        if payload.openai_base_url is not None:
+            oai["base_url"] = payload.openai_base_url
+        if payload.openai_api_key is not None:
+            oai["api_key"] = payload.openai_api_key
+        if payload.openai_model is not None:
+            oai["model"] = payload.openai_model
+        new_cfg["openai_compat"] = oai
+
+    if payload.claude_bin is not None:
+        cl = engine_router.config.get("claude_code", {}).copy()
+        cl["binary_path"] = payload.claude_bin
+        new_cfg["claude_code"] = cl
+
+    engine_router.save_config(new_cfg)
+    return {"status": "ok", "settings": engine_router.get_status()}
+
+
+@app.post("/api/settings/engine/test")
+async def test_engine_settings(payload: Optional[EngineTestPayload] = None):
+    from app.engines.router import engine_router
+    kind = payload.engine_kind if payload else None
+    return await engine_router.test_connection(kind)
 
 
 @app.get("/api/projects")
@@ -166,6 +230,14 @@ async def get_stage_diff(project_id: str, stage_id: int, from_ver: str = "", to_
 async def run_stage(project_id: str, stage_id: int):
     try:
         return await orchestrator.run_stage(project_id, stage_id)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/api/projects/{project_id}/generate-baseline")
+async def generate_baseline_docs(project_id: str):
+    try:
+        return await orchestrator.generate_baseline_docs(project_id)
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 

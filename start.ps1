@@ -1,0 +1,8 @@
+Set-Location $PSScriptRoot
+if (-not (Test-Path ".venv\Scripts\python.exe")) {
+    Write-Host "[AISDO] Creating virtual environment..."
+    python -m venv .venv
+    & .\.venv\Scripts\pip.exe install -r requirements.txt
+}
+Write-Host "[AISDO] Starting server at http://localhost:8900 ..."
+& .\.venv\Scripts\python.exe -m uvicorn app.main:app --host 0.0.0.0 --port 8900

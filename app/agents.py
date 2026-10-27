@@ -59,19 +59,127 @@ class AIAgent:
         prompt: str,
         system_override: Optional[str] = None,
         tier: Optional[str] = None,
-        max_tokens: int = 3800
+        max_tokens: int = 3800,
+        timeout: float = 180.0
     ) -> str:
         messages = [
             {"role": "system", "content": system_override or self.persona},
             {"role": "user", "content": prompt}
         ]
-        return await llm_client.chat_completion(
+        raw = await llm_client.chat_completion(
             messages,
             tier=tier or self.default_tier,
             temperature=0.3,
             max_tokens=max_tokens,
-            timeout=60.0
+            timeout=timeout
         )
+        if raw:
+            raw = re.sub(r"</?final_answer>", "", raw, flags=re.IGNORECASE).strip()
+            raw = re.sub(r"<think>[\s\S]*?</think>", "", raw, flags=re.IGNORECASE).strip()
+        return raw
+
+
+def synthesize_domain_metadata(project_name: str, idea: str = "") -> Dict[str, Any]:
+    text = (project_name + " " + (idea or "")).lower()
+    clean_pname = re.sub(r"[^a-zA-Z0-9]+", " ", project_name).strip()
+    words = clean_pname.split()
+    base_prefix = words[0].lower() if words else "core"
+
+    # Domain keyword heuristics
+    if any(k in text for k in ["pet", "thú cưng", "chó", "mèo", "khám", "tiêm chủng"]):
+        entity_name = "PetAppointment"
+        table_name = "pet_appointments"
+        audit_table = "pet_care_audit_events"
+        service_class = "PetAppointmentService"
+        guard_class = "PetHealthGuard"
+        analytics_class = "PetCareAnalytics"
+        mod_core = "appointment_service"
+        mod_sec = "pet_health_guard"
+        mod_stat = "pet_care_analytics"
+        entity_desc = "Hồ sơ lịch hẹn khám & tiêm chủng thú cưng"
+        field_primary = "appointment_id"
+        field_name = "pet_name"
+        endpoint = "/api/v1/appointments"
+        sample_name = "Lịch khám Mèo MiMi"
+    elif any(k in text for k in ["food", "món", "quán", "giao hàng", "shipper", "bếp", "đặt món"]):
+        entity_name = "FoodOrder"
+        table_name = "food_orders"
+        audit_table = "order_audit_events"
+        service_class = "FoodOrderService"
+        guard_class = "DeliverySecurityGuard"
+        analytics_class = "FoodQuickAnalytics"
+        mod_core = "order_service"
+        mod_sec = "delivery_security_guard"
+        mod_stat = "order_analytics"
+        entity_desc = "Đơn đặt món ăn giao hàng tận nơi"
+        field_primary = "order_id"
+        field_name = "customer_name"
+        endpoint = "/api/v1/orders"
+        sample_name = "Đơn giao Cơm gà Hội An"
+    elif any(k in text for k in ["agent", "karma", "kiếm tiền", "tự động", "bot"]):
+        entity_name = "AgentTask"
+        table_name = "agent_tasks"
+        audit_table = "agent_execution_audit_events"
+        service_class = "AgentWorkflowService"
+        guard_class = "AgentSecurityGuard"
+        analytics_class = "RevenueAnalytics"
+        mod_core = "agent_workflow_service"
+        mod_sec = "agent_security_guard"
+        mod_stat = "revenue_analytics"
+        entity_desc = "Tác vụ tự trị và luồng sinh doanh thu của Agent"
+        field_primary = "task_id"
+        field_name = "task_name"
+        endpoint = "/api/v1/agent/tasks"
+        sample_name = "Chiến dịch sinh doanh thu tự động"
+    elif any(k in text for k in ["bank", "thanh toán", "tiền tệ", "đối soát", "ngân hàng", "tài chính", "zero-trust"]):
+        entity_name = "TransactionRecord"
+        table_name = "financial_transactions"
+        audit_table = "transaction_audit_events"
+        service_class = "FinancialTransactionService"
+        guard_class = "TransactionSecurityGuard"
+        analytics_class = "ReconciliationAnalytics"
+        mod_core = "transaction_service"
+        mod_sec = "transaction_security_guard"
+        mod_stat = "reconciliation_analytics"
+        entity_desc = "Bản ghi giao dịch và đối soát tài chính số"
+        field_primary = "transaction_id"
+        field_name = "account_holder"
+        endpoint = "/api/v1/transactions"
+        sample_name = "Giao dịch chuyển tiền liên ngân hàng"
+    else:
+        pascal_name = "".join(w.capitalize() for w in words) or "Domain"
+        entity_name = f"{pascal_name}Record"
+        table_name = f"{base_prefix}_records"
+        audit_table = f"{base_prefix}_audit_events"
+        service_class = f"{pascal_name}Service"
+        guard_class = f"{pascal_name}SecurityGuard"
+        analytics_class = f"{pascal_name}Analytics"
+        mod_core = f"{base_prefix}_service"
+        mod_sec = f"{base_prefix}_security_guard"
+        mod_stat = f"{base_prefix}_analytics"
+        entity_desc = f"Bản ghi nghiệp vụ cốt lõi của {project_name}"
+        field_primary = "record_id"
+        field_name = "name"
+        endpoint = f"/api/v1/{base_prefix}/records"
+        sample_name = f"Bản ghi {project_name}"
+
+    return {
+        "entity_name": entity_name,
+        "table_name": table_name,
+        "audit_table": audit_table,
+        "service_class": service_class,
+        "guard_class": guard_class,
+        "analytics_class": analytics_class,
+        "mod_core": mod_core,
+        "mod_sec": mod_sec,
+        "mod_stat": mod_stat,
+        "entity_desc": entity_desc,
+        "field_primary": field_primary,
+        "field_name": field_name,
+        "endpoint": endpoint,
+        "sample_name": sample_name,
+        "prefix": base_prefix
+    }
 
 
 class PMAgent(AIAgent):
@@ -221,6 +329,7 @@ HÃY CẬP NHẬT VÀ HOÀN THIỆN LẠI TOÀN BỘ TÀI LIỆU (giữ nguyên 
 | **RISK-03** | Lỗi sinh mã nguồn hoặc vòng lặp sửa lỗi kéo dài | Trung bình | Trung bình | Áp dụng bộ kiểm thử tự động + Circuit Breaker ngắt mạch sau 3 lần thử. |"""
 
     def _fallback_prd(self, project_name: str, idea: str, project_type: str) -> str:
+        meta = synthesize_domain_metadata(project_name, idea)
         return f"""# TÀI LIỆU ĐẶC TẢ YÊU CẦU SẢN PHẨM (ENTERPRISE PRD — v2.0)
 *Biên soạn bởi Alice (Principal BA/PM) • Dự án: {project_name} ({project_type.upper()})*
 
@@ -228,11 +337,11 @@ HÃY CẬP NHẬT VÀ HOÀN THIỆN LẠI TOÀN BỘ TÀI LIỆU (giữ nguyên 
 
 ## 1. Tổng Quan, Tầm Nhìn & Mục Tiêu Định Lượng (OKRs/KPIs)
 - **Bối cảnh & Bài toán:** {idea}
-- **Tầm nhìn sản phẩm:** Xây dựng hệ thống đạt chuẩn Enterprise về độ tin cậy, bảo mật mã nguồn và tự động hóa kiểm toán đầu-cuối.
+- **Tầm nhìn sản phẩm:** Xây dựng hệ thống {project_name} đạt chuẩn Enterprise về độ tin cậy, bảo mật mã nguồn và tự động hóa kiểm toán đầu-cuối.
 
 | Mã Mục Tiêu | Chỉ số Đo lường (KPI) | Mức Cơ Sở (Baseline) | Mục Tiêu Cam Kết (Target SLA) |
 | :--- | :--- | :--- | :--- |
-| **GOAL-01** | Tốc độ xử lý giao dịch nghiệp vụ cốt lõi | Xử lý thủ công / rời rạc | Độ trễ p95 < 100ms, tự động hóa >= 80% |
+| **GOAL-01** | Tốc độ xử lý nghiệp vụ {meta['entity_desc']} | Xử lý thủ công / rời rạc | Độ trễ p95 < 100ms, tự động hóa >= 80% |
 | **GOAL-02** | Độ tin cậy & Toàn vẹn dữ liệu | Không có kiểm chứng mã băm | 100% bản ghi quan trọng có SHA-256 checksum |
 | **GOAL-03** | Độ phủ kiểm thử & An toàn mã nguồn | Kiểm thử thủ công | Unit test coverage >= 85%, 0 lỗ hổng SAST |
 
@@ -242,23 +351,23 @@ HÃY CẬP NHẬT VÀ HOÀN THIỆN LẠI TOÀN BỘ TÀI LIỆU (giữ nguyên 
 
 ### 2.1 Kịch Bản User Stories Chuẩn BDD (Given-When-Then)
 
-#### US01: Thực Thi & Kiểm Soát Nghiệp Vụ Lõi
-- **Given** người dùng hoặc hệ thống tích hợp gửi yêu cầu xử lý dữ liệu nghiệp vụ của `{project_name}`,
-- **When** dịch vụ trung tâm tiếp nhận payload,
-- **Then** hệ thống kiểm tra tính hợp lệ (Validation), thực thi quy tắc nghiệp vụ, lưu trạng thái và trả về mã định danh kèm checksum.
+#### US01: Thực Thi & Kiểm Soát Nghiệp Vụ Lõi ({meta['entity_name']})
+- **Given** người dùng hoặc hệ thống tích hợp gửi yêu cầu xử lý `{meta['entity_desc']}` của `{project_name}`,
+- **When** dịch vụ trung tâm `{meta['service_class']}` tiếp nhận payload,
+- **Then** hệ thống kiểm tra tính hợp lệ (Validation), thực thi quy tắc nghiệp vụ, lưu trạng thái và trả về `{meta['field_primary']}` kèm checksum.
 - **AC1.1 (Happy Path):** Xử lý thành công 100% bản ghi hợp lệ trong < 50ms.
-- **AC1.2 (Edge/Error Case):** Từ chối ngay lập tức các bản ghi thiếu trường bắt buộc hoặc sai định dạng với ngoại lệ `ValueError` tường minh.
+- **AC1.2 (Edge/Error Case):** Từ chối ngay lập tức các bản ghi thiếu `{meta['field_primary']}` hoặc `{meta['field_name']}` với ngoại lệ `ValueError` tường minh.
 
 #### US02: Truy Vết Kiểm Toán & Đối Soát An Toàn
-- **Given** một thay đổi trạng thái quan trọng vừa diễn ra trên hệ thống,
-- **When** bộ ghi nhật ký kiểm toán được kích hoạt,
+- **Given** một thay đổi trạng thái quan trọng vừa diễn ra trên hệ thống `{project_name}`,
+- **When** bộ ghi nhật ký kiểm toán `{meta['guard_class']}` được kích hoạt,
 - **Then** sự kiện được ghi nối tiếp kèm mã băm SHA-256 liên kết với bản ghi trước đó, cho phép xác minh chống giả mạo bất kỳ lúc nào.
 
 ### 2.2 Đặc Tả Luồng Màn Hình & Máy Trạng Thái Giao Diện (UI/UX Screen State Machine)
 
 | Mã Màn Hình / View | Mục Đích Nghiệp Vụ | Trạng Thái `Loading` | Trạng Thái `Empty` | Trạng Thái `Error` | Trạng Thái `Success` |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **SCR-01: Command Dashboard** | Khởi tạo & giám sát các bản ghi nghiệp vụ cốt lõi | Hiển thị Skeleton Shimmer & khóa nút Submit chống bấm đúp | Hiển thị hướng dẫn tạo bản ghi đầu tiên + CTA rõ ràng | Hiển thị Toast/Banner lỗi kèm mã lỗi chuẩn hóa (không lộ Traceback) | Cập nhật bảng tức thì kèm huy hiệu `SHA-256 Verified` |
+| **SCR-01: Command Dashboard** | Khởi tạo & giám sát {meta['entity_desc']} | Hiển thị Skeleton Shimmer & khóa nút Submit chống bấm đúp | Hiển thị hướng dẫn tạo {meta['entity_name']} đầu tiên + CTA rõ ràng | Hiển thị Toast/Banner lỗi kèm mã lỗi chuẩn hóa (không lộ Traceback) | Cập nhật bảng tức thì kèm huy hiệu `SHA-256 Verified` |
 | **SCR-02: Audit & Integrity Inspector** | Tra cứu chuỗi kiểm toán & đối soát toàn vẹn dữ liệu | Hiển thị tiến trình xác minh chuỗi băm `0% -> 100%` | Thông báo `"Chưa phát sinh sự kiện kiểm toán"` | Cảnh báo đỏ `CHAIN_BROKEN` kèm vị trí bản ghi bị can thiệp | Hiển thị chuỗi khối xanh `VALID` kèm `Head Hash` |
 
 ---
@@ -274,7 +383,7 @@ quadrantChart
     quadrant-2 Truyen thong
     quadrant-3 Thu cong
     quadrant-4 Cong kenh
-    AISDO Enterprise Solution: [0.88, 0.90]
+    {project_name} Enterprise Solution: [0.88, 0.90]
     Legacy Scripts: [0.30, 0.25]
     Generic SaaS Tool: [0.55, 0.60]
     Heavy Monolith ERP: [0.40, 0.80]
@@ -288,19 +397,19 @@ quadrantChart
 
 | Mã REQ | Ưu Tiên | Thực Thể (Entities) | Hành Vi Kích Hoạt (WHEN -> THEN) | Cơ Chế Cưỡng Chế (Enforced By) | Phụ Thuộc / Kích Hoạt (Depends On / Triggers) |
 | :--- | :---: | :--- | :--- | :--- | :--- |
-| **REQ-01** | **P0** | `DomainRecord` | **WHEN** nhận yêu cầu đăng ký thực thể mới $\rightarrow$ **THEN** kiểm tra trường định danh khác rỗng, chuẩn hóa payload và gán nhãn thời gian ISO-8601. | Domain Validation (`__post_init__`) & DB `CHECK` | Triggers: `REQ-02` |
-| **REQ-02** | **P0** | `DomainRecord`, `AuditEvent` | **WHEN** bản ghi được khởi tạo hoặc cập nhật $\rightarrow$ **THEN** tính mã băm mật mã `SHA-256` trên toàn bộ nội dung chuẩn hóa. | Crypto Service (`hashlib.sha256`) | Depends on: `REQ-01` |
-| **REQ-03** | **P0** | `DomainRecord` | **WHEN** truy vấn hoặc kiểm tra toàn vẹn theo `record_id` $\rightarrow$ **THEN** đối chiếu mã băm hiện hành với mã băm tính lại trong thời gian $O(1)$. | Repository Index & `verify_integrity()` | Depends on: `REQ-02` |
-| **REQ-04** | **P1** | `HealthSummary` | **WHEN** hệ thống giám sát gọi endpoint sức khỏe $\rightarrow$ **THEN** trả về tổng số bản ghi, tỷ lệ toàn vẹn và trạng thái sẵn sàng. | Analytics Engine (`summary()`) | Depends on: `REQ-01`, `REQ-03` |
+| **REQ-01** | **P0** | `{meta['entity_name']}` | **WHEN** nhận yêu cầu đăng ký `{meta['entity_name']}` mới $\rightarrow$ **THEN** kiểm tra `{meta['field_primary']}` và `{meta['field_name']}` khác rỗng, chuẩn hóa payload và gán nhãn thời gian ISO-8601. | Domain Validation (`__post_init__`) & DB `CHECK` | Triggers: `REQ-02` |
+| **REQ-02** | **P0** | `{meta['entity_name']}`, `AuditEvent` | **WHEN** bản ghi được khởi tạo hoặc cập nhật $\rightarrow$ **THEN** tính mã băm mật mã `SHA-256` trên toàn bộ nội dung chuẩn hóa. | Crypto Service (`hashlib.sha256`) | Depends on: `REQ-01` |
+| **REQ-03** | **P0** | `{meta['entity_name']}` | **WHEN** truy vấn hoặc kiểm tra toàn vẹn theo `{meta['field_primary']}` $\rightarrow$ **THEN** đối chiếu mã băm hiện hành với mã băm tính lại trong thời gian $O(1)$. | Repository Index & `verify_integrity()` | Depends on: `REQ-02` |
+| **REQ-04** | **P1** | `HealthSummary` | **WHEN** hệ thống giám sát gọi endpoint sức khỏe `{meta['endpoint']}` $\rightarrow$ **THEN** trả về tổng số bản ghi, tỷ lệ toàn vẹn và trạng thái sẵn sàng. | Analytics Engine (`summary()`) | Depends on: `REQ-01`, `REQ-03` |
 
 ### 4.2 Bảng Luật Bất Biến Nghiệp Vụ (ECC Domain Invariants — Luôn Đúng Trong Mọi Trạng Thái)
 
 | Mã INV | Quy Tắc Bất Biến (Always-True Domain Invariant) | Tầng Cưỡng Chế | Hành Động Khi Phát Hiện Vi Phạm |
 | :--- | :--- | :--- | :--- |
-| **INV-01** | Không tồn tại bất kỳ `DomainRecord` nào có `record_id` hoặc `name` rỗng/chỉ chứa khoảng trắng trong bộ nhớ hoặc DB. | Constructor & SQL `CHECK(length(trim(name)) > 0)` | Ném ngoại lệ `ValueError` tức thì & hủy bỏ giao dịch (Rollback). |
-| **INV-02** | Mọi bản ghi hợp lệ luôn có `checksum` SHA-256 dài đúng 64 ký tự hex khớp tuyệt đối với dữ liệu gốc. | `DomainRecord.__post_init__` & `verify_integrity()` | Đánh dấu bản ghi bị can thiệp (`TAMPERED`) và từ chối xử lý. |
-| **INV-03** | Chuỗi nhật ký kiểm toán (`security_audit_events`) chỉ được phép ghi nối tiếp (Append-only), `prev_hash` bản ghi sau phải bằng `entry_hash` bản ghi liền trước. | Storage Layer (`verify_audit_chain`) | Phát cảnh báo vi phạm toàn vẹn chuỗi kiểm toán (`CHAIN_BROKEN`). |
-| **INV-04** | Các phép tính thống kê tỷ lệ hoặc trung bình không bao giờ gây lỗi chia cho 0 (`ZeroDivisionError`) ngay cả khi tập dữ liệu rỗng. | `AnalyticsEngine.summary()` | Trả về giá trị an toàn mặc định (`0` hoặc `0.0`) khi `total == 0`. |
+| **INV-01** | Không tồn tại bất kỳ `{meta['entity_name']}` nào có `{meta['field_primary']}` hoặc `{meta['field_name']}` rỗng/chỉ chứa khoảng trắng trong bộ nhớ hoặc DB. | Constructor & SQL `CHECK(length(trim({meta['field_name']})) > 0)` | Ném ngoại lệ `ValueError` tức thì & hủy bỏ giao dịch (Rollback). |
+| **INV-02** | Mọi bản ghi hợp lệ luôn có `checksum` SHA-256 dài đúng 64 ký tự hex khớp tuyệt đối với dữ liệu gốc. | `{meta['entity_name']}.__post_init__` & `verify_integrity()` | Đánh dấu bản ghi bị can thiệp (`TAMPERED`) và từ chối xử lý. |
+| **INV-03** | Chuỗi nhật ký kiểm toán (`{meta['audit_table']}`) chỉ được phép ghi nối tiếp (Append-only), `prev_hash` bản ghi sau phải bằng `entry_hash` bản ghi liền trước. | Storage Layer (`verify_audit_chain`) | Phát cảnh báo vi phạm toàn vẹn chuỗi kiểm toán (`CHAIN_BROKEN`). |
+| **INV-04** | Các phép tính thống kê tỷ lệ hoặc trung bình không bao giờ gây lỗi chia cho 0 (`ZeroDivisionError`) ngay cả khi tập dữ liệu rỗng. | `{meta['analytics_class']}.summary()` | Trả về giá trị an toàn mặc định (`0` hoặc `0.0`) khi `total == 0`. |
 
 ---
 
@@ -333,7 +442,7 @@ class ArchitectAgent(AIAgent):
             default_tier="reasoning"
         )
 
-    async def generate_section(self, section_spec: Dict[str, Any], project_name: str, prd_summary: str) -> str:
+    async def generate_section(self, section_spec: Dict[str, Any], project_name: str, prd_summary: str, idea: str = "") -> str:
         sections = get_sections_for_stage(3)
         sec_list = "\n".join([f"- **`## {s['title']}`**: {s['prompt']}" for s in sections])
         prompt = f"""Dự án Doanh nghiệp: {project_name}
@@ -353,7 +462,7 @@ Quy tắc bắt buộc:
 - Phần 5 & 6 có đặc tả REST API JSON mẫu, bảng phân tích đe dọa STRIDE và sơ đồ `stateDiagram-v2`."""
         res = await self.execute_task(prompt, tier="reasoning", max_tokens=4000)
         if not res or len(res) < 300:
-            return self._fallback_arch(project_name)
+            return self._fallback_arch(project_name, idea)
         return res
 
     async def generate_single_section(
@@ -398,7 +507,8 @@ HÃY CẬP NHẬT HOÀN CHỈNH TÀI LIỆU KIẾN TRÚC (giữ đúng 6 mục �
             return previous_content + f"\n\n---\n*Đã tối ưu hóa ADR, SQL Schemas và mô hình bảo mật STRIDE theo chỉ đạo: {human_feedback or 'Reviewer'}.*"
         return res
 
-    def _fallback_arch(self, project_name: str) -> str:
+    def _fallback_arch(self, project_name: str, idea: str = "") -> str:
+        meta = synthesize_domain_metadata(project_name, idea)
         return f"""# THIẾT KẾ KIẾN TRÚC GIẢI PHÁP DOANH NGHIỆP (SOLUTION ARCHITECTURE — v2.0)
 *Biên soạn bởi Bob (Principal Solution Architect) • Dự án: {project_name}*
 
@@ -418,24 +528,24 @@ HÃY CẬP NHẬT HOÀN CHỈNH TÀI LIỆU KIẾN TRÚC (giữ đúng 6 mục �
 
 ```mermaid
 flowchart TD
-    Client["Client / API Consumer"] --> Guard["Security & Input Validation Guard"]
-    Guard --> Service["Core Domain Service Engine"]
-    Service --> Analytics["Workflow & Health Analytics"]
-    Service --> Store[("Transactional State & Audit Store")]
+    Client["Client / API Consumer"] --> Guard["{meta['guard_class']}"]
+    Guard --> Service["{meta['service_class']}"]
+    Service --> Analytics["{meta['analytics_class']}"]
+    Service --> Store[("Transactional Store & Audit Hash Chain")]
 ```
 
 ```mermaid
 sequenceDiagram
     participant C as Client / Caller
-    participant G as Security Guard
-    participant S as Core Domain Service
+    participant G as {meta['guard_class']}
+    participant S as {meta['service_class']}
     participant A as Audit Hash Chain
-    C->>G: Gửi yêu cầu nghiệp vụ (Payload)
+    C->>G: Gửi yêu cầu {meta['entity_desc']} (Payload)
     G->>G: Kiểm tra hợp lệ & Quét an toàn
     G->>S: Chuyển thực thi nghiệp vụ
     S->>A: Tính mã băm SHA-256 & Ghi nhận trạng thái
     A-->>S: Xác nhận Checksum
-    S-->>C: Trả kết quả + Mã định danh & Checksum
+    S-->>C: Trả kết quả + {meta['field_primary']} & Checksum
 ```
 
 ---
@@ -446,15 +556,15 @@ sequenceDiagram
 
 | Đường Dẫn File (`Workspace`) | Trách Nhiệm Chính (Single Responsibility) | Public Interfaces / Classes | Phụ Thuộc (Dependencies) |
 | :--- | :--- | :--- | :--- |
-| `src/core_service.py` | Quản lý vòng đời thực thể nghiệp vụ, kiểm tra `INV-01`, `INV-02` và truy xuất $O(1)$ | `DomainRecord`, `CoreService.register()`, `get()`, `verify_integrity()` | `dataclasses`, `hashlib`, `datetime` |
-| `src/security_guard.py` | Kiểm soát chữ ký mật mã, băm chuỗi kiểm toán nối tiếp (`INV-03`) và chống sửa đổi | `SecurityGuard`, `verify_integrity()`, `summary()` | `hashlib`, `src.core_service` |
-| `src/analytics_engine.py` | Tổng hợp chỉ số vận hành, kiểm tra sức khỏe phân hệ an toàn với biên rỗng (`INV-04`) | `AnalyticsEngine`, `summary()` | `typing`, `src.core_service` |
-| `tests/test_*.py` | Kiểm thử đơn vị tự động bao phủ Happy Path & 8 nhóm Edge Cases chuẩn ECC | `TestCoreService`, `TestSecurityGuard`, `TestAnalyticsEngine` | `unittest`, `src.*` |
+| `src/{meta['mod_core']}.py` | Quản lý {meta['entity_desc']}, kiểm tra `INV-01`, `INV-02` và truy xuất $O(1)$ | `{meta['entity_name']}`, `{meta['service_class']}.register()`, `get()`, `verify_integrity()` | `dataclasses`, `hashlib`, `datetime` |
+| `src/{meta['mod_sec']}.py` | Kiểm soát chữ ký mật mã, băm chuỗi kiểm toán nối tiếp (`INV-03`) và chống sửa đổi | `{meta['guard_class']}`, `verify_integrity()`, `summary()` | `hashlib`, `src.{meta['mod_core']}` |
+| `src/{meta['mod_stat']}.py` | Tổng hợp chỉ số vận hành {project_name}, kiểm tra sức khỏe an toàn với biên rỗng (`INV-04`) | `{meta['analytics_class']}`, `summary()` | `typing`, `src.{meta['mod_core']}` |
+| `tests/test_*.py` | Kiểm thử đơn vị tự động bao phủ Happy Path & 8 nhóm Edge Cases chuẩn ECC | `Test{meta['service_class']}`, `Test{meta['guard_class']}`, `Test{meta['analytics_class']}` | `unittest`, `src.*` |
 | `docs/CODEMAPS/INDEX.md` | Bản đồ kiến trúc trích xuất tự động từ AST làm nguồn sự thật duy nhất | Codemap Index Table | Sinh tự động bởi `RealExecutionRunner` |
 
 ### 3.2 Trình Tự Xây Dựng 6 Bước Chuẩn ECC (6-Step Build Sequence)
-1. **Bước 1 — Types & Domain Invariants:** Định nghĩa `DomainRecord` kèm kiểm tra bất biến `INV-01`, `INV-02` tại `__post_init__`.
-2. **Bước 2 — Core Domain Logic:** Hiện thực hóa các phương thức nghiệp vụ `register()`, `get()`, `verify_integrity()`.
+1. **Bước 1 — Types & Domain Invariants:** Định nghĩa `{meta['entity_name']}` kèm kiểm tra bất biến `INV-01`, `INV-02` tại `__post_init__`.
+2. **Bước 2 — Core Domain Logic:** Hiện thực hóa các phương thức nghiệp vụ `{meta['service_class']}`: `register()`, `get()`, `verify_integrity()`.
 3. **Bước 3 — Persistence & Concurrency Locks:** Thiết lập cấu trúc lưu trữ ACID, khóa chống ghi đè đồng thời (`version_id`).
 4. **Bước 4 — Service & Health APIs:** Kết nối bộ tổng hợp chỉ số `summary()` và chuẩn hóa phản hồi JSON.
 5. **Bước 5 — 8-Edge-Case TDD Suite:** Thực thi bộ test `unittest` kiểm tra biên rỗng, dữ liệu sai kiểu, sửa đổi trái phép.
@@ -473,9 +583,9 @@ sequenceDiagram
 ## 4. Thiết Kế Cơ Sở Dữ Liệu, Chỉ Mục & Chống Race Condition (SQL DDL & Locks)
 
 ```sql
-CREATE TABLE domain_records (
-    record_id VARCHAR(64) PRIMARY KEY,
-    name VARCHAR(255) NOT NULL CHECK (length(trim(name)) > 0),
+CREATE TABLE {meta['table_name']} (
+    {meta['field_primary']} VARCHAR(64) PRIMARY KEY,
+    {meta['field_name']} VARCHAR(255) NOT NULL CHECK (length(trim({meta['field_name']})) > 0),
     payload_json TEXT NOT NULL DEFAULT '{{}}',
     checksum CHAR(64) NOT NULL CHECK (length(checksum) = 64),
     version_id INTEGER NOT NULL DEFAULT 1,
@@ -485,9 +595,9 @@ CREATE TABLE domain_records (
     updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
-CREATE TABLE security_audit_events (
+CREATE TABLE {meta['audit_table']} (
     event_id INTEGER PRIMARY KEY AUTOINCREMENT,
-    record_id VARCHAR(64) NOT NULL REFERENCES domain_records(record_id),
+    record_id VARCHAR(64) NOT NULL REFERENCES {meta['table_name']}({meta['field_primary']}),
     actor VARCHAR(128) NOT NULL,
     action VARCHAR(64) NOT NULL,
     prev_hash CHAR(64) NOT NULL,
@@ -496,13 +606,13 @@ CREATE TABLE security_audit_events (
 );
 
 -- Foreign Key & Hot-Query Covering Indexes (ECC Database-Reviewer Standard)
-CREATE INDEX idx_domain_records_tenant_status ON domain_records(tenant_id, status, created_at);
-CREATE INDEX idx_audit_events_record_fk ON security_audit_events(record_id, recorded_at);
+CREATE INDEX idx_{meta['table_name']}_tenant_status ON {meta['table_name']}(tenant_id, status, created_at);
+CREATE INDEX idx_{meta['audit_table']}_fk ON {meta['audit_table']}(record_id, recorded_at);
 ```
 
 - **Chiến lược Chống Race Condition & Lock Ordering (ECC DB Standard):**
-  1. **Optimistic Concurrency Control (`version_id`):** Mọi lệnh cập nhật bắt buộc kiểm tra `WHERE record_id = :id AND version_id = :expected_ver` và tăng `version_id = version_id + 1` để triệt tiêu lỗi Lost Update khi 2 tiến trình ghi cùng lúc.
-  2. **Deterministic Lock Ordering:** Khi cập nhật nhiều bản ghi trong một giao dịch, luôn sắp xếp theo `ORDER BY record_id ASC` để loại bỏ 100% nguy cơ Deadlock.
+  1. **Optimistic Concurrency Control (`version_id`):** Mọi lệnh cập nhật bắt buộc kiểm tra `WHERE {meta['field_primary']} = :id AND version_id = :expected_ver` và tăng `version_id = version_id + 1` để triệt tiêu lỗi Lost Update khi 2 tiến trình ghi cùng lúc.
+  2. **Deterministic Lock Ordering:** Khi cập nhật nhiều bản ghi trong một giao dịch, luôn sắp xếp theo `ORDER BY {meta['field_primary']} ASC` để loại bỏ 100% nguy cơ Deadlock.
   3. **Row-Level Isolation (`tenant_id`):** Mọi truy vấn nghiệp vụ đều gắn điều kiện cô lập theo `tenant_id`.
 - **Kịch bản Chuyển đổi & Nâng cấp Cơ sở dữ liệu (Database Migration & Rollback Plan):**
   - **UP Migration (`migrations/001_up.sql`):** Thực thi trong khối giao dịch `BEGIN IMMEDIATE; ... COMMIT;`, sử dụng `CREATE TABLE IF NOT EXISTS` và `ALTER TABLE ... ADD COLUMN` có giá trị `DEFAULT` an toàn (Zero-Downtime Expand-Contract Pattern).
@@ -514,9 +624,9 @@ CREATE INDEX idx_audit_events_record_fk ON security_audit_events(record_id, reco
 
 | Method | Endpoint | Mục đích Nghiệp vụ | Mã Phản Hồi Chuẩn |
 | :---: | :--- | :--- | :--- |
-| `POST` | `/api/v1/records` | Đăng ký bản ghi nghiệp vụ mới & sinh SHA-256 checksum | `201 Created`, `400 Bad Request` |
-| `GET` | `/api/v1/records/{id}` | Truy xuất thông tin bản ghi & xác minh tính toàn vẹn | `200 OK`, `404 Not Found` |
-| `GET` | `/api/v1/health/summary` | Báo cáo chỉ số vận hành & sức khỏe phân hệ | `200 OK` |
+| `POST` | `{meta['endpoint']}` | Đăng ký {meta['entity_desc']} mới & sinh SHA-256 checksum | `201 Created`, `400 Bad Request` |
+| `GET` | `{meta['endpoint']}/{{id}}` | Truy xuất thông tin bản ghi & xác minh tính toàn vẹn | `200 OK`, `404 Not Found` |
+| `GET` | `{meta['endpoint']}/health/summary` | Báo cáo chỉ số vận hành & sức khỏe phân hệ {project_name} | `200 OK` |
 
 ---
 
@@ -547,7 +657,7 @@ class PlannerAgent(AIAgent):
             default_tier="reasoning"
         )
 
-    async def draft_tasks(self, prd_content: str, arch_content: str, project_name: str) -> str:
+    async def draft_tasks(self, prd_content: str, arch_content: str, project_name: str, idea: str = "") -> str:
         prompt = f"""Dựa vào TOÀN BỘ PRD và TOÀN BỘ Kiến trúc Giải pháp của dự án '{project_name}':
 
 --- TÀI LIỆU PRD (STAGE 02) ---
@@ -582,7 +692,7 @@ Lập bảng Markdown ánh xạ toàn bộ các mã yêu cầu `REQ-01`..`REQ-08
 ]"""
         res = await self.execute_task(prompt, tier="reasoning", max_tokens=3600)
         if not res or len(res) < 250:
-            return self._fallback_tasks(project_name)
+            return self._fallback_tasks(project_name, idea)
         return res
 
     async def revise_tasks(self, previous_tasks: str, critique_points: List[str], recommendations: List[str], human_feedback: str = "") -> str:
@@ -603,7 +713,7 @@ Hãy cập nhật lại đầy đủ cả 2 phần (`## 1. Ma Trận Truy Vết 
             return previous_tasks
         return res
 
-    def extract_structured_tasks(self, wbs_content: str, project_name: str, idea: str) -> List[Dict[str, Any]]:
+    def extract_structured_tasks(self, wbs_content: str, project_name: str, idea: str = "") -> List[Dict[str, Any]]:
         """Extracts structured WBS tasks from Stage 4 output so Stage 5 can generate real project-specific code."""
         if wbs_content:
             m = re.search(r"```json\s*(\[[\s\S]*?\])\s*```", wbs_content)
@@ -631,33 +741,34 @@ Hãy cập nhật lại đầy đủ cả 2 phần (`## 1. Ma Trận Truy Vết 
                 except Exception:
                     pass
 
+        meta = synthesize_domain_metadata(project_name, idea)
         return [
             {
                 "task_id": "TSK-01",
-                "title": f"Core Domain Service — {project_name}",
-                "module_name": "core_service",
+                "title": f"{meta['service_class']} — {project_name}",
+                "module_name": meta["mod_core"],
                 "assignee": "Alex (Dev)",
                 "priority": "P0",
                 "points": 5,
-                "description": f"Xây dựng lớp dịch vụ cốt lõi xử lý nghiệp vụ chính của dự án '{project_name}': {idea}. Hỗ trợ thêm, truy vấn, xác thực dữ liệu và thống kê.",
+                "description": f"Xây dựng lớp dịch vụ cốt lõi xử lý {meta['entity_desc']} cho dự án '{project_name}': {idea}. Hỗ trợ thêm, truy vấn, xác thực dữ liệu và thống kê.",
                 "acceptance_criteria": "Tạo bản ghi hợp lệ thành công, từ chối dữ liệu rỗng/sai định dạng bằng ValueError, trả về thống kê chính xác.",
                 "status": "PENDING"
             },
             {
                 "task_id": "TSK-02",
-                "title": f"Security & Audit Guard — {project_name}",
-                "module_name": "security_guard",
+                "title": f"{meta['guard_class']} — {project_name}",
+                "module_name": meta["mod_sec"],
                 "assignee": "Alex (Dev)",
                 "priority": "P0",
                 "points": 8,
-                "description": f"Xây dựng module kiểm soát an toàn, băm dữ liệu SHA-256 và ghi nhật ký kiểm toán bất biến cho '{project_name}'.",
+                "description": f"Xây dựng module kiểm soát an toàn, băm dữ liệu SHA-256 và ghi nhật ký kiểm toán bất biến {meta['audit_table']} cho '{project_name}'.",
                 "acceptance_criteria": "Tạo và xác thực chữ ký/mã băm chính xác, phát hiện hành vi sửa đổi trái phép trong chuỗi log.",
                 "status": "PENDING"
             },
             {
                 "task_id": "TSK-03",
-                "title": f"Workflow & Health Analytics — {project_name}",
-                "module_name": "analytics_engine",
+                "title": f"{meta['analytics_class']} — {project_name}",
+                "module_name": meta["mod_stat"],
                 "assignee": "Alex (Dev)",
                 "priority": "P1",
                 "points": 5,
@@ -667,8 +778,9 @@ Hãy cập nhật lại đầy đủ cả 2 phần (`## 1. Ma Trận Truy Vết 
             }
         ]
 
-    def _fallback_tasks(self, project_name: str) -> str:
-        default_tasks = self.extract_structured_tasks("", project_name, project_name)
+    def _fallback_tasks(self, project_name: str, idea: str = "") -> str:
+        meta = synthesize_domain_metadata(project_name, idea)
+        default_tasks = self.extract_structured_tasks("", project_name, idea)
         deps_map = {1: "None (Root)", 2: "TSK-01", 3: "TSK-01, TSK-02"}
         risk_map = {1: "Medium", 2: "High", 3: "Low"}
         rows = "\n".join([
@@ -685,10 +797,10 @@ Hãy cập nhật lại đầy đủ cả 2 phần (`## 1. Ma Trận Truy Vết 
 
 | Mã REQ / INV | Tên Yêu Cầu & Luật Bất Biến (PRD) | User Story & AC | Thành Phần Kiến Trúc / Bảng DB / API | Mã Task WBS | Kịch Bản Kiểm Thử QA (Stage 06) |
 | :--- | :--- | :--- | :--- | :---: | :--- |
-| **REQ-01 / INV-01** | Quản lý Thực thể Lõi & Cấm ID/Name Rỗng | `US01` (AC1.1, AC1.2) | `CoreDomainService` / Bảng `domain_records` / `POST /api/v1/records` | **TSK-01** | `test_core_service.py` (Kiểm thử đăng ký, biên rỗng, Unicode & `ValueError`) |
-| **REQ-02 / INV-02** | Băm Mật mã SHA-256 & Phát hiện Can thiệp | `US02` (AC2.1) | `SecurityGuard` / Bảng `security_audit_events` | **TSK-02** | `test_security_guard.py` (Kiểm thử SHA-256 64-hex & phát hiện sửa đổi trái phép) |
-| **REQ-03 / INV-03** | Truy vấn Nhanh $O(1)$ & Chuỗi Audit Bất biến | `US01` (AC1.1) | `CoreDomainService.get()` / Index `idx_domain_records_tenant_status` | **TSK-01** | `test_core_service.py` (Kiểm thử truy xuất $O(1)$ & ID không tồn tại) |
-| **REQ-04 / INV-04** | Tổng hợp Chỉ số Sức khỏe & Chống Chia Cho 0 | `US02` (AC2.2) | `AnalyticsEngine` / `GET /api/v1/health/summary` | **TSK-03** | `test_analytics_engine.py` (Kiểm thử thống kê tập rỗng & tải lớn) |
+| **REQ-01 / INV-01** | Quản lý {meta['entity_name']} & Cấm ID/Name Rỗng | `US01` (AC1.1, AC1.2) | `{meta['service_class']}` / Bảng `{meta['table_name']}` / `{meta['endpoint']}` | **TSK-01** | `test_{meta['mod_core']}.py` (Kiểm thử đăng ký, biên rỗng, Unicode & `ValueError`) |
+| **REQ-02 / INV-02** | Băm Mật mã SHA-256 & Phát hiện Can thiệp | `US02` (AC2.1) | `{meta['guard_class']}` / Bảng `{meta['audit_table']}` | **TSK-02** | `test_{meta['mod_sec']}.py` (Kiểm thử SHA-256 64-hex & phát hiện sửa đổi trái phép) |
+| **REQ-03 / INV-03** | Truy vấn Nhanh $O(1)$ & Chuỗi Audit Bất biến | `US01` (AC1.1) | `{meta['service_class']}.get()` / Index `idx_{meta['table_name']}_tenant_status` | **TSK-01** | `test_{meta['mod_core']}.py` (Kiểm thử truy xuất $O(1)$ & ID không tồn tại) |
+| **REQ-04 / INV-04** | Tổng hợp Chỉ số Sức khỏe & Chống Chia Cho 0 | `US02` (AC2.2) | `{meta['analytics_class']}` / `{meta['endpoint']}/health/summary` | **TSK-03** | `test_{meta['mod_stat']}.py` (Kiểm thử thống kê tập rỗng & tải lớn) |
 
 ---
 
@@ -704,7 +816,7 @@ Hãy cập nhật lại đầy đủ cả 2 phần (`## 1. Ma Trận Truy Vết 
 
 | Mã UAT | REQ / INV Liên Kết | Tiền Điều Kiện (Pre-conditions) | Các Bước Thực Hiện (Test Steps) | Dữ Liệu Kiểm Thử (Test Data) | Kết Quả Nghiệm Thu Kỳ Vọng (Expected Result) |
 | :--- | :---: | :--- | :--- | :--- | :--- |
-| **UAT-01** | `REQ-01`, `INV-01` | Dịch vụ khởi tạo ở trạng thái sạch (`CLOSED`) | 1. Gửi bản ghi hợp lệ<br>2. Gửi bản ghi có `name=""` | `id="REC-01", name="Giao dịch A"` và `name="   "` | Bản ghi 1 trả về `checksum` 64 ký tự; Bản ghi 2 bị chặn bởi `ValueError`. |
+| **UAT-01** | `REQ-01`, `INV-01` | Dịch vụ khởi tạo ở trạng thái sạch (`CLOSED`) | 1. Gửi bản ghi hợp lệ<br>2. Gửi bản ghi có `name=""` | `id="REC-01", name="{meta['sample_name']}"` và `name="   "` | Bản ghi 1 trả về `checksum` 64 ký tự; Bản ghi 2 bị chặn bởi `ValueError`. |
 | **UAT-02** | `REQ-02`, `INV-02` | Đã có bản ghi `REC-01` trong hệ thống | 1. Gọi `verify_integrity("REC-01")`<br>2. Thử can thiệp sửa `payload` trong bộ nhớ rồi gọi lại `verify_integrity` | `payload["amount"] = 999999` | Bước 1 trả về `True`; Bước 2 phát hiện ngay sự can thiệp và trả về `False`. |
 | **UAT-03** | `REQ-03`, `INV-03` | Chuỗi nhật ký kiểm toán đang hoạt động | Thực hiện liên tiếp 3 thao tác nghiệp vụ và chạy `verify_audit_chain` | 3 sự kiện liên tiếp | `valid = True`, `entries_checked >= 3`, toàn bộ `prev_hash` khớp tuyệt đối. |
 | **UAT-04** | `REQ-04`, `INV-04` | Hệ thống ở cả trạng thái rỗng (0 bản ghi) và có tải | Gọi `summary()` khi chưa có bản ghi và sau khi thêm 2 bản ghi | `0 records` & `2 records` | Không xảy ra lỗi chia cho 0; trả về đúng `total_records` và `healthy = True`. |

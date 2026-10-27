@@ -60,6 +60,8 @@ class RealExecutionRunner:
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=15
             )
             return ((proc.stdout or "") + ("\n" + proc.stderr if proc.returncode != 0 and proc.stderr else "")).strip()
@@ -524,7 +526,15 @@ build-backend = "hatchling.build"
         trashed = []
         for path in candidates:
             if os.path.exists(path):
-                subprocess.run(["trash", path], check=False)
+                try:
+                    subprocess.run(["trash", path], check=False)
+                except Exception:
+                    pass
+                if os.path.exists(path):
+                    try:
+                        os.remove(path)
+                    except Exception:
+                        pass
                 trashed.append(path)
         if trashed:
             self.commit_workspace(project_id, f"chore({module_name}): trash removed module files")
@@ -630,6 +640,8 @@ build-backend = "hatchling.build"
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=20
         )
         out = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
@@ -761,6 +773,8 @@ build-backend = "hatchling.build"
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=30
         )
         duration = round(time.time() - start_time, 3)
@@ -950,7 +964,7 @@ volumes:
         check_cmd = [sys.executable, "-c", f"{import_stmts}; print('Verified {len(modules)} domain modules OK')"]
         env = os.environ.copy()
         env["PYTHONPATH"] = ws_path
-        proc = subprocess.run(check_cmd, cwd=ws_path, env=env, capture_output=True, text=True, timeout=15)
+        proc = subprocess.run(check_cmd, cwd=ws_path, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15)
         latency = round((time.time() - start) * 1000, 1)
 
         return {

@@ -1,0 +1,15 @@
+{
+  "active_engine": "antigravity",
+  "antigravity": {
+    "binary_path": "",
+    "model": "gemini-3.8-flash-high"
+  },
+  "openai_compat": {
+    "base_url": "http://localhost:11434/v1",
+    "api_key": "ollama",
+    "model": "qwen2.5-coder:latest"
+  },
+  "claude_code": {
+    "binary_path": ""
+  }
+}

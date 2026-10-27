@@ -229,7 +229,7 @@ class TestAISDOEnterprisePlatform(unittest.TestCase):
         ran_nested = asyncio.run(orchestrator.run_single_wbs_task(pid, nested_task["task_id"]))
         verified_nested = next(t for t in ran_nested["wbs_tasks"] if t["task_id"] == nested_task["task_id"])
         self.assertEqual(verified_nested["status"], "VERIFIED")
-        self.assertTrue(verified_nested["source_file"].endswith("src/services/risk_engine.py"))
+        self.assertTrue(verified_nested["source_file"].replace("\\", "/").endswith("src/services/risk_engine.py"))
         self.assertTrue(os.path.exists(verified_nested["source_file"]))
 
         # 5. Update Production Settings (tech_stack & custom test_command)
