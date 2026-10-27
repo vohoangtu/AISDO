@@ -7,6 +7,7 @@ import time
 import shutil
 import hashlib
 import subprocess
+import threading
 from datetime import datetime
 from typing import Dict, Any, List, Optional, Tuple
 
@@ -15,6 +16,7 @@ from app.templates import STAGE_DOC_REGISTRY
 
 WORKSPACES_ROOT = os.path.join(os.path.dirname(os.path.dirname(__file__)), "workspaces")
 RELEASES_ROOT = os.path.join(os.path.dirname(os.path.dirname(__file__)), "releases")
+_GIT_LOCK = threading.RLock()
 
 os.makedirs(WORKSPACES_ROOT, exist_ok=True)
 os.makedirs(RELEASES_ROOT, exist_ok=True)
@@ -154,6 +156,247 @@ class RealExecutionRunner:
         updated_info["sync_output"] = output_msg or "OK"
         return updated_info
 
+    def get_multirepo_root(self, project_id: str) -> str:
+        return os.path.join(self.workspaces_dir, f"{project_id}__repos")
+
+    def split_into_subsystem_repos(
+        self,
+        project_id: str,
+        project_name: str,
+        subsystems: List[Dict[str, Any]],
+        tasks: List[Dict[str, Any]]
+    ) -> Dict[str, Any]:
+        """Multi-repo mode: materializes one standalone Git repo per Bounded Context, containing only that
+        subsystem's modules/tests plus the shared `contracts/` directory. The source monorepo is left untouched."""
+        ws_path = self.get_workspace_path(project_id)
+        root = self.get_multirepo_root(project_id)
+        os.makedirs(root, exist_ok=True)
+        contracts_src = os.path.join(ws_path, "contracts")
+        repos: List[Dict[str, Any]] = []
+
+        for sub in subsystems:
+            sid = sub["subsystem_id"]
+            repo_dir = os.path.join(root, sid)
+            os.makedirs(os.path.join(repo_dir, "src"), exist_ok=True)
+            os.makedirs(os.path.join(repo_dir, "tests"), exist_ok=True)
+            for pkg in (os.path.join(repo_dir, "src", "__init__.py"), os.path.join(repo_dir, "tests", "__init__.py")):
+                if not os.path.exists(pkg):
+                    with open(pkg, "w", encoding="utf-8") as f:
+                        f.write("")
+
+            copied: List[str] = []
+            sub_tasks = [t for t in tasks if t.get("subsystem_id") == sid]
+            for t in sub_tasks:
+                src_file, test_file, test_filename = self.resolve_task_file_paths(project_id, t["module_name"])
+                rel_src = os.path.relpath(src_file, os.path.join(ws_path, "src"))
+                if os.path.exists(src_file):
+                    dest = os.path.join(repo_dir, "src", rel_src)
+                    os.makedirs(os.path.dirname(dest), exist_ok=True)
+                    shutil.copy2(src_file, dest)
+                    copied.append(os.path.join("src", rel_src))
+                if os.path.exists(test_file):
+                    shutil.copy2(test_file, os.path.join(repo_dir, "tests", test_filename))
+                    copied.append(os.path.join("tests", test_filename))
+
+            if os.path.isdir(contracts_src):
+                shutil.copytree(contracts_src, os.path.join(repo_dir, "contracts"), dirs_exist_ok=True)
+
+            task_lines = "\n".join(f"- `{t['task_id']}` — {t['title']} (`src/{t['module_name']}.py`)" for t in sub_tasks) or "- (chưa có task)"
+            with open(os.path.join(repo_dir, "README.md"), "w", encoding="utf-8") as f:
+                f.write(
+                    f"# {sub.get('name', sid)}\n\n"
+                    f"Repo độc lập của phân hệ `{sid}` thuộc dự án **{project_name}**.\n"
+                    f"Giao tiếp với các phân hệ khác chỉ qua hợp đồng trong `contracts/`.\n\n"
+                    f"## Tasks\n{task_lines}\n"
+                )
+            with open(os.path.join(repo_dir, ".gitignore"), "w", encoding="utf-8") as f:
+                f.write("__pycache__/\n*.py[cod]\n.venv/\n")
+
+            with _GIT_LOCK:
+                if not os.path.exists(os.path.join(repo_dir, ".git")):
+                    self._run_git(repo_dir, ["init", "-b", "main"])
+                    self._run_git(repo_dir, ["config", "user.name", "Alex (AISDO Senior Dev)"])
+                    self._run_git(repo_dir, ["config", "user.email", "alex.dev@aisdo.local"])
+                self._run_git(repo_dir, ["add", "-A"])
+                if self._run_git(repo_dir, ["status", "--porcelain"]):
+                    self._run_git(repo_dir, ["commit", "-m", f"chore(split): sync {sid} from monorepo ({len(copied)} files)"])
+                head = self._run_git(repo_dir, ["rev-parse", "--short", "HEAD"]) or "HEAD"
+            repos.append({
+                "subsystem_id": sid,
+                "repo_path": repo_dir,
+                "files": copied,
+                "task_count": len(sub_tasks),
+                "head_commit": head,
+                "repo_url": sub.get("repo_url", "")
+            })
+        return {"root": root, "repos": repos}
+
+    def sync_subsystem_repo(self, repo_dir: str, remote_url: str = "", action: str = "status", branch: str = "main") -> Dict[str, Any]:
+        """Sets origin for one subsystem repo and optionally pushes/pulls. Never runs unless `action` is explicit."""
+        if not os.path.exists(os.path.join(repo_dir, ".git")):
+            return {"ok": False, "output": "Repo chưa được tách (chạy split trước)."}
+        url = (remote_url or "").strip()
+        if url:
+            remotes = [r.strip() for r in self._run_git(repo_dir, ["remote"]).splitlines()]
+            self._run_git(repo_dir, ["remote", "set-url" if "origin" in remotes else "add", "origin", url])
+        out = ""
+        if action == "push":
+            out = self._run_git(repo_dir, ["push", "-u", "origin", branch])
+        elif action == "pull":
+            out = self._run_git(repo_dir, ["pull", "origin", branch])
+        origin = ""
+        for line in self._run_git(repo_dir, ["remote", "-v"]).splitlines():
+            if line.startswith("origin\t") and "(fetch)" in line:
+                origin = line.split()[1]
+                break
+        return {"ok": True, "action": action, "remote_origin": origin, "output": out or "OK"}
+
+    def generate_monorepo_tooling(
+        self,
+        project_id: str,
+        project_name: str,
+        subsystems: List[Dict[str, Any]],
+        contracts: Optional[List[Dict[str, Any]]] = None,
+        target_dir: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """Tạo các manifest cấu hình Monorepo & Git Submodules cho dự án enterprise:
+        - .gitmodules (kết nối distributed repos của từng Bounded Context)
+        - pyproject.toml (uv / hatchling multi-package workspace)
+        - pnpm-workspace.yaml (cho web/fullstack polyglot microservices)
+        - Makefile (lệnh tự động init, pull, push, test cho toàn bộ submodules)
+        - scripts/monorepo_sync.py (DevOps tool đồng bộ tự động)
+        """
+        import re
+        mono_root = target_dir or os.path.join(self.workspaces_dir, f"{project_id}__monorepo")
+        os.makedirs(mono_root, exist_ok=True)
+        os.makedirs(os.path.join(mono_root, "scripts"), exist_ok=True)
+        os.makedirs(os.path.join(mono_root, "services"), exist_ok=True)
+
+        # 1. Sinh .gitmodules
+        gitmodules_lines = []
+        for sub in subsystems:
+            sid = sub.get("subsystem_id") or "core"
+            url = (sub.get("repo_url") or "").strip() or f"git@github.com:enterprise/{sid}.git"
+            gitmodules_lines.append(f'[submodule "services/{sid}"]\n\tpath = services/{sid}\n\turl = {url}\n\tbranch = main')
+        gitmodules_content = "\n".join(gitmodules_lines) + "\n"
+        with open(os.path.join(mono_root, ".gitmodules"), "w", encoding="utf-8") as f:
+            f.write(gitmodules_content)
+
+        # 2. Sinh pyproject.toml (Modern Workspace)
+        pkg_slug = re.sub(r"[^a-zA-Z0-9_]+", "_", project_name.lower()).strip("_")
+        pyproject_content = f"""[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "{pkg_slug}-monorepo"
+version = "1.0.0"
+description = "Enterprise Monorepo Workspace for {project_name}"
+requires-python = ">=3.11"
+dependencies = []
+
+[tool.uv.workspace]
+members = ["services/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["services/*/tests"]
+pythonpath = ["services/*"]
+"""
+        with open(os.path.join(mono_root, "pyproject.toml"), "w", encoding="utf-8") as f:
+            f.write(pyproject_content)
+
+        # 3. Sinh pnpm-workspace.yaml (Polyglot Monorepo Support)
+        pnpm_content = """packages:
+  - 'services/*'
+  - 'contracts'
+"""
+        with open(os.path.join(mono_root, "pnpm-workspace.yaml"), "w", encoding="utf-8") as f:
+            f.write(pnpm_content)
+
+        # 4. Sinh Makefile điều phối
+        makefile_content = """.PHONY: setup-submodules pull-all push-all test-all status-all clean
+
+setup-submodules:
+\tgit submodule update --init --recursive
+
+pull-all:
+\tgit submodule update --remote --merge
+
+status-all:
+\tgit submodule status
+
+test-all:
+\tpytest services/*/tests
+
+clean:
+\tfind . -type d -name "__pycache__" -exec rm -rf {} +
+"""
+        with open(os.path.join(mono_root, "Makefile"), "w", encoding="utf-8") as f:
+            f.write(makefile_content)
+
+        # 5. Sinh scripts/monorepo_sync.py
+        sync_script = f"""#!/usr/bin/env python3
+# Monorepo Submodules Synchronizer for {project_name} ({project_id})
+import subprocess, sys, os
+
+SERVICES = {[s.get('subsystem_id') for s in subsystems]}
+
+def run(cmd):
+    print(f"--> {{' '.join(cmd)}}")
+    subprocess.run(cmd, check=True)
+
+def main():
+    action = sys.argv[1] if len(sys.argv) > 1 else "status"
+    if action == "init":
+        run(["git", "submodule", "update", "--init", "--recursive"])
+    elif action == "pull":
+        run(["git", "submodule", "update", "--remote", "--merge"])
+    elif action == "status":
+        run(["git", "submodule", "status"])
+    else:
+        print("Usage: python monorepo_sync.py [init|pull|status]")
+
+if __name__ == "__main__":
+    main()
+"""
+        with open(os.path.join(mono_root, "scripts", "monorepo_sync.py"), "w", encoding="utf-8") as f:
+            f.write(sync_script)
+
+        # 6. README.md hướng dẫn Monorepo
+        readme_content = f"""# {project_name} — Enterprise Monorepo Root
+
+Hệ thống quản lý Monorepo hợp nhất cho dự án đa phân hệ (Bounded Contexts) **{project_name}**.
+
+## Cấu Trúc
+- `.gitmodules`: Khai báo liên kết đến từng kho Git độc lập của các phân hệ.
+- `services/`: Chứa các submodules tương ứng từng phân hệ.
+- `pyproject.toml` & `pnpm-workspace.yaml`: Quản lý phụ thuộc workspace thống nhất.
+- `Makefile`: Lệnh tự động hóa (`make setup-submodules`, `make pull-all`, `make test-all`).
+
+## Danh Mục Phân Hệ
+{chr(10).join(f"- **{s.get('prefix', 'SUB')}** (`{s.get('subsystem_id')}`): {s.get('name')} (Remote: `{s.get('repo_url') or 'Chưa gán'}`)" for s in subsystems)}
+"""
+        with open(os.path.join(mono_root, "README.md"), "w", encoding="utf-8") as f:
+            f.write(readme_content)
+
+        # Đồng bộ cả vào workspace gốc để dev tiện dùng
+        ws_root = self.get_workspace_path(project_id)
+        if os.path.exists(ws_root):
+            try:
+                with open(os.path.join(ws_root, ".gitmodules"), "w", encoding="utf-8") as f:
+                    f.write(gitmodules_content)
+                with open(os.path.join(ws_root, "Makefile"), "w", encoding="utf-8") as f:
+                    f.write(makefile_content)
+            except Exception:
+                pass
+
+        generated_files = [".gitmodules", "pyproject.toml", "pnpm-workspace.yaml", "Makefile", "scripts/monorepo_sync.py", "README.md"]
+        return {
+            "monorepo_root": mono_root,
+            "subsystems_linked": len(subsystems),
+            "files": generated_files
+        }
+
     def init_workspace(self, project_id: str, project_name: str) -> Dict[str, Any]:
         ws_path = self.get_workspace_path(project_id)
         src_path = os.path.join(ws_path, "src")
@@ -215,6 +458,91 @@ build-backend = "hatchling.build"
             "created_at": datetime.now().isoformat()
         }
 
+    def export_contracts_and_codemap(
+        self,
+        project_id: str,
+        project_name: str,
+        contracts: Optional[List[Dict[str, Any]]] = None,
+        subsystems: Optional[List[Dict[str, Any]]] = None
+    ) -> Dict[str, Any]:
+        """Exports physical OpenAPI and Event schema contract files into `contracts/` and architectural codemap into `docs/CODEMAPS/`."""
+        ws_path = self.get_workspace_path(project_id)
+        contracts_dir = os.path.join(ws_path, "contracts")
+        codemaps_dir = os.path.join(ws_path, "docs", "CODEMAPS")
+        os.makedirs(contracts_dir, exist_ok=True)
+        os.makedirs(codemaps_dir, exist_ok=True)
+
+        if not contracts:
+            from app.storage import project_storage
+            contracts = project_storage.get_contracts(project_id)
+        if not subsystems:
+            from app.storage import project_storage
+            subsystems = project_storage.get_subsystems(project_id)
+
+        exported_files: List[str] = []
+        for c in (contracts or []):
+            cid = c.get("contract_id", "CTR-01").lower().replace("-", "_")
+            fname = "openapi.json" if c.get("contract_type") == "REST_OPENAPI" else f"{cid}_event_schema.json"
+            fpath = os.path.join(contracts_dir, fname)
+            with open(fpath, "w", encoding="utf-8") as f:
+                json.dump(c.get("schema", {}), f, ensure_ascii=False, indent=2)
+            exported_files.append(os.path.relpath(fpath, ws_path))
+
+        if subsystems:
+            sub_rows = "\n".join([
+                f"| **{s.get('prefix', 'SUB')}** | `{s.get('subsystem_id')}` | {s.get('name')} | {s.get('lead_agent', 'Bob (Architect)')} | `{s.get('status', 'ACTIVE')}` |"
+                for s in subsystems
+            ])
+            sub_md = f"""# KIẾN TRÚC PHÂN TẦNG CÁC PHÂN HỆ (BOUNDED CONTEXTS CODEMAP)
+*Dự án: {project_name} • Sinh tự động bởi AISDO Enterprise AST Engine*
+
+## 1. Danh Mục Các Bounded Contexts
+| Tiền Tố (Prefix) | Mã Phân Hệ (ID) | Tên Phân Hệ | Phụ Trách Kỹ Thuật | Trạng Thái |
+| :---: | :--- | :--- | :--- | :---: |
+{sub_rows}
+
+## 2. Giao Tiếp Hợp Đồng Liên Phân Hệ (Contracts Repository)
+Các phân hệ chỉ giao tiếp qua các tệp hợp đồng tại thư mục `contracts/`. Không có bất kỳ truy cập trực tiếp nào vào CSDL nội bộ của phân hệ khác.
+"""
+            sub_path = os.path.join(codemaps_dir, "SUBSYSTEMS.md")
+            with open(sub_path, "w", encoding="utf-8") as f:
+                f.write(sub_md)
+            exported_files.append(os.path.relpath(sub_path, ws_path))
+
+        # Commit exported files to workspace git
+        self.commit_workspace(project_id, f"chore(contracts): sync {len(exported_files)} interface contracts & codemap")
+        return {"contracts_dir": contracts_dir, "files": exported_files}
+
+    def verify_contracts_conformance(self, project_id: str) -> Dict[str, Any]:
+        """Validates that workspace code conforms to defined interface contracts (OpenAPI endpoints & schemas)."""
+        ws_path = self.get_workspace_path(project_id)
+        from app.storage import project_storage
+        contracts = project_storage.get_contracts(project_id)
+        if not contracts:
+            return {"passed": True, "contracts_checked": 0, "findings": []}
+
+        findings: List[str] = []
+        from app.ast_indexer import ast_symbol_indexer
+        idx = ast_symbol_indexer.index_workspace(ws_path)
+        modules = idx.get("modules", {})
+
+        for c in contracts:
+            cid = c.get("contract_id", "CTR-01")
+            schema = c.get("schema", {})
+            if c.get("contract_type") == "REST_OPENAPI":
+                paths = schema.get("paths", {})
+                for p_name in paths.keys():
+                    has_api_impl = any("api" in m or "controller" in m or "service" in m for m in modules.keys())
+                    if not has_api_impl and len(modules) > 0:
+                        findings.append(f"Contract {cid}: Thiếu module controller phục vụ endpoint '{p_name}'.")
+
+        passed = len(findings) == 0
+        return {
+            "passed": passed,
+            "contracts_checked": len(contracts),
+            "findings": findings
+        }
+
     def import_existing_repo(self, project_id: str, project_name: str, source_repo_path: str) -> Dict[str, Any]:
         """Brownfield Spec-Miner Onboarding: Imports Python modules from an existing local directory into the isolated workspace and extracts AST Codemap."""
         ws_info = self.init_workspace(project_id, project_name)
@@ -253,14 +581,15 @@ build-backend = "hatchling.build"
         }
 
     def commit_workspace(self, project_id: str, message: str) -> str:
-        ws_path = self.get_workspace_path(project_id)
-        if not os.path.exists(os.path.join(ws_path, ".git")):
-            self.init_workspace(project_id, project_id)
-        self._run_git(ws_path, ["add", "-A"])
-        status = self._run_git(ws_path, ["status", "--porcelain"])
-        if status:
-            self._run_git(ws_path, ["commit", "-m", message])
-        return self._run_git(ws_path, ["rev-parse", "--short", "HEAD"]) or "HEAD"
+        with _GIT_LOCK:
+            ws_path = self.get_workspace_path(project_id)
+            if not os.path.exists(os.path.join(ws_path, ".git")):
+                self.init_workspace(project_id, project_id)
+            self._run_git(ws_path, ["add", "-A"])
+            status = self._run_git(ws_path, ["status", "--porcelain"])
+            if status:
+                self._run_git(ws_path, ["commit", "-m", message])
+            return self._run_git(ws_path, ["rev-parse", "--short", "HEAD"]) or "HEAD"
 
     def extract_workspace_api_summary(self, project_id: str, exclude_module: str = "") -> str:
         """Extracts public classes and function signatures from existing `src/*.py` modules for Cross-Module Dependency Context."""
@@ -423,7 +752,13 @@ build-backend = "hatchling.build"
             except Exception:
                 existing_test = ""
 
-        api_context = self.extract_workspace_api_summary(project_id, exclude_module=mod_name)
+        # Scope-Limited AST Codemap Context Injection
+        from app.ast_indexer import ast_symbol_indexer
+        dep_modules = [m.strip() for m in re.findall(r"\b[a-z_][a-z0-9_]+\b", str(task.get("depends_on") or ""))]
+        api_context = ast_symbol_indexer.build_scope_context(ws_path, current_module=mod_name, dependent_modules=dep_modules)
+        if not api_context:
+            api_context = self.extract_workspace_api_summary(project_id, exclude_module=mod_name)
+
         src_code, test_code, llm_generated = await dev_agent.generate_module_and_tests(
             project_name=project_name,
             project_idea=project_idea,
@@ -748,6 +1083,54 @@ build-backend = "hatchling.build"
             "findings": findings
         }
 
+    def verify_subsystem_isolation(self, project_id: str) -> Dict[str, Any]:
+        """Detects direct imports between modules of different Bounded Contexts (AST based).
+        Cross-subsystem coupling must go through `contracts/`, otherwise a split repo cannot run standalone."""
+        from app.storage import project_storage
+        tasks = project_storage.get_wbs_tasks(project_id)
+        ws_path = self.get_workspace_path(project_id)
+        owner: Dict[str, str] = {}
+        for t in tasks:
+            clean = (t.get("module_name") or "").strip().strip("/")
+            clean = clean[4:] if clean.startswith("src/") else clean
+            clean = clean[:-3] if clean.endswith(".py") else clean
+            clean = re.sub(r"[^a-zA-Z0-9_/]", "_", clean).replace("/", ".")
+            if clean:
+                owner[clean] = t.get("subsystem_id") or "core"
+
+        findings: List[str] = []
+        checked = 0
+        for t in tasks:
+            mod = (t.get("module_name") or "").strip().strip("/")
+            mod = mod[4:] if mod.startswith("src/") else mod
+            mod = mod[:-3] if mod.endswith(".py") else mod
+            mod = re.sub(r"[^a-zA-Z0-9_/]", "_", mod)
+            src_file = os.path.join(ws_path, "src", *mod.split("/")) + ".py"
+            if not os.path.exists(src_file):
+                continue
+            try:
+                with open(src_file, "r", encoding="utf-8") as f:
+                    tree = ast.parse(f.read(), filename=src_file)
+            except Exception:
+                continue
+            checked += 1
+            my_sub = t.get("subsystem_id") or "core"
+            imported: List[str] = []
+            for node in ast.walk(tree):
+                if isinstance(node, ast.ImportFrom) and node.module and node.module.startswith("src."):
+                    imported.append(node.module[4:])
+                    imported.extend(f"{node.module[4:]}.{a.name}" for a in node.names)
+                elif isinstance(node, ast.Import):
+                    imported.extend(a.name[4:] for a in node.names if a.name.startswith("src."))
+            for imp in imported:
+                target = owner.get(imp)
+                if target and target != my_sub:
+                    findings.append(
+                        f"{t['task_id']} ({my_sub}) import trực tiếp `src.{imp}` thuộc phân hệ `{target}` — hãy giao tiếp qua contracts/."
+                    )
+        findings = sorted(set(findings))
+        return {"passed": not findings, "modules_checked": checked, "findings": findings}
+
     def qa_run_tests(self, project_id: str, task_id: str = "ALL_TASKS", custom_test_command: str = "") -> Dict[str, Any]:
         """Charlie (QA Lead) executes real unittest/custom test runner + AST SAST/Secret scanning."""
         import shlex
@@ -781,9 +1164,22 @@ build-backend = "hatchling.build"
 
         output_log = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
         sast_res = self.run_sast_and_secret_scan(project_id)
+        contract_res = self.verify_contracts_conformance(project_id)
+        from app.storage import project_storage as _ps
+        from app.event_bus import run_event_contract_e2e
+        event_res = run_event_contract_e2e(_ps.get_contracts(project_id))
+        contract_res["event_e2e"] = event_res
+        if not event_res["passed"]:
+            contract_res["passed"] = False
+            contract_res["findings"] = list(contract_res.get("findings", [])) + event_res["findings"]
+        isolation_res = self.verify_subsystem_isolation(project_id)
+        contract_res["subsystem_isolation"] = isolation_res
+        if not isolation_res["passed"]:
+            contract_res["passed"] = False
+            contract_res["findings"] = list(contract_res.get("findings", [])) + isolation_res["findings"]
 
         unit_passed = (proc.returncode == 0)
-        passed = unit_passed and sast_res["passed"]
+        passed = unit_passed and sast_res["passed"] and contract_res["passed"]
 
         test_count = 1
         if "Ran " in output_log:
@@ -808,11 +1204,13 @@ build-backend = "hatchling.build"
             "output_log": output_log[-1200:] if output_log else "OK",
             "coverage_percent": coverage,
             "sast_scan": sast_res,
+            "contract_conformance": contract_res,
             "git_commit": self._run_git(ws_path, ["rev-parse", "--short", "HEAD"]) or "HEAD",
             "evidence": (
-                f"Charlie đã thực thi `{sys.executable} -m unittest discover -v` ({test_count} tests PASSED trong {duration}s) "
-                f"và quét SAST/Secret trên {sast_res['files_scanned']} files (0 lỗ hổng)."
-                if passed else f"Kiểm thử hoặc SAST phát hiện lỗi: {output_log[-300:]}"
+                f"Charlie đã thực thi `{sys.executable} -m unittest discover -v` ({test_count} tests PASSED trong {duration}s), "
+                f"quét SAST/Secret trên {sast_res['files_scanned']} files (0 lỗ hổng) "
+                f"và xác minh {contract_res['contracts_checked']} Interface Contracts ({'Đạt chuẩn' if contract_res['passed'] else 'Vi phạm'})."
+                if passed else f"Kiểm thử, SAST hoặc Hợp đồng phát hiện lỗi: {output_log[-300:] or contract_res.get('findings')}"
             )
         }
 

@@ -73,6 +73,36 @@ class ProjectStorage:
 
                 CREATE INDEX IF NOT EXISTS idx_audit_project ON audit_logs(project_id, seq_id);
                 CREATE INDEX IF NOT EXISTS idx_wbs_project ON wbs_tasks(project_id);
+
+                CREATE TABLE IF NOT EXISTS subsystems (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    project_id TEXT NOT NULL,
+                    subsystem_id TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    prefix TEXT NOT NULL,
+                    description TEXT NOT NULL DEFAULT '',
+                    lead_agent TEXT NOT NULL DEFAULT 'Bob (Architect)',
+                    status TEXT NOT NULL DEFAULT 'ACTIVE',
+                    updated_at TEXT NOT NULL,
+                    UNIQUE(project_id, subsystem_id)
+                );
+
+                CREATE TABLE IF NOT EXISTS contracts (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    project_id TEXT NOT NULL,
+                    contract_id TEXT NOT NULL,
+                    provider_subsystem TEXT NOT NULL,
+                    consumer_subsystem TEXT NOT NULL,
+                    contract_type TEXT NOT NULL DEFAULT 'REST_OPENAPI',
+                    title TEXT NOT NULL,
+                    schema_json TEXT NOT NULL DEFAULT '{}',
+                    status TEXT NOT NULL DEFAULT 'ACTIVE',
+                    updated_at TEXT NOT NULL,
+                    UNIQUE(project_id, contract_id)
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_subsystems_proj ON subsystems(project_id);
+                CREATE INDEX IF NOT EXISTS idx_contracts_proj ON contracts(project_id);
             """)
             try:
                 conn.execute("ALTER TABLE wbs_tasks ADD COLUMN sprint_version TEXT NOT NULL DEFAULT 'v1.0'")
@@ -87,7 +117,10 @@ class ProjectStorage:
                 "ALTER TABLE wbs_tasks ADD COLUMN test_file TEXT NOT NULL DEFAULT ''",
                 "ALTER TABLE wbs_tasks ADD COLUMN loc INTEGER NOT NULL DEFAULT 0",
                 "ALTER TABLE wbs_tasks ADD COLUMN git_commit TEXT NOT NULL DEFAULT ''",
-                "ALTER TABLE wbs_tasks ADD COLUMN depends_on TEXT NOT NULL DEFAULT ''"
+                "ALTER TABLE wbs_tasks ADD COLUMN depends_on TEXT NOT NULL DEFAULT ''",
+                "ALTER TABLE wbs_tasks ADD COLUMN subsystem_id TEXT NOT NULL DEFAULT 'core'",
+                "ALTER TABLE wbs_tasks ADD COLUMN epic_id TEXT NOT NULL DEFAULT ''",
+                "ALTER TABLE subsystems ADD COLUMN repo_url TEXT NOT NULL DEFAULT ''"
             ):
                 try:
                     conn.execute(col_ddl)
@@ -209,9 +242,11 @@ class ProjectStorage:
                 s_ver = t.get("sprint_version") or sprint_version or "v1.0"
                 act_type = t.get("action_type") or "CREATE"
                 dep_on = t.get("depends_on") or ""
+                sub_id = t.get("subsystem_id") or "core"
+                ep_id = t.get("epic_id") or ""
                 conn.execute("""
-                    INSERT INTO wbs_tasks (project_id, task_id, title, module_name, assignee, priority, points, description, acceptance_criteria, status, sprint_version, action_type, depends_on, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    INSERT INTO wbs_tasks (project_id, task_id, title, module_name, assignee, priority, points, description, acceptance_criteria, status, sprint_version, action_type, depends_on, subsystem_id, epic_id, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(project_id, task_id) DO UPDATE SET
                         title=excluded.title,
                         module_name=excluded.module_name,
@@ -224,6 +259,8 @@ class ProjectStorage:
                         sprint_version=excluded.sprint_version,
                         action_type=excluded.action_type,
                         depends_on=CASE WHEN excluded.depends_on != '' THEN excluded.depends_on ELSE wbs_tasks.depends_on END,
+                        subsystem_id=CASE WHEN excluded.subsystem_id != '' THEN excluded.subsystem_id ELSE wbs_tasks.subsystem_id END,
+                        epic_id=CASE WHEN excluded.epic_id != '' THEN excluded.epic_id ELSE wbs_tasks.epic_id END,
                         updated_at=excluded.updated_at
                 """, (
                     project_id,
@@ -239,6 +276,8 @@ class ProjectStorage:
                     s_ver,
                     act_type,
                     dep_on,
+                    sub_id,
+                    ep_id,
                     now_iso
                 ))
 
@@ -249,9 +288,9 @@ class ProjectStorage:
                 INSERT INTO wbs_tasks (
                     project_id, task_id, title, module_name, assignee, priority, points,
                     description, acceptance_criteria, status, sprint_version, action_type,
-                    depends_on, source_file, test_file, loc, git_commit, updated_at
+                    depends_on, source_file, test_file, loc, git_commit, subsystem_id, epic_id, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(project_id, task_id) DO UPDATE SET
                     title=excluded.title,
                     module_name=excluded.module_name,
@@ -268,6 +307,8 @@ class ProjectStorage:
                     test_file=CASE WHEN excluded.test_file != '' THEN excluded.test_file ELSE wbs_tasks.test_file END,
                     loc=CASE WHEN excluded.loc > 0 THEN excluded.loc ELSE wbs_tasks.loc END,
                     git_commit=CASE WHEN excluded.git_commit != '' THEN excluded.git_commit ELSE wbs_tasks.git_commit END,
+                    subsystem_id=CASE WHEN excluded.subsystem_id != '' THEN excluded.subsystem_id ELSE wbs_tasks.subsystem_id END,
+                    epic_id=CASE WHEN excluded.epic_id != '' THEN excluded.epic_id ELSE wbs_tasks.epic_id END,
                     updated_at=excluded.updated_at
             """, (
                 project_id,
@@ -287,6 +328,8 @@ class ProjectStorage:
                 task.get("test_file", ""),
                 int(task.get("loc", 0)),
                 task.get("git_commit", ""),
+                task.get("subsystem_id", "core"),
+                task.get("epic_id", ""),
                 now_iso
             ))
         return self.get_single_wbs_task(project_id, task["task_id"]) or task
@@ -294,7 +337,7 @@ class ProjectStorage:
     def get_single_wbs_task(self, project_id: str, task_id: str) -> Optional[Dict[str, Any]]:
         with self._get_conn() as conn:
             row = conn.execute(
-                "SELECT task_id, title, module_name, assignee, priority, points, description, acceptance_criteria, status, sprint_version, action_type, depends_on, source_file, test_file, loc, git_commit, updated_at FROM wbs_tasks WHERE project_id = ? AND task_id = ?",
+                "SELECT task_id, title, module_name, assignee, priority, points, description, acceptance_criteria, status, sprint_version, action_type, depends_on, source_file, test_file, loc, git_commit, subsystem_id, epic_id, updated_at FROM wbs_tasks WHERE project_id = ? AND task_id = ?",
                 (project_id, task_id)
             ).fetchone()
             return dict(row) if row else None
@@ -313,10 +356,94 @@ class ProjectStorage:
     def get_wbs_tasks(self, project_id: str) -> List[Dict[str, Any]]:
         with self._get_conn() as conn:
             rows = conn.execute(
-                "SELECT task_id, title, module_name, assignee, priority, points, description, acceptance_criteria, status, sprint_version, action_type, depends_on, source_file, test_file, loc, git_commit, updated_at FROM wbs_tasks WHERE project_id = ? ORDER BY task_id ASC",
+                "SELECT task_id, title, module_name, assignee, priority, points, description, acceptance_criteria, status, sprint_version, action_type, depends_on, source_file, test_file, loc, git_commit, subsystem_id, epic_id, updated_at FROM wbs_tasks WHERE project_id = ? ORDER BY task_id ASC",
                 (project_id,)
             ).fetchall()
             return [dict(r) for r in rows]
+
+    def save_subsystems(self, project_id: str, subsystems: List[Dict[str, Any]]):
+        now_iso = datetime.now().isoformat()
+        with self._get_conn() as conn:
+            for s in subsystems:
+                conn.execute("""
+                    INSERT INTO subsystems (project_id, subsystem_id, name, prefix, description, lead_agent, status, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(project_id, subsystem_id) DO UPDATE SET
+                        name=excluded.name,
+                        prefix=excluded.prefix,
+                        description=excluded.description,
+                        lead_agent=excluded.lead_agent,
+                        status=excluded.status,
+                        updated_at=excluded.updated_at
+                """, (
+                    project_id,
+                    s.get("subsystem_id") or s.get("id", "core"),
+                    s.get("name", "Core Subsystem"),
+                    s.get("prefix", "CORE"),
+                    s.get("description", ""),
+                    s.get("lead_agent", "Bob (Architect)"),
+                    s.get("status", "ACTIVE"),
+                    now_iso
+                ))
+
+    def set_subsystem_repo_url(self, project_id: str, subsystem_id: str, repo_url: str) -> None:
+        with self._get_conn() as conn:
+            conn.execute(
+                "UPDATE subsystems SET repo_url = ?, updated_at = ? WHERE project_id = ? AND subsystem_id = ?",
+                (repo_url.strip(), datetime.now().isoformat(), project_id, subsystem_id)
+            )
+
+    def get_subsystems(self, project_id: str) -> List[Dict[str, Any]]:
+        with self._get_conn() as conn:
+            rows = conn.execute(
+                "SELECT subsystem_id, name, prefix, description, lead_agent, status, repo_url, updated_at FROM subsystems WHERE project_id = ? ORDER BY id ASC",
+                (project_id,)
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def save_contracts(self, project_id: str, contracts: List[Dict[str, Any]]):
+        now_iso = datetime.now().isoformat()
+        with self._get_conn() as conn:
+            for c in contracts:
+                schema_str = json.dumps(c.get("schema", {}), ensure_ascii=False) if isinstance(c.get("schema"), dict) else str(c.get("schema_json") or "{}")
+                conn.execute("""
+                    INSERT INTO contracts (project_id, contract_id, provider_subsystem, consumer_subsystem, contract_type, title, schema_json, status, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(project_id, contract_id) DO UPDATE SET
+                        provider_subsystem=excluded.provider_subsystem,
+                        consumer_subsystem=excluded.consumer_subsystem,
+                        contract_type=excluded.contract_type,
+                        title=excluded.title,
+                        schema_json=excluded.schema_json,
+                        status=excluded.status,
+                        updated_at=excluded.updated_at
+                """, (
+                    project_id,
+                    c.get("contract_id", "CTR-01"),
+                    c.get("provider_subsystem", "core"),
+                    c.get("consumer_subsystem", "*"),
+                    c.get("contract_type", "REST_OPENAPI"),
+                    c.get("title", "Interface Contract"),
+                    schema_str,
+                    c.get("status", "ACTIVE"),
+                    now_iso
+                ))
+
+    def get_contracts(self, project_id: str) -> List[Dict[str, Any]]:
+        with self._get_conn() as conn:
+            rows = conn.execute(
+                "SELECT contract_id, provider_subsystem, consumer_subsystem, contract_type, title, schema_json, status, updated_at FROM contracts WHERE project_id = ? ORDER BY id ASC",
+                (project_id,)
+            ).fetchall()
+            res = []
+            for r in rows:
+                item = dict(r)
+                try:
+                    item["schema"] = json.loads(item.get("schema_json", "{}"))
+                except Exception:
+                    item["schema"] = {}
+                res.append(item)
+            return res
 
     def load_all(self) -> Dict[str, Any]:
         with self._get_conn() as conn:
@@ -349,6 +476,8 @@ class ProjectStorage:
                 return None
             proj = json.loads(row["payload_json"])
             proj["wbs_tasks"] = self.get_wbs_tasks(project_id)
+            proj["subsystems"] = self.get_subsystems(project_id)
+            proj["contracts"] = self.get_contracts(project_id)
             proj["audit_verification"] = self.verify_audit_chain(project_id)
             return proj
 
@@ -356,6 +485,12 @@ class ProjectStorage:
         project_id = project["id"]
         now_iso = datetime.now().isoformat()
         project["updated_at"] = project.get("updated_at") or now_iso
+
+        # Sync subsystems and contracts if present
+        if "subsystems" in project and isinstance(project["subsystems"], list) and project["subsystems"]:
+            self.save_subsystems(project_id, project["subsystems"])
+        if "contracts" in project and isinstance(project["contracts"], list) and project["contracts"]:
+            self.save_contracts(project_id, project["contracts"])
 
         with self._get_conn() as conn:
             audit_list = project.get("audit_log", [])
@@ -394,6 +529,8 @@ class ProjectStorage:
         import subprocess
         with self._get_conn() as conn:
             conn.execute("DELETE FROM wbs_tasks WHERE project_id = ?", (project_id,))
+            conn.execute("DELETE FROM subsystems WHERE project_id = ?", (project_id,))
+            conn.execute("DELETE FROM contracts WHERE project_id = ?", (project_id,))
             conn.execute("DELETE FROM audit_logs WHERE project_id = ?", (project_id,))
             cur = conn.execute("DELETE FROM projects WHERE id = ?", (project_id,))
             deleted = cur.rowcount > 0

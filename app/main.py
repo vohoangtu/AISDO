@@ -92,6 +92,8 @@ class WbsTaskPayload(BaseModel):
     status: Optional[str] = ""
     description: Optional[str] = ""
     acceptance_criteria: Optional[str] = ""
+    subsystem_id: Optional[str] = "core"
+    epic_id: Optional[str] = ""
 
 
 class TaskCodeUpdatePayload(BaseModel):
@@ -218,6 +220,31 @@ async def delete_project(project_id: str):
     return res
 
 
+@app.get("/api/projects/{project_id}/subsystems")
+async def get_project_subsystems(project_id: str):
+    return project_storage.get_subsystems(project_id)
+
+
+@app.get("/api/projects/{project_id}/contracts")
+async def get_project_contracts(project_id: str):
+    return project_storage.get_contracts(project_id)
+
+
+@app.get("/api/projects/{project_id}/topology")
+async def get_project_topology(project_id: str):
+    try:
+        return orchestrator.get_subsystems_topology(project_id)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.get("/api/projects/{project_id}/ast/symbols")
+async def get_project_ast_symbols(project_id: str):
+    from app.ast_indexer import ast_symbol_indexer
+    ws_path = real_runner.get_workspace_path(project_id)
+    return ast_symbol_indexer.index_workspace(ws_path)
+
+
 @app.get("/api/projects/{project_id}/stages/{stage_id}/diff")
 async def get_stage_diff(project_id: str, stage_id: int, from_ver: str = "", to_ver: str = ""):
     try:
@@ -333,6 +360,79 @@ async def sync_project_git_remote(project_id: str, req: GitRemotePayload):
             branch=req.branch or "",
             actor=req.actor or "Fox (CTO)"
         )
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+class MultiRepoSyncPayload(BaseModel):
+    remote_urls: Optional[Dict[str, str]] = None  # subsystem_id -> remote URL
+    action: str = "status"  # status, push, pull
+    actor: Optional[str] = "Fox (CTO)"
+
+
+class SubsystemRepoPayload(BaseModel):
+    repo_url: str
+
+
+@app.post("/api/projects/{project_id}/subsystems/{subsystem_id}/repo")
+async def update_subsystem_repo(project_id: str, subsystem_id: str, req: SubsystemRepoPayload):
+    try:
+        project_storage.set_subsystem_repo_url(project_id, subsystem_id, req.repo_url)
+        return {"status": "SUCCESS", "subsystem_id": subsystem_id, "repo_url": req.repo_url}
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.post("/api/projects/{project_id}/repos/split")
+async def split_project_repos(project_id: str):
+    try:
+        return orchestrator.split_project_into_repos(project_id)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.post("/api/projects/{project_id}/repos/sync")
+async def sync_project_repos(project_id: str, req: MultiRepoSyncPayload):
+    try:
+        return orchestrator.sync_project_multirepo(
+            project_id, remote_urls=req.remote_urls, action=req.action, actor=req.actor or "Fox (CTO)"
+        )
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.post("/api/projects/{project_id}/repos/monorepo-tooling")
+async def setup_monorepo_tooling_api(project_id: str):
+    try:
+        return orchestrator.setup_monorepo_tooling(project_id)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+class ContractAuditPayload(BaseModel):
+    proposed_contracts: Optional[List[Dict[str, Any]]] = None
+
+
+class ContractDiffPayload(BaseModel):
+    old_contract: Dict[str, Any]
+    new_contract: Dict[str, Any]
+
+
+@app.post("/api/projects/{project_id}/contracts/audit")
+async def audit_contracts_api(project_id: str, req: Optional[ContractAuditPayload] = None):
+    try:
+        proposed = req.proposed_contracts if req else None
+        return orchestrator.audit_contract_breaking_changes(project_id, proposed_contracts=proposed)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.post("/api/projects/{project_id}/contracts/diff")
+async def diff_contracts_api(project_id: str, req: ContractDiffPayload):
+    try:
+        from app.contract_sentinel import contract_sentinel
+        subsystems = [s["subsystem_id"] for s in project_storage.get_subsystems(project_id)]
+        return contract_sentinel.compare_contracts(req.old_contract, req.new_contract, consumer_list=subsystems)
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
 
@@ -466,9 +566,9 @@ async def delete_project_task(project_id: str, task_id: str, trash_files: bool =
 
 
 @app.post("/api/projects/{project_id}/tasks/run-pending")
-async def run_pending_project_tasks(project_id: str, sprint_version: str = Query("")):
+async def run_pending_project_tasks(project_id: str, sprint_version: str = Query(""), subsystem_id: str = Query("")):
     try:
-        return await orchestrator.run_pending_wbs_tasks(project_id, sprint_version=sprint_version)
+        return await orchestrator.run_pending_wbs_tasks(project_id, sprint_version=sprint_version, subsystem_id=subsystem_id)
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
 

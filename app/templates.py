@@ -165,8 +165,8 @@ STAGE_SECTIONS: Dict[int, List[Dict[str, str]]] = {
             "key": "rtm_matrix",
             "title": "1. Ma Trận Truy Vết Yêu Cầu Đầu Cuối (RTM Matrix)",
             "prompt": (
-                "Lập bảng **Requirements Traceability Matrix (RTM)** đối chiếu 1-1 từ `Mã REQ (Stage 2)` -> `User Story & AC` "
-                "-> `Thành phần Kiến trúc / Bảng DB / API (Stage 3)` -> `Mã Task WBS (TSK-01..TSK-04)` -> `Kịch bản Kiểm thử QA (Stage 6)`, "
+                "Lập bảng **Requirements Traceability Matrix (RTM)** đối chiếu 1-1 từ `Mã REQ (Stage 2: REQ-01..REQ-08)` và `Mã INV (INV-01..INV-05)` -> `User Story & AC` "
+                "-> `Thành phần Kiến trúc / Bảng DB / API (Stage 3)` -> `Mã Task WBS (TSK-01..TSK-07)` -> `Kịch bản Kiểm thử QA (Stage 6: UAT-01..UAT-07)`, "
                 "đảm bảo độ bao phủ 100% yêu cầu không bỏ sót."
             )
         },
@@ -174,8 +174,9 @@ STAGE_SECTIONS: Dict[int, List[Dict[str, str]]] = {
             "key": "wbs_sprint",
             "title": "2. Phân Rã Sprint Backlog (WBS), Phụ Thuộc & Chiến Lược Kiểm Thử 8 Biên (ECC TDD)",
             "prompt": (
-                "Theo chuẩn ECC Planner & TDD-Guide, phân rã thành bảng WBS gồm 3–4 Task kỹ thuật (`TSK-01`..`TSK-04`) có `Module Python` (snake_case), "
-                "`Dependencies`, `Risk Level (Low/Med/High)`, `Priority`, `Story Points`, `Tiêu chí hoàn thành & 8 Nhóm Edge Cases (Null, Empty, Invalid Type, Boundary, Error Path, Race Condition, Large Data, Unicode)` "
+                "Theo chuẩn ECC Planner & TDD-Guide, phân rã thành bảng WBS gồm 6–8 Task kỹ thuật cấp Enterprise (`TSK-01`..`TSK-07`) "
+                "bao phủ toàn diện các tầng kiến trúc (Persistence Repository, Core Domain Service, Cryptographic Security & Audit, Business Invariants Validator, REST API Controller, Analytics Telemetry, Resilience Circuit Breaker). "
+                "Mỗi task có `Module Python` (snake_case), `Dependencies`, `Risk Level (Low/Med/High)`, `Priority`, `Story Points`, `Tiêu chí hoàn thành & 8 Nhóm Edge Cases (Null, Empty, Invalid Type, Boundary, Error Path, Race Condition, Large Data, Unicode)` "
                 "và đính kèm khối ```json ... ``` danh sách các task ở cuối."
             )
         },
@@ -183,8 +184,8 @@ STAGE_SECTIONS: Dict[int, List[Dict[str, str]]] = {
             "key": "uat_test_plan",
             "title": "3. Kế Hoạch Kiểm Thử Tổng Thể & Kịch Bản Nghiệm Thu UAT (Master Test Plan & UAT)",
             "prompt": (
-                "Xây dựng Kế hoạch Kiểm thử 3 tầng (Unit, Integration, E2E/UAT) và lập Bảng Kịch Bản Kiểm Thử Nghiệm Thu Người Dùng (`UAT-01`..`UAT-04`) "
-                "với các cột: `Mã UAT`, `Mã REQ/INV Liên Kết`, `Tiền Điều Kiện`, `Các Bước Thao Tác`, `Dữ Liệu Kiểm Thử`, `Kết Quả Nghiệm Thu Kỳ Vọng`."
+                "Xây dựng Kế hoạch Kiểm thử 3 tầng (Unit, Integration, E2E/UAT) và lập Bảng Kịch Bản Kiểm Thử Nghiệm Thu Người Dùng (`UAT-01`..`UAT-07`) "
+                "bao phủ đầy đủ 100% các yêu cầu nghiệp vụ và luật bất biến, với các cột: `Mã UAT`, `Mã REQ/INV Liên Kết`, `Tiền Điều Kiện`, `Các Bước Thao Tác`, `Dữ Liệu Kiểm Thử`, `Kết Quả Nghiệm Thu Kỳ Vọng`."
             )
         }
     ],

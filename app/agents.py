@@ -93,9 +93,13 @@ def synthesize_domain_metadata(project_name: str, idea: str = "") -> Dict[str, A
         service_class = "PetAppointmentService"
         guard_class = "PetHealthGuard"
         analytics_class = "PetCareAnalytics"
+        mod_repo = "appointment_repository"
         mod_core = "appointment_service"
         mod_sec = "pet_health_guard"
+        mod_val = "appointment_validator"
+        mod_api = "appointment_api_controller"
         mod_stat = "pet_care_analytics"
+        mod_res = "resilience_circuit_breaker"
         entity_desc = "Hồ sơ lịch hẹn khám & tiêm chủng thú cưng"
         field_primary = "appointment_id"
         field_name = "pet_name"
@@ -108,9 +112,13 @@ def synthesize_domain_metadata(project_name: str, idea: str = "") -> Dict[str, A
         service_class = "FoodOrderService"
         guard_class = "DeliverySecurityGuard"
         analytics_class = "FoodQuickAnalytics"
+        mod_repo = "order_repository"
         mod_core = "order_service"
         mod_sec = "delivery_security_guard"
+        mod_val = "order_validator"
+        mod_api = "order_api_controller"
         mod_stat = "order_analytics"
+        mod_res = "resilience_circuit_breaker"
         entity_desc = "Đơn đặt món ăn giao hàng tận nơi"
         field_primary = "order_id"
         field_name = "customer_name"
@@ -123,9 +131,13 @@ def synthesize_domain_metadata(project_name: str, idea: str = "") -> Dict[str, A
         service_class = "AgentWorkflowService"
         guard_class = "AgentSecurityGuard"
         analytics_class = "RevenueAnalytics"
+        mod_repo = "agent_task_repository"
         mod_core = "agent_workflow_service"
         mod_sec = "agent_security_guard"
+        mod_val = "agent_task_validator"
+        mod_api = "agent_api_controller"
         mod_stat = "revenue_analytics"
+        mod_res = "resilience_circuit_breaker"
         entity_desc = "Tác vụ tự trị và luồng sinh doanh thu của Agent"
         field_primary = "task_id"
         field_name = "task_name"
@@ -138,9 +150,13 @@ def synthesize_domain_metadata(project_name: str, idea: str = "") -> Dict[str, A
         service_class = "FinancialTransactionService"
         guard_class = "TransactionSecurityGuard"
         analytics_class = "ReconciliationAnalytics"
+        mod_repo = "transaction_repository"
         mod_core = "transaction_service"
         mod_sec = "transaction_security_guard"
+        mod_val = "transaction_validator"
+        mod_api = "transaction_api_controller"
         mod_stat = "reconciliation_analytics"
+        mod_res = "resilience_circuit_breaker"
         entity_desc = "Bản ghi giao dịch và đối soát tài chính số"
         field_primary = "transaction_id"
         field_name = "account_holder"
@@ -154,9 +170,13 @@ def synthesize_domain_metadata(project_name: str, idea: str = "") -> Dict[str, A
         service_class = f"{pascal_name}Service"
         guard_class = f"{pascal_name}SecurityGuard"
         analytics_class = f"{pascal_name}Analytics"
+        mod_repo = f"{base_prefix}_repository"
         mod_core = f"{base_prefix}_service"
         mod_sec = f"{base_prefix}_security_guard"
+        mod_val = f"{base_prefix}_validator"
+        mod_api = f"{base_prefix}_api_controller"
         mod_stat = f"{base_prefix}_analytics"
+        mod_res = "resilience_circuit_breaker"
         entity_desc = f"Bản ghi nghiệp vụ cốt lõi của {project_name}"
         field_primary = "record_id"
         field_name = "name"
@@ -170,9 +190,13 @@ def synthesize_domain_metadata(project_name: str, idea: str = "") -> Dict[str, A
         "service_class": service_class,
         "guard_class": guard_class,
         "analytics_class": analytics_class,
+        "mod_repo": mod_repo,
         "mod_core": mod_core,
         "mod_sec": mod_sec,
+        "mod_val": mod_val,
+        "mod_api": mod_api,
         "mod_stat": mod_stat,
+        "mod_res": mod_res,
         "entity_desc": entity_desc,
         "field_primary": field_primary,
         "field_name": field_name,
@@ -180,6 +204,88 @@ def synthesize_domain_metadata(project_name: str, idea: str = "") -> Dict[str, A
         "sample_name": sample_name,
         "prefix": base_prefix
     }
+
+
+def synthesize_subsystems(project_name: str, idea: str = "") -> List[Dict[str, Any]]:
+    """Synthesizes DDD Bounded Contexts / Subsystems for high-scale enterprise decomposition."""
+    meta = synthesize_domain_metadata(project_name, idea)
+    p = meta["prefix"]
+    return [
+        {
+            "subsystem_id": f"sub_{p}_core",
+            "name": f"Core {meta['entity_name']} Workflow & Repository",
+            "prefix": (p.upper()[:4] or "CORE"),
+            "description": f"Quản lý vòng đời và lưu trữ dữ liệu bền vững của {meta['entity_desc']}.",
+            "lead_agent": "Alex (Senior Dev)",
+            "status": "ACTIVE"
+        },
+        {
+            "subsystem_id": f"sub_{p}_security",
+            "name": f"{meta['guard_class']} & Cryptographic Audit Guard",
+            "prefix": "SEC",
+            "description": f"Kiểm soát an ninh mật mã, băm SHA-256, chuỗi audit append-only và Circuit Breaker.",
+            "lead_agent": "Bob (Architect)",
+            "status": "ACTIVE"
+        },
+        {
+            "subsystem_id": f"sub_{p}_telemetry",
+            "name": f"{meta['analytics_class']} & Operational Observability",
+            "prefix": "TEL",
+            "description": f"Tổng hợp chỉ số KPI vận hành, đo đạc SLA và phát hiện điểm dị thường.",
+            "lead_agent": "Charlie (QA Lead)",
+            "status": "ACTIVE"
+        }
+    ]
+
+
+def synthesize_contracts(project_name: str, idea: str = "") -> List[Dict[str, Any]]:
+    """Synthesizes Interface Contracts (OpenAPI & Event Schemas) connecting the Bounded Contexts."""
+    meta = synthesize_domain_metadata(project_name, idea)
+    p = meta["prefix"]
+    return [
+        {
+            "contract_id": "CTR-01",
+            "provider_subsystem": f"sub_{p}_core",
+            "consumer_subsystem": "*",
+            "contract_type": "REST_OPENAPI",
+            "title": f"REST API Contract for {meta['entity_name']} Lifecycle",
+            "schema": {
+                "openapi": "3.1.0",
+                "info": {"title": f"{project_name} Core API", "version": "1.0.0"},
+                "paths": {
+                    meta["endpoint"]: {
+                        "post": {"summary": f"Register {meta['entity_name']}", "responses": {"201": {"description": "Created"}}},
+                        "get": {"summary": f"List {meta['entity_name']} records", "responses": {"200": {"description": "OK"}}}
+                    },
+                    f"{meta['endpoint']}/{{id}}": {
+                        "get": {"summary": "Get by ID and verify integrity", "responses": {"200": {"description": "OK"}, "404": {"description": "Not Found"}}}
+                    }
+                }
+            },
+            "status": "ACTIVE"
+        },
+        {
+            "contract_id": "CTR-02",
+            "provider_subsystem": f"sub_{p}_security",
+            "consumer_subsystem": f"sub_{p}_core",
+            "contract_type": "EVENT_SCHEMA",
+            "title": f"Audit Chain Integrity & Tamper Event Schema",
+            "schema": {
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "title": "AuditEventPayload",
+                "type": "object",
+                "required": ["event_id", "record_id", "prev_hash", "entry_hash", "timestamp"],
+                "properties": {
+                    "event_id": {"type": "integer"},
+                    "record_id": {"type": "string"},
+                    "prev_hash": {"type": "string", "minLength": 64, "maxLength": 64},
+                    "entry_hash": {"type": "string", "minLength": 64, "maxLength": 64},
+                    "timestamp": {"type": "string", "format": "date-time"}
+                }
+            },
+            "status": "ACTIVE"
+        }
+    ]
 
 
 class PMAgent(AIAgent):
@@ -666,18 +772,26 @@ class PlannerAgent(AIAgent):
 --- TÀI LIỆU KIẾN TRÚC (STAGE 03) ---
 {arch_content[:12000]}
 
-Hãy biên soạn tài liệu **Quy hoạch Triển khai, Phân rã WBS & Kế hoạch Nghiệm thu UAT (Stage 04)** bằng tiếng Việt gồm đúng 3 phần:
+Hãy biên soạn tài liệu **Quy hoạch Triển khai, Phân rã WBS & Kế hoạch Nghiệm thu UAT (Stage 04)** cấp Enterprise hoàn chỉnh bằng tiếng Việt gồm đúng 3 phần:
 
 `## 1. Ma Trận Truy Vết Yêu Cầu Đầu Cuối (RTM Matrix)`
-Lập bảng Markdown ánh xạ toàn bộ các mã yêu cầu `REQ-01`..`REQ-08` và `INV-01`..`INV-05` trong PRD sang:
-| Mã REQ / INV | Tên Yêu Cầu (PRD) | User Story & AC | Thành Phần Kiến Trúc / Bảng DB / API (Stage 03) | Mã Task WBS | Kịch Bản Kiểm Thử QA / UAT |
+Lập bảng Markdown đối chiếu 1-1 ánh xạ 100% toàn bộ các mã yêu cầu `REQ-01`..`REQ-08` và các luật bất biến `INV-01`..`INV-05` trong PRD sang:
+| Mã REQ / INV | Tên Yêu Cầu & Luật Bất Biến (PRD) | User Story & AC | Thành Phần Kiến Trúc / Bảng DB / API (Stage 03) | Mã Task WBS | Kịch Bản Kiểm Thử QA / UAT |
 
 `## 2. Phân Rã Sprint Backlog (WBS), Phụ Thuộc & Chiến Lược Kiểm Thử 8 Biên (ECC TDD)`
-1. Lập bảng WBS gồm 3 đến 4 Task kỹ thuật cốt lõi (`TSK-01`..`TSK-04`) theo chuẩn ECC Planner với các cột: `Task ID`, `Mã REQ & INV Đáp Ứng`, `Tên Công Việc`, `Module Python` (snake_case), `Dependencies`, `Risk Level (Low/Med/High)`, `Ưu Tiên` (`P0`/`P1`), `Points`, `Tiêu Chí Nghiệm Thu & 8 Nhóm Edge Cases (ECC TDD)`.
+Lập bảng WBS gồm 6 đến 8 Task kỹ thuật cấp Enterprise (`TSK-01`..`TSK-07`/`TSK-08`) bao phủ toàn diện các tầng kiến trúc:
+  1. Tầng Lưu trữ Bền vững / Repository (Persistence & Concurrency Locks `version_id`)
+  2. Dịch vụ Nghiệp vụ Cốt lõi (Core Domain Service & Lifecycle Workflow)
+  3. Module An toàn Mật mã & Giám sát Kiểm toán (Cryptographic Security & Audit Hash Chain)
+  4. Bộ Kiểm tra Ràng buộc Bất biến (Business Invariants & Input Validator)
+  5. Tầng Điều khiển API & Hợp đồng REST (REST API Controller & Standard Error Taxonomy)
+  6. Phân tích Chỉ số Đo lường & Đo đạc Vận hành (Analytics Engine & Observability Telemetry)
+  7. Khả năng Chịu lỗi & Tự phục hồi (Fault Tolerance & Resilience Circuit Breaker)
+Với các cột: `Task ID`, `Mã REQ & INV Đáp Ứng`, `Tên Công Việc`, `Module Python` (snake_case), `Dependencies`, `Risk Level (Low/Med/High)`, `Ưu Tiên` (`P0`/`P1`), `Points`, `Tiêu Chí Nghiệm Thu & 8 Nhóm Edge Cases (ECC TDD)`.
 
 `## 3. Kế Hoạch Kiểm Thử Tổng Thể & Kịch Bản Nghiệm Thu UAT (Master Test Plan & UAT)`
-1. Lập bảng Kịch bản Nghiệm thu Người dùng (`UAT-01`..`UAT-04`) với các cột: `Mã UAT`, `REQ/INV Liên Kết`, `Tiền Điều Kiện`, `Các Bước Thao Tác`, `Dữ Liệu Kiểm Thử`, `Kết Quả Kỳ Vọng`.
-2. Ngay cuối tài liệu, BẮT BUỘC đính kèm khối JSON hợp lệ trong thẻ ```json ... ``` theo mẫu:
+1. Lập bảng Kịch bản Nghiệm thu Người dùng (`UAT-01`..`UAT-07`) bao phủ 100% các yêu cầu nghiệp vụ và bất biến với các cột: `Mã UAT`, `REQ/INV Liên Kết`, `Tiền Điều Kiện`, `Các Bước Thao Tác`, `Dữ Liệu Kiểm Thử`, `Kết Quả Kỳ Vọng`.
+2. Ngay cuối tài liệu, BẮT BUỘC đính kèm khối JSON hợp lệ trong thẻ ```json ... ``` chứa danh sách toàn bộ các task (từ 6 đến 8 task) theo mẫu:
 [
   {{
     "task_id": "TSK-01",
@@ -690,7 +804,7 @@ Lập bảng Markdown ánh xạ toàn bộ các mã yêu cầu `REQ-01`..`REQ-08
     "acceptance_criteria": "Các trường hợp kiểm thử unit test cần pass"
   }}
 ]"""
-        res = await self.execute_task(prompt, tier="reasoning", max_tokens=3600)
+        res = await self.execute_task(prompt, tier="reasoning", max_tokens=4000)
         if not res or len(res) < 250:
             return self._fallback_tasks(project_name, idea)
         return res
@@ -715,6 +829,7 @@ Hãy cập nhật lại đầy đủ cả 2 phần (`## 1. Ma Trận Truy Vết 
 
     def extract_structured_tasks(self, wbs_content: str, project_name: str, idea: str = "") -> List[Dict[str, Any]]:
         """Extracts structured WBS tasks from Stage 4 output so Stage 5 can generate real project-specific code."""
+        meta = synthesize_domain_metadata(project_name, idea)
         if wbs_content:
             m = re.search(r"```json\s*(\[[\s\S]*?\])\s*```", wbs_content)
             if m:
@@ -722,58 +837,118 @@ Hãy cập nhật lại đầy đủ cả 2 phần (`## 1. Ma Trận Truy Vết 
                     tasks = json.loads(m.group(1))
                     if isinstance(tasks, list) and len(tasks) > 0:
                         cleaned = []
-                        for idx, t in enumerate(tasks[:4], start=1):
+                        for idx, t in enumerate(tasks[:10], start=1):
                             mod = re.sub(r"[^a-z0-9_]", "_", str(t.get("module_name", f"module_{idx}")).lower()).strip("_")
                             if not mod or mod[0].isdigit():
                                 mod = f"mod_{mod or idx}"
+                            sub_default = f"sub_{meta['prefix']}_security" if idx in (3, 7) else (f"sub_{meta['prefix']}_telemetry" if idx == 6 else f"sub_{meta['prefix']}_core")
                             cleaned.append({
                                 "task_id": t.get("task_id", f"TSK-0{idx}"),
                                 "title": t.get("title", f"Module {mod}"),
                                 "module_name": mod,
                                 "assignee": t.get("assignee", "Alex (Dev)"),
-                                "priority": t.get("priority", "P0"),
+                                "priority": t.get("priority", "P0" if idx <= 4 else "P1"),
                                 "points": int(t.get("points", 5)),
                                 "description": t.get("description", f"Triển khai module {mod} cho dự án {project_name}: {idea}"),
                                 "acceptance_criteria": t.get("acceptance_criteria", "Unit tests kiểm tra đầy đủ luồng chính và xử lý ngoại lệ."),
+                                "subsystem_id": t.get("subsystem_id") or sub_default,
+                                "epic_id": t.get("epic_id") or f"EPC-0{(idx % 3) + 1}",
                                 "status": "PENDING"
                             })
                         return cleaned
                 except Exception:
                     pass
 
-        meta = synthesize_domain_metadata(project_name, idea)
         return [
             {
                 "task_id": "TSK-01",
-                "title": f"{meta['service_class']} — {project_name}",
-                "module_name": meta["mod_core"],
+                "title": f"Persistence & Data Access Repository — {meta['table_name']}",
+                "module_name": meta["mod_repo"],
                 "assignee": "Alex (Dev)",
                 "priority": "P0",
-                "points": 5,
-                "description": f"Xây dựng lớp dịch vụ cốt lõi xử lý {meta['entity_desc']} cho dự án '{project_name}': {idea}. Hỗ trợ thêm, truy vấn, xác thực dữ liệu và thống kê.",
-                "acceptance_criteria": "Tạo bản ghi hợp lệ thành công, từ chối dữ liệu rỗng/sai định dạng bằng ValueError, trả về thống kê chính xác.",
+                "points": 8,
+                "description": f"Xây dựng tầng lưu trữ bền vững cho {meta['entity_name']} trên cơ sở dữ liệu SQLite WAL, hỗ trợ giao dịch ACID, phân trang, khóa lạc quan (Optimistic Concurrency Control với `version_id`), và lưu trữ chuỗi nhật ký kiểm toán `{meta['audit_table']}`.",
+                "acceptance_criteria": "Tạo bản ghi hợp lệ kèm chỉ mục O(1), ngăn chặn cập nhật xung đột version_id bằng ngoại lệ ConcurrencyError, pass 100% edge cases dữ liệu rỗng và khóa âm tính.",
+                "subsystem_id": f"sub_{meta['prefix']}_core",
+                "epic_id": "EPC-01",
                 "status": "PENDING"
             },
             {
                 "task_id": "TSK-02",
-                "title": f"{meta['guard_class']} — {project_name}",
-                "module_name": meta["mod_sec"],
+                "title": f"{meta['service_class']} — {project_name}",
+                "module_name": meta["mod_core"],
                 "assignee": "Alex (Dev)",
                 "priority": "P0",
                 "points": 8,
-                "description": f"Xây dựng module kiểm soát an toàn, băm dữ liệu SHA-256 và ghi nhật ký kiểm toán bất biến {meta['audit_table']} cho '{project_name}'.",
-                "acceptance_criteria": "Tạo và xác thực chữ ký/mã băm chính xác, phát hiện hành vi sửa đổi trái phép trong chuỗi log.",
+                "description": f"Xây dựng lớp dịch vụ cốt lõi xử lý {meta['entity_desc']} cho dự án '{project_name}': {idea}. Điều phối quy trình nghiệp vụ chính: đăng ký, cập nhật trạng thái, truy vấn $O(1)$, và tích hợp bảo vệ dữ liệu.",
+                "acceptance_criteria": "Tạo bản ghi hợp lệ thành công, từ chối dữ liệu rỗng/sai định dạng bằng ValueError, tính toán SHA-256 checksum chuẩn xác.",
+                "subsystem_id": f"sub_{meta['prefix']}_core",
+                "epic_id": "EPC-01",
                 "status": "PENDING"
             },
             {
                 "task_id": "TSK-03",
-                "title": f"{meta['analytics_class']} — {project_name}",
+                "title": f"{meta['guard_class']} — Cryptographic Security & Audit Hash Chain",
+                "module_name": meta["mod_sec"],
+                "assignee": "Alex (Dev)",
+                "priority": "P0",
+                "points": 8,
+                "description": f"Xây dựng module an ninh mật mã, tạo mã băm SHA-256 độ dài 64 ký tự, duy trì chuỗi kiểm toán bất biến append-only (`prev_hash` -> `entry_hash`), và phát hiện can thiệp giả mạo dữ liệu trong bộ nhớ.",
+                "acceptance_criteria": "Tạo và xác thực chữ ký/mã băm chính xác, phát hiện lập tức sự sửa đổi trái phép trong payload (trả về False), xác minh chuỗi audit chain hợp lệ.",
+                "subsystem_id": f"sub_{meta['prefix']}_security",
+                "epic_id": "EPC-02",
+                "status": "PENDING"
+            },
+            {
+                "task_id": "TSK-04",
+                "title": f"Business Invariants & Input Validation Guard — {meta['entity_name']}",
+                "module_name": meta["mod_val"],
+                "assignee": "Alex (Dev)",
+                "priority": "P0",
+                "points": 5,
+                "description": f"Xây dựng module kiểm tra tính hợp lệ dữ liệu và các luật bất biến nghiệp vụ (INV-01, INV-02) cho '{project_name}'. Chuẩn hóa chuỗi ký tự, cấm khoảng trắng rỗng, kiểm tra độ dài và làm sạch dữ liệu đầu vào chống injection.",
+                "acceptance_criteria": "Ném ValueError có thông điệp rõ ràng khi tên hoặc ID rỗng, lọc sạch các ký tự điều khiển nguy hiểm, pass 8 nhóm kiểm thử biên ECC TDD.",
+                "subsystem_id": f"sub_{meta['prefix']}_core",
+                "epic_id": "EPC-01",
+                "status": "PENDING"
+            },
+            {
+                "task_id": "TSK-05",
+                "title": f"REST API Endpoints & Contract Controller — {meta['endpoint']}",
+                "module_name": meta["mod_api"],
+                "assignee": "Alex (Dev)",
+                "priority": "P1",
+                "points": 5,
+                "description": f"Xây dựng bộ điều khiển giao tiếp REST API cho '{project_name}' với các điểm cuối: POST `{meta['endpoint']}`, GET `{meta['endpoint']}/<id>`, và GET `{meta['endpoint']}/health/summary`. Chuẩn hóa mã phản hồi HTTP và Error Taxonomy.",
+                "acceptance_criteria": "Trả về đúng định dạng JSON envelope (status, data, error), phản hồi HTTP 201 Created khi tạo mới, 400 khi payload sai định dạng, 404 khi không tìm thấy.",
+                "subsystem_id": f"sub_{meta['prefix']}_core",
+                "epic_id": "EPC-01",
+                "status": "PENDING"
+            },
+            {
+                "task_id": "TSK-06",
+                "title": f"{meta['analytics_class']} — Telemetry & Operational Metrics",
                 "module_name": meta["mod_stat"],
                 "assignee": "Alex (Dev)",
                 "priority": "P1",
                 "points": 5,
-                "description": f"Xây dựng bộ tổng hợp chỉ số vận hành, tính toán tỷ lệ hoàn thành, độ trễ trung bình và kiểm tra sức khỏe cho '{project_name}'.",
-                "acceptance_criteria": "Tính toán chính xác các chỉ số tổng hợp, xử lý an toàn khi danh sách rỗng (không chia cho 0).",
+                "description": f"Xây dựng bộ tổng hợp chỉ số vận hành, thống kê số lượng bản ghi, tính toán tỷ lệ toàn vẹn, độ trễ xử lý trung bình và báo cáo sức khỏe phân hệ cho '{project_name}'.",
+                "acceptance_criteria": "Tính toán chính xác các chỉ số tổng hợp, xử lý an toàn tuyệt đối khi danh sách rỗng (chống chia cho 0), trả về báo cáo trạng thái healthy.",
+                "subsystem_id": f"sub_{meta['prefix']}_telemetry",
+                "epic_id": "EPC-03",
+                "status": "PENDING"
+            },
+            {
+                "task_id": "TSK-07",
+                "title": f"Fault Tolerance & Resilience Circuit Breaker — {project_name}",
+                "module_name": meta["mod_res"],
+                "assignee": "Alex (Dev)",
+                "priority": "P1",
+                "points": 5,
+                "description": f"Triển khai bộ bảo vệ ngắt mạch Circuit Breaker theo máy trạng thái CLOSED -> OPEN -> HALF_OPEN -> CLOSED cho '{project_name}'. Ngắt mạch tự động sau >= 3 lần lỗi liên tiếp, thực thi cơ chế retry có giãn cách và fallback handler an toàn.",
+                "acceptance_criteria": "Ngắt mạch chính xác sang OPEN khi vượt ngưỡng 3 lỗi, kích hoạt fallback response, tự động khôi phục về CLOSED khi kiểm thử thử nghiệm thành công.",
+                "subsystem_id": f"sub_{meta['prefix']}_security",
+                "epic_id": "EPC-02",
                 "status": "PENDING"
             }
         ]
@@ -781,10 +956,35 @@ Hãy cập nhật lại đầy đủ cả 2 phần (`## 1. Ma Trận Truy Vết 
     def _fallback_tasks(self, project_name: str, idea: str = "") -> str:
         meta = synthesize_domain_metadata(project_name, idea)
         default_tasks = self.extract_structured_tasks("", project_name, idea)
-        deps_map = {1: "None (Root)", 2: "TSK-01", 3: "TSK-01, TSK-02"}
-        risk_map = {1: "Medium", 2: "High", 3: "Low"}
+        deps_map = {
+            1: "None (Root)",
+            2: "TSK-01, TSK-04",
+            3: "TSK-01, TSK-02",
+            4: "None (Root)",
+            5: "TSK-02, TSK-04",
+            6: "TSK-01, TSK-02",
+            7: "TSK-02, TSK-03"
+        }
+        risk_map = {
+            1: "High",
+            2: "High",
+            3: "High",
+            4: "Medium",
+            5: "Medium",
+            6: "Low",
+            7: "Medium"
+        }
+        req_map = {
+            1: "`REQ-01`, `REQ-03`, `REQ-06`, `INV-01`, `INV-03`",
+            2: "`REQ-01`, `REQ-02`, `REQ-03`, `INV-01`, `INV-02`",
+            3: "`REQ-02`, `REQ-03`, `INV-02`, `INV-03`",
+            4: "`REQ-01`, `REQ-08`, `INV-01`, `INV-02`",
+            5: "`REQ-01`, `REQ-04`, `REQ-05`, `INV-01`",
+            6: "`REQ-04`, `INV-04`",
+            7: "`REQ-07`, `INV-05`"
+        }
         rows = "\n".join([
-            f"| **{t['task_id']}** | `REQ-0{idx}`, `INV-0{idx}` | {t['title']} | `{t['module_name']}.py` | `{deps_map.get(idx, 'TSK-01')}` | **{risk_map.get(idx, 'Low')}** | **{t['priority']}** | {t['points']} | {t['acceptance_criteria']} |"
+            f"| **{t['task_id']}** | {req_map.get(idx, '`REQ-01`')} | {t['title']} | `{t['module_name']}.py` | `{deps_map.get(idx, 'TSK-01')}` | **{risk_map.get(idx, 'Low')}** | **{t['priority']}** | {t['points']} | {t['acceptance_criteria']} |"
             for idx, t in enumerate(default_tasks, start=1)
         ])
         json_block = json.dumps(default_tasks, ensure_ascii=False, indent=2)
@@ -795,12 +995,16 @@ Hãy cập nhật lại đầy đủ cả 2 phần (`## 1. Ma Trận Truy Vết 
 
 ## 1. Ma Trận Truy Vết Yêu Cầu Đầu Cuối (RTM Matrix)
 
-| Mã REQ / INV | Tên Yêu Cầu & Luật Bất Biến (PRD) | User Story & AC | Thành Phần Kiến Trúc / Bảng DB / API | Mã Task WBS | Kịch Bản Kiểm Thử QA (Stage 06) |
+| Mã REQ / INV | Tên Yêu Cầu & Luật Bất Biến (PRD) | User Story & AC | Thành Phần Kiến Trúc / Bảng DB / API | Mã Task WBS | Kịch Bản Kiểm Thử QA (Stage 06 & UAT) |
 | :--- | :--- | :--- | :--- | :---: | :--- |
-| **REQ-01 / INV-01** | Quản lý {meta['entity_name']} & Cấm ID/Name Rỗng | `US01` (AC1.1, AC1.2) | `{meta['service_class']}` / Bảng `{meta['table_name']}` / `{meta['endpoint']}` | **TSK-01** | `test_{meta['mod_core']}.py` (Kiểm thử đăng ký, biên rỗng, Unicode & `ValueError`) |
-| **REQ-02 / INV-02** | Băm Mật mã SHA-256 & Phát hiện Can thiệp | `US02` (AC2.1) | `{meta['guard_class']}` / Bảng `{meta['audit_table']}` | **TSK-02** | `test_{meta['mod_sec']}.py` (Kiểm thử SHA-256 64-hex & phát hiện sửa đổi trái phép) |
-| **REQ-03 / INV-03** | Truy vấn Nhanh $O(1)$ & Chuỗi Audit Bất biến | `US01` (AC1.1) | `{meta['service_class']}.get()` / Index `idx_{meta['table_name']}_tenant_status` | **TSK-01** | `test_{meta['mod_core']}.py` (Kiểm thử truy xuất $O(1)$ & ID không tồn tại) |
-| **REQ-04 / INV-04** | Tổng hợp Chỉ số Sức khỏe & Chống Chia Cho 0 | `US02` (AC2.2) | `{meta['analytics_class']}` / `{meta['endpoint']}/health/summary` | **TSK-03** | `test_{meta['mod_stat']}.py` (Kiểm thử thống kê tập rỗng & tải lớn) |
+| **REQ-01 / INV-01** | Quản lý {meta['entity_name']} & Cấm ID/Name Rỗng | `US01` (AC1.1, AC1.2) | `{meta['service_class']}` / Bảng `{meta['table_name']}` / `{meta['endpoint']}` | **TSK-01, TSK-02, TSK-04** | `test_{meta['mod_core']}.py`, `test_{meta['mod_val']}.py` (Đăng ký, cấm rỗng & `ValueError`) |
+| **REQ-02 / INV-02** | Băm Mật mã SHA-256 & Tính Toàn Vẹn Bất Biến | `US02` (AC2.1) | `{meta['guard_class']}` / Bảng `{meta['audit_table']}` | **TSK-03** | `test_{meta['mod_sec']}.py` (Kiểm thử SHA-256 64-hex & phát hiện sửa đổi trái phép) |
+| **REQ-03 / INV-03** | Truy vấn Nhanh $O(1)$ & Chuỗi Audit Append-Only | `US01`, `US02` | `{meta['service_class']}.get()` / Index `idx_{meta['table_name']}_tenant_status` | **TSK-01, TSK-03** | `test_{meta['mod_repo']}.py`, `test_{meta['mod_sec']}.py` (Truy xuất $O(1)$ & chuỗi hash chain) |
+| **REQ-04 / INV-04** | Tổng hợp Chỉ số Vận hành & Chống Chia Cho 0 | `US02` (AC2.2) | `{meta['analytics_class']}` / `{meta['endpoint']}/health/summary` | **TSK-06** | `test_{meta['mod_stat']}.py` (Kiểm thử thống kê tập rỗng & zero division guard) |
+| **REQ-05** | Hợp đồng REST API & Phân Loại Mã Lỗi Chuẩn | `US01` (AC1.1) | API Controller / `{meta['endpoint']}` | **TSK-05** | `test_{meta['mod_api']}.py` (Phản hồi 200, 201, 400, 404, idempotency) |
+| **REQ-06** | Khóa Ghi Đồng Thời & Optimistic version_id | `US01` (AC1.1) | Tầng Repository & SQLite WAL Locking | **TSK-01** | `test_{meta['mod_repo']}.py` (Phát hiện tranh chấp Lost Update & lock ordering) |
+| **REQ-07 / INV-05** | Khả Năng Tự Phục Hồi & Circuit Breaker | `NFR-REL-01` | State Machine (`CLOSED` / `OPEN` / `HALF_OPEN`) | **TSK-07** | `test_{meta['mod_res']}.py` (Ngắt mạch tự động sau >= 3 lỗi & hồi phục) |
+| **REQ-08** | Làm Sạch Dữ Liệu Đầu Vào & Chống Tiêm Lệnh | `NFR-SEC-01` | Invariants Validator & AST SAST Guard | **TSK-04** | `test_{meta['mod_val']}.py` (Lọc control characters & kiểm tra injection) |
 
 ---
 
@@ -820,6 +1024,9 @@ Hãy cập nhật lại đầy đủ cả 2 phần (`## 1. Ma Trận Truy Vết 
 | **UAT-02** | `REQ-02`, `INV-02` | Đã có bản ghi `REC-01` trong hệ thống | 1. Gọi `verify_integrity("REC-01")`<br>2. Thử can thiệp sửa `payload` trong bộ nhớ rồi gọi lại `verify_integrity` | `payload["amount"] = 999999` | Bước 1 trả về `True`; Bước 2 phát hiện ngay sự can thiệp và trả về `False`. |
 | **UAT-03** | `REQ-03`, `INV-03` | Chuỗi nhật ký kiểm toán đang hoạt động | Thực hiện liên tiếp 3 thao tác nghiệp vụ và chạy `verify_audit_chain` | 3 sự kiện liên tiếp | `valid = True`, `entries_checked >= 3`, toàn bộ `prev_hash` khớp tuyệt đối. |
 | **UAT-04** | `REQ-04`, `INV-04` | Hệ thống ở cả trạng thái rỗng (0 bản ghi) và có tải | Gọi `summary()` khi chưa có bản ghi và sau khi thêm 2 bản ghi | `0 records` & `2 records` | Không xảy ra lỗi chia cho 0; trả về đúng `total_records` và `healthy = True`. |
+| **UAT-05** | `REQ-05`, `REQ-01` | API Controller đã được khởi chạy | 1. Gửi POST `{meta['endpoint']}` với payload hợp lệ<br>2. Gửi GET `{meta['endpoint']}/REC-01`<br>3. Gửi GET `{meta['endpoint']}/NON_EXISTENT` | Payload JSON chuẩn và ID không tồn tại | Bước 1 nhận `201 Created`; Bước 2 nhận `200 OK` kèm dữ liệu; Bước 3 nhận `404 Not Found`. |
+| **UAT-06** | `REQ-06`, `INV-01` | Bản ghi đã được ghi nhận trong repository | 2 tiến trình đồng thời cố cập nhật cùng một bản ghi với `version_id = 1` | `expected_version = 1` | Tiến trình 1 thành công (version nâng lên 2); Tiến trình 2 nhận lỗi xung đột `ConcurrencyError`. |
+| **UAT-07** | `REQ-07`, `INV-05` | Circuit Breaker đang ở trạng thái `CLOSED` | Mô phỏng 3 lệnh liên tiếp gây ra lỗi mạng / timeout | 3 lệnh lỗi liên tục | Circuit Breaker tự ngắt mạch chuyển sang `OPEN`, từ chối lệnh thứ 4 với Fast-Fail Fallback. |
 
 ```json
 {json_block}
@@ -879,13 +1086,15 @@ Task ID: {task['task_id']} — {task['title']} (Action: {action_type})
 Tên module mục tiêu: `src/{module_name}.py`
 Tên file test mục tiêu: `tests/test_{leaf_mod}.py`
 Mô tả yêu cầu: {task['description']}
+Phân hệ (Bounded Context): {task.get('subsystem_id') or 'core'}
 Tiêu chí nghiệm thu (AC): {task['acceptance_criteria']}
 {existing_context}
 QUY TẮC BẮT BUỘC (CHUẨN ECC TDD-GUIDE):
 1. Chỉ dùng thư viện chuẩn của Python (như `dataclasses`, `typing`, `hashlib`, `datetime`, `json`, `re`, `statistics`, `unittest`, `asyncio`...).
 2. KHÔNG dùng `eval`, `exec`, `os.system`, hay `subprocess` với `shell=True`.
 3. Trong `tests/test_{leaf_mod}.py`, import từ `{import_mod_path}` và viết ít nhất 4 hàm `test_...` bằng `unittest.TestCase` bao phủ cả Happy Path lẫn các nhóm **ECC Edge Cases** (dữ liệu rỗng/null, ký tự Unicode/đặc biệt, biên không tồn tại, phát hiện sửa đổi trái phép checksum). Nếu là `MODIFY`/`BUGFIX`/`REFACTOR`, giữ toàn bộ test cũ và bổ sung test mới cho `{task['task_id']}`.
-4. Trả về đúng 1 JSON object hợp lệ theo mẫu sau:
+4. Chỉ import (`from src.<module> import ...`) các module CÙNG phân hệ `{task.get('subsystem_id') or 'core'}`. KHÔNG import trực tiếp module của phân hệ khác; giao tiếp liên phân hệ chỉ qua hợp đồng trong `contracts/` (truyền dữ liệu dạng dict/JSON).
+5. Trả về đúng 1 JSON object hợp lệ theo mẫu sau:
 {{
   "source_code": "# mã nguồn đầy đủ của src/{module_name}.py...",
   "test_code": "# mã nguồn đầy đủ của tests/test_{leaf_mod}.py..."

@@ -10,6 +10,8 @@ from app.agents import (
     architect_agent,
     planner_agent,
     dev_agent,
+    synthesize_subsystems,
+    synthesize_contracts,
     parse_markdown_into_sections,
     compose_markdown_from_sections
 )
@@ -17,6 +19,7 @@ from app.reviewer import auto_reviewer
 from app.circuit_breaker import circuit_breaker
 from app.templates import LIFECYCLE_STAGES, get_sections_for_stage
 from app.real_runner import real_runner
+from app.worker_pool import dag_worker_pool
 
 
 def send_desktop_notification(title: str, message: str):
@@ -149,6 +152,7 @@ class SDCOrchestrator:
                 "code": st["code"],
                 "name": st["name"],
                 "status": "COMPLETED" if s_id == 1 else "READY",
+                "needs_execution": False if s_id == 1 else True,
                 "agent": st["agent"],
                 "summary": f"Sẵn sàng thực thi giai đoạn {st['name']}.",
                 "content": f"# GIAI ĐOẠN {st['name']}\n\n*Chờ thực thi bởi {st['agent']}*",
@@ -188,6 +192,14 @@ class SDCOrchestrator:
 
         baseline_tasks = planner_agent.extract_structured_tasks(wbs_md, name, idea)
         project_storage.save_wbs_tasks(project_id, baseline_tasks, sprint_version="v1.0")
+        
+        # Synthesize & persist DDD Bounded Contexts & Interface Contracts
+        subsystems = synthesize_subsystems(name, idea)
+        contracts = synthesize_contracts(name, idea)
+        project_storage.save_subsystems(project_id, subsystems)
+        project_storage.save_contracts(project_id, contracts)
+        real_runner.export_contracts_and_codemap(project_id, name, contracts=contracts, subsystems=subsystems)
+
         trace_init = auto_reviewer.verify_cross_stage_traceability(
             prd_md, arch_md, wbs_md, wbs_tasks=baseline_tasks, workspace_path=ws_info["workspace_path"]
         )
@@ -197,6 +209,9 @@ class SDCOrchestrator:
             "name": name,
             "idea": idea,
             "project_type": project_type,
+            "architecture_mode": "hierarchical",
+            "subsystems": subsystems,
+            "contracts": contracts,
             "privacy_mode": privacy_mode,
             "tech_stack": tech_stack or "python_unittest",
             "test_command": (test_command or "").strip(),
@@ -283,6 +298,23 @@ class SDCOrchestrator:
             if project["circuit_breaker"].get("is_tripped"):
                 raise ValueError("Circuit Breaker đang ở trạng thái OPEN (Ngắt mạch). Vui lòng Reset Circuit Breaker trước khi chạy tiếp.")
 
+            # Rule: Ensure all previous stages are completed and not needing re-execution
+            for prev_id in range(1, stage_id):
+                prev_st = project.get("stages", {}).get(str(prev_id), {})
+                if prev_st.get("needs_execution") or prev_st.get("status") != "COMPLETED":
+                    p_info = next((s for s in LIFECYCLE_STAGES if s["id"] == prev_id), None)
+                    p_name = p_info["name"] if p_info else f"Stage 0{prev_id}"
+                    raise ValueError(
+                        f"Không thể thực thi Giai đoạn 0{stage_id}: {p_name} chưa được thực thi hoàn tất hoặc cần được thực thi lại trước!"
+                    )
+
+            if stage_id > 2 and project["workflow"]["gates"]["gate_1"]["status"] != "APPROVED":
+                raise ValueError("Không thể thực thi giai đoạn này: Gate 1 (PRD Approval) chưa được ký duyệt!")
+            if stage_id > 3 and project["workflow"]["gates"]["gate_2"]["status"] != "APPROVED":
+                raise ValueError("Không thể thực thi giai đoạn này: Gate 2 (Architecture Approval) chưa được ký duyệt!")
+            if stage_id > 7 and project["workflow"]["gates"]["gate_3"]["status"] != "APPROVED":
+                raise ValueError("Không thể thực thi giai đoạn này: Gate 3 (Release Approval) chưa được ký duyệt!")
+
             stage_str = str(stage_id)
             st_info = next((s for s in LIFECYCLE_STAGES if s["id"] == stage_id), None)
             st_name = st_info["name"] if st_info else f"Stage {stage_id}"
@@ -339,37 +371,19 @@ class SDCOrchestrator:
                     tasks = planner_agent.extract_structured_tasks(wbs_md, project["name"], project["idea"])
                     project_storage.save_wbs_tasks(project_id, tasks)
 
-                # 1. Sort tasks topologically by depends_on
-                by_id = {t["task_id"]: t for t in tasks}
-                visited = set()
-                ordered_tasks: List[Dict[str, Any]] = []
-
-                def visit(tid: str):
-                    if tid in visited or tid not in by_id:
-                        return
-                    visited.add(tid)
-                    dep_raw = str(by_id[tid].get("depends_on") or "")
-                    for dep_id in re.findall(r"TSK-\d+", dep_raw.upper()):
-                        visit(dep_id)
-                    ordered_tasks.append(by_id[tid])
-
-                for t in tasks:
-                    visit(t["task_id"])
-
+                waves = dag_worker_pool.partition_into_waves(tasks)
                 activity_tracker.update(
                     project_id, 1,
-                    f"Alex & Charlie đang thực thi tuần tự {len(ordered_tasks)} WBS tasks theo thứ tự phụ thuộc...",
-                    agent="Alex & Charlie (Maker-Checker)"
+                    f"DAG Worker Pool đang thực thi {len(tasks)} tasks qua {len(waves)} đợt sóng (Waves) song song...",
+                    agent="DAG Worker Pool (Parallel Maker-Checker)"
                 )
 
-                dev_results: List[Dict[str, Any]] = []
-                # 2. Execute each task sequentially: Alex Codes -> Charlie Tests & Verifies
-                for idx, task in enumerate(ordered_tasks, start=1):
+                async def execute_task_worker(task: Dict[str, Any]) -> Dict[str, Any]:
                     clean_tid = task["task_id"].strip().upper()
                     activity_tracker.update(
                         project_id, 1,
-                        f"[{idx}/{len(ordered_tasks)}] Đang thực thi `{clean_tid}` ({task['module_name']}.py)...",
-                        agent="Alex & Charlie (Task-by-Task)"
+                        f"Đang thực thi `{clean_tid}` ({task['module_name']}.py)...",
+                        agent="Alex & Charlie (Worker)"
                     )
                     exec_res = await real_runner.execute_single_wbs_task(
                         project_id=project_id,
@@ -389,7 +403,13 @@ class SDCOrchestrator:
                         "git_commit": exec_res["git_commit"]
                     }
                     project_storage.upsert_single_wbs_task(project_id, task_update)
-                    dev_results.append(exec_res)
+                    return exec_res
+
+                dev_results = await dag_worker_pool.execute_tasks_in_waves(
+                    tasks=tasks,
+                    worker_fn=execute_task_worker,
+                    max_concurrency=4
+                )
 
                 mod_rows = "\n".join([
                     f"| **{r['task_id']}** | `{r.get('action_type', 'CREATE')}` | `{os.path.basename(r['source_file'])}` | `{os.path.basename(r['test_file'])}` | {r['lines_of_code']} LOC | `{r['git_commit']}` | {'Preserved (Verified)' if r.get('git_commit') == 'PRESERVED' else ('Strict Failed' if r.get('status') == 'FAILED' else ('LLM + Self-Healed' if r.get('self_healed') else ('LLM Direct' if r.get('llm_generated') else 'Verified Template')))} |"
@@ -622,7 +642,9 @@ Hãy viết **Hồ sơ Nghiệm thu & Tổng kết Dự án (Enterprise Close & 
             if stage_id in (1, 2, 3, 4):
                 stage_data["sections"] = parse_markdown_into_sections(final_content, stage_id)
             stage_data["review"] = final_rev
-            stage_data["status"] = "COMPLETED" if final_rev.get("overall_score", 0) >= 8.0 else "REVISED"
+            is_passed = final_rev.get("overall_score", 0) >= 8.0
+            stage_data["status"] = "COMPLETED" if is_passed else "REVISED"
+            stage_data["needs_execution"] = not is_passed
             project["stages"][stage_str] = stage_data
             project["traceability"] = auto_reviewer.verify_cross_stage_traceability(
                 project.get("stages", {}).get("2", {}).get("content", ""),
@@ -630,11 +652,19 @@ Hãy viết **Hồ sơ Nghiệm thu & Tổng kết Dự án (Enterprise Close & 
                 project.get("stages", {}).get("4", {}).get("content", "")
             )
 
+            # Invalidate downstream stages because stage_id document has been generated/regenerated
+            self._invalidate_downstream_stages(
+                project,
+                from_stage=stage_id,
+                reason=f"Giai đoạn 0{stage_id} ({st_name}) đã thực thi và sinh lại hồ sơ."
+            )
+
             if project["circuit_breaker"].get("is_tripped"):
                 project["workflow"]["status"] = "SUSPENDED"
                 project["status"] = "ON_HOLD"
             elif stage_id in [2, 3, 7]:
                 project["workflow"]["status"] = "WAITING_APPROVAL"
+                project["workflow"]["current_stage"] = stage_id
             elif stage_id == 9:
                 project["workflow"]["status"] = "COMPLETED"
                 project["status"] = "COMPLETED"
@@ -703,7 +733,16 @@ Hãy viết **Hồ sơ Nghiệm thu & Tổng kết Dự án (Enterprise Close & 
         gate = gates[gate_key]
         now_iso = datetime.now().isoformat()
         stage_id_for_gate = str(gate.get("stage_id", project["workflow"]["current_stage"]))
-        stage_content = project.get("stages", {}).get(stage_id_for_gate, {}).get("content", "")
+        stage_data = project.get("stages", {}).get(stage_id_for_gate, {})
+        stage_content = stage_data.get("content", "")
+
+        if decision == "APPROVED":
+            if stage_data.get("needs_execution") or stage_data.get("status") != "COMPLETED":
+                st_info = next((s for s in LIFECYCLE_STAGES if str(s["id"]) == stage_id_for_gate), None)
+                st_name = st_info["name"] if st_info else f"Stage 0{stage_id_for_gate}"
+                raise ValueError(
+                    f"Không thể ký duyệt {gate['name']}: {st_name} chưa được thực thi hoàn tất hoặc đang cần thực thi lại!"
+                )
 
         approver_display = f"{actor_name} [{norm_role}]" if norm_role not in actor_name else actor_name
         gate["status"] = decision
@@ -719,11 +758,12 @@ Hãy viết **Hồ sơ Nghiệm thu & Tổng kết Dự án (Enterprise Close & 
         )
 
         if decision == "APPROVED":
-            current_st = project["workflow"]["current_stage"]
+            current_st = int(gate.get("stage_id", project["workflow"]["current_stage"]))
             next_st = current_st + 1 if current_st < 9 else 9
             project["workflow"]["current_stage"] = next_st
             project["workflow"]["status"] = "RUNNING"
             project["stages"][str(current_st)]["status"] = "COMPLETED"
+            project["stages"][str(current_st)]["needs_execution"] = False
 
             project["audit_log"].append({
                 "timestamp": now_iso,
@@ -759,12 +799,23 @@ Hãy viết **Hồ sơ Nghiệm thu & Tổng kết Dự án (Enterprise Close & 
         return saved
 
     async def advance_stage(self, project_id: str) -> Dict[str, Any]:
-        """Advances workflow to next stage if mandatory gates are signed."""
+        """Advances workflow to next stage if mandatory gates are signed and current stage is completed."""
         project = project_storage.get_project(project_id)
         if not project:
             raise ValueError("Project not found")
 
         curr = project["workflow"]["current_stage"]
+        st_data = project.get("stages", {}).get(str(curr), {})
+        st_info = next((s for s in LIFECYCLE_STAGES if s["id"] == curr), None)
+        st_name = st_info["name"] if st_info else f"Stage 0{curr}"
+
+        # 1. Block advance if current stage needs execution or is not completed
+        if st_data.get("needs_execution") or st_data.get("status") != "COMPLETED":
+            st_status = st_data.get("status", "READY")
+            if st_status == "NEEDS_RERUN":
+                raise ValueError(f"Không thể chuyển bước: {st_name} bắt buộc phải thực thi lại do hồ sơ giai đoạn trước đã được sinh lại!")
+            raise ValueError(f"Không thể chuyển bước: {st_name} chưa được thực thi hoàn tất (trạng thái: {st_status}). Bạn phải thực thi giai đoạn này trước khi chuyển sang bước kế tiếp!")
+
         if curr == 2 and project["workflow"]["gates"]["gate_1"]["status"] != "APPROVED":
             raise ValueError("Không thể chuyển bước: Gate 1 (PRD Approval) chưa được Fox ký duyệt!")
         if curr == 3 and project["workflow"]["gates"]["gate_2"]["status"] != "APPROVED":
@@ -775,7 +826,9 @@ Hãy viết **Hồ sơ Nghiệm thu & Tổng kết Dự án (Enterprise Close & 
         if curr < 9:
             next_st = curr + 1
             project["workflow"]["current_stage"] = next_st
+            project["workflow"]["status"] = "RUNNING"
             project["stages"][str(curr)]["status"] = "COMPLETED"
+            project["stages"][str(curr)]["needs_execution"] = False
             project["audit_log"].append({
                 "timestamp": datetime.now().isoformat(),
                 "actor": "Workflow Engine",
@@ -824,13 +877,21 @@ Hãy viết **Hồ sơ Nghiệm thu & Tổng kết Dự án (Enterprise Close & 
         if stage_id in (1, 2, 3, 4):
             stage_data["sections"] = parse_markdown_into_sections(revised, stage_id)
         stage_data["review"] = new_rev
-        stage_data["status"] = "REVISED"
+        is_passed = new_rev.get("overall_score", 0) >= 8.0
+        stage_data["status"] = "COMPLETED" if is_passed else "REVISED"
+        stage_data["needs_execution"] = not is_passed
         self._record_stage_version(stage_data, revised, new_rev, label="Theo chỉ đạo Fox", author=agent_name)
         project["stages"][stage_str] = stage_data
         project["traceability"] = auto_reviewer.verify_cross_stage_traceability(
             project.get("stages", {}).get("2", {}).get("content", ""),
             project.get("stages", {}).get("3", {}).get("content", ""),
             project.get("stages", {}).get("4", {}).get("content", "")
+        )
+
+        self._invalidate_downstream_stages(
+            project,
+            from_stage=stage_id,
+            reason=f"Giai đoạn 0{stage_id} ({st_name}) đã được hiệu chỉnh lại theo chỉ đạo."
         )
         project["audit_log"].append({
             "timestamp": datetime.now().isoformat(),
@@ -895,12 +956,21 @@ Hãy viết **Hồ sơ Nghiệm thu & Tổng kết Dự án (Enterprise Close & 
         stage_data["content"] = recomposed
         stage_data["sections"] = sections_map
         stage_data["review"] = new_rev
+        is_passed = new_rev.get("overall_score", 0) >= 8.0
+        stage_data["status"] = "COMPLETED" if is_passed else "REVISED"
+        stage_data["needs_execution"] = not is_passed
         self._record_stage_version(stage_data, recomposed, new_rev, label=f"Cập nhật {section_key}", author=agent_name)
         project["stages"][stage_str] = stage_data
         project["traceability"] = auto_reviewer.verify_cross_stage_traceability(
             project.get("stages", {}).get("2", {}).get("content", ""),
             project.get("stages", {}).get("3", {}).get("content", ""),
             project.get("stages", {}).get("4", {}).get("content", "")
+        )
+
+        self._invalidate_downstream_stages(
+            project,
+            from_stage=stage_id,
+            reason=f"Phần '{target_spec['title']}' của Giai đoạn 0{stage_id} đã được sinh lại."
         )
         project["audit_log"].append({
             "timestamp": datetime.now().isoformat(),
@@ -913,6 +983,88 @@ Hãy viết **Hồ sơ Nghiệm thu & Tổng kết Dự án (Enterprise Close & 
         real_runner.sync_project_docs_to_workspace(saved_proj)
         activity_tracker.complete(project_id, f"Đã cập nhật xong phần '{target_spec['title']}'!")
         return saved_proj
+
+    def _invalidate_downstream_stages(self, project: Dict[str, Any], from_stage: int, reason: str = "") -> List[int]:
+        """Invalidates all downstream stages (> from_stage) when a document at from_stage is regenerated or updated.
+        Subsequent stages MUST be re-executed before the workflow can proceed."""
+        invalidated_stages: List[int] = []
+        now_iso = datetime.now().isoformat()
+        gates = project.get("workflow", {}).get("gates", {})
+
+        for s_id in range(from_stage + 1, 10):
+            s_key = str(s_id)
+            if s_key in project.get("stages", {}):
+                st_data = project["stages"][s_key]
+                st_data["status"] = "NEEDS_RERUN"
+                st_data["needs_execution"] = True
+                st_data["summary"] = f"Bắt buộc thực thi lại do hồ sơ Giai đoạn 0{from_stage} đã được sinh lại."
+                invalidated_stages.append(s_id)
+
+            # Invalidate downstream gates
+            if s_id == 2 and "gate_1" in gates:
+                g = gates["gate_1"]
+                if g.get("status") == "APPROVED":
+                    g["status"] = "PENDING"
+                    g["approver_id"] = None
+                    g["signature_ref"] = None
+                    g["decided_at"] = None
+                    g["comment"] = f"Chữ ký Gate 1 bị thu hồi do hồ sơ Giai đoạn 0{from_stage} đã được sinh lại."
+            elif s_id == 3 and "gate_2" in gates:
+                g = gates["gate_2"]
+                if g.get("status") == "APPROVED":
+                    g["status"] = "PENDING"
+                    g["approver_id"] = None
+                    g["signature_ref"] = None
+                    g["decided_at"] = None
+                    g["comment"] = f"Chữ ký Gate 2 bị thu hồi do hồ sơ Giai đoạn 0{from_stage} đã được sinh lại."
+            elif s_id == 7 and "gate_3" in gates:
+                g = gates["gate_3"]
+                if g.get("status") == "APPROVED":
+                    g["status"] = "PENDING"
+                    g["approver_id"] = None
+                    g["signature_ref"] = None
+                    g["decided_at"] = None
+                    g["comment"] = f"Chữ ký Gate 3 bị thu hồi do hồ sơ Giai đoạn 0{from_stage} đã được sinh lại."
+
+        # If from_stage has its own gate, reset it to PENDING if regenerated
+        if from_stage == 2 and "gate_1" in gates:
+            g = gates["gate_1"]
+            g["status"] = "PENDING"
+            g["approver_id"] = None
+            g["signature_ref"] = None
+            g["decided_at"] = None
+            g["comment"] = "Chờ ký duyệt lại sau khi PRD được sinh lại."
+        elif from_stage == 3 and "gate_2" in gates:
+            g = gates["gate_2"]
+            g["status"] = "PENDING"
+            g["approver_id"] = None
+            g["signature_ref"] = None
+            g["decided_at"] = None
+            g["comment"] = "Chờ ký duyệt lại sau khi Kiến trúc được sinh lại."
+        elif from_stage == 7 and "gate_3" in gates:
+            g = gates["gate_3"]
+            g["status"] = "PENDING"
+            g["approver_id"] = None
+            g["signature_ref"] = None
+            g["decided_at"] = None
+            g["comment"] = "Chờ ký duyệt lại sau khi Hồ sơ phát hành được sinh lại."
+
+        # Adjust workflow current_stage: cannot be ahead of from_stage
+        curr = project.get("workflow", {}).get("current_stage", 1)
+        if curr > from_stage:
+            project["workflow"]["current_stage"] = from_stage
+            project["workflow"]["status"] = "WAITING_APPROVAL" if from_stage in (2, 3, 7) else "RUNNING"
+
+        if invalidated_stages:
+            detail_msg = reason or f"Tài liệu Giai đoạn 0{from_stage} đã được sinh lại."
+            project.setdefault("audit_log", []).append({
+                "timestamp": now_iso,
+                "actor": "Workflow Engine",
+                "action": "DOWNSTREAM_STAGES_INVALIDATED",
+                "details": f"{detail_msg} Bắt buộc thực thi lại các giai đoạn tiếp theo: {', '.join([f'0{s}' for s in invalidated_stages])}."
+            })
+
+        return invalidated_stages
 
     @staticmethod
     def _record_stage_version(stage_data: Dict[str, Any], content: str, review: Dict[str, Any], label: str, author: str):
@@ -1112,6 +1264,8 @@ Hãy viết **Hồ sơ Nghiệm thu & Tổng kết Dự án (Enterprise Close & 
         if stage_id in (1, 2, 3, 4):
             stage_data["sections"] = parse_markdown_into_sections(new_content, stage_id)
 
+        stage_data["status"] = "COMPLETED"
+        stage_data["needs_execution"] = False
         rev = stage_data.get("review", {"overall_score": 9.5, "verdict": "APPROVED"})
         label = commit_note or "Chỉnh sửa trực tiếp (Fox)"
         self._record_stage_version(stage_data, new_content, rev, label=label, author="Fox (CTO/PO)")
@@ -1121,6 +1275,12 @@ Hãy viết **Hồ sơ Nghiệm thu & Tổng kết Dự án (Enterprise Close & 
             project.get("stages", {}).get("2", {}).get("content", ""),
             project.get("stages", {}).get("3", {}).get("content", ""),
             project.get("stages", {}).get("4", {}).get("content", "")
+        )
+
+        self._invalidate_downstream_stages(
+            project,
+            from_stage=stage_id,
+            reason=f"Giai đoạn 0{stage_id} ({st_name}) đã được Fox chỉnh sửa nội dung trực tiếp ({label})."
         )
         project["audit_log"].append({
             "timestamp": datetime.now().isoformat(),
@@ -1296,6 +1456,11 @@ Hãy viết ngắn gọn Phân tích Tác động Kỹ thuật (Impact Analysis)
         project["status"] = "ACTIVE"
         project["workflow"]["current_stage"] = 4
         project["workflow"]["status"] = "RUNNING"
+        self._invalidate_downstream_stages(
+            project,
+            from_stage=4,
+            reason=f"Change Request {cr_id} đã cập nhật hồ sơ & Backlog đa chu kỳ ({next_ver})."
+        )
         project["traceability"] = auto_reviewer.verify_cross_stage_traceability(
             project["stages"]["2"]["content"],
             project["stages"]["3"]["content"],
@@ -1624,8 +1789,8 @@ Hãy viết ngắn gọn Phân tích Tác động Kỹ thuật (Impact Analysis)
             "verification": res
         }
 
-    async def run_pending_wbs_tasks(self, project_id: str, sprint_version: str = "") -> Dict[str, Any]:
-        """Batch executes all non-VERIFIED tasks (optionally filtered by sprint_version) in topological `depends_on` order."""
+    async def run_pending_wbs_tasks(self, project_id: str, sprint_version: str = "", subsystem_id: str = "") -> Dict[str, Any]:
+        """Batch executes all non-VERIFIED tasks (optionally filtered by sprint_version and/or subsystem_id) in topological `depends_on` order."""
         project = project_storage.get_project(project_id)
         if not project:
             raise ValueError("Project not found")
@@ -1636,29 +1801,19 @@ Hãy viết ngắn gọn Phân tích Tác động Kỹ thuật (Impact Analysis)
             t for t in all_tasks
             if t.get("status") != "VERIFIED"
             and (not sprint_version or sprint_version == "ALL" or t.get("sprint_version") == sprint_version)
+            and (not subsystem_id or subsystem_id == "ALL" or t.get("subsystem_id") == subsystem_id)
         ]
         if not candidates:
             return project
 
-        # Topological sort by depends_on
-        by_id = {t["task_id"]: t for t in candidates}
-        visited = set()
-        ordered: List[Dict[str, Any]] = []
+        async def worker(task: Dict[str, Any]) -> Any:
+            return await self.run_single_wbs_task(project_id, task["task_id"])
 
-        def visit(tid: str):
-            if tid in visited or tid not in by_id:
-                return
-            visited.add(tid)
-            dep_raw = str(by_id[tid].get("depends_on") or "")
-            for dep_id in re.findall(r"TSK-\d+", dep_raw.upper()):
-                visit(dep_id)
-            ordered.append(by_id[tid])
-
-        for t in candidates:
-            visit(t["task_id"])
-
-        for t in ordered:
-            await self.run_single_wbs_task(project_id, t["task_id"])
+        await dag_worker_pool.execute_tasks_in_waves(
+            tasks=candidates,
+            worker_fn=worker,
+            max_concurrency=4
+        )
 
         return project_storage.get_project(project_id)
 
@@ -1761,6 +1916,221 @@ Hãy viết ngắn gọn Phân tích Tác động Kỹ thuật (Impact Analysis)
         return {
             "project": project_storage.get_project(project_id),
             "git": res
+        }
+
+    def split_project_into_repos(self, project_id: str, actor: str = "Fox (CTO)") -> Dict[str, Any]:
+        """Switches the project to multi-repo mode and materializes one Git repo per Bounded Context."""
+        project = project_storage.get_project(project_id)
+        if not project:
+            raise ValueError("Project not found")
+        self._ensure_workspace_binding(project)
+        subsystems = project_storage.get_subsystems(project_id)
+        if not subsystems:
+            raise ValueError("Dự án chưa có phân hệ (Bounded Context) để tách repo.")
+        tasks = project_storage.get_wbs_tasks(project_id)
+        res = real_runner.split_into_subsystem_repos(project_id, project["name"], subsystems, tasks)
+        project["repo_mode"] = "multirepo"
+        project["audit_log"].append({
+            "timestamp": datetime.now().isoformat(),
+            "actor": actor,
+            "action": "MULTIREPO_SPLIT",
+            "details": f"Tách {len(res['repos'])} repo độc lập theo Bounded Context tại `{res['root']}`."
+        })
+        project_storage.save_project(project)
+        return res
+
+    def sync_project_multirepo(
+        self,
+        project_id: str,
+        remote_urls: Optional[Dict[str, str]] = None,
+        action: str = "status",
+        actor: str = "Fox (CTO)"
+    ) -> Dict[str, Any]:
+        """Stores per-subsystem remote URLs and optionally pushes/pulls each subsystem repo."""
+        project = project_storage.get_project(project_id)
+        if not project:
+            raise ValueError("Project not found")
+        if action not in ("status", "push", "pull"):
+            raise ValueError("action phải là status, push hoặc pull")
+        root = real_runner.get_multirepo_root(project_id)
+        valid_ids = {s["subsystem_id"] for s in project_storage.get_subsystems(project_id)}
+        for sid, url in (remote_urls or {}).items():
+            if sid not in valid_ids:
+                raise ValueError(f"Phân hệ không tồn tại: {sid}")
+            project_storage.set_subsystem_repo_url(project_id, sid, url)
+
+        results = []
+        for sub in project_storage.get_subsystems(project_id):
+            sid = sub["subsystem_id"]
+            r = real_runner.sync_subsystem_repo(
+                os.path.join(root, sid),
+                remote_url=sub.get("repo_url", ""),
+                action=action
+            )
+            r["subsystem_id"] = sid
+            results.append(r)
+        project["audit_log"].append({
+            "timestamp": datetime.now().isoformat(),
+            "actor": actor,
+            "action": f"MULTIREPO_{action.upper()}",
+            "details": f"Đồng bộ multi-repo (`{action}`) cho {len(results)} phân hệ."
+        })
+        project_storage.save_project(project)
+        return {"action": action, "results": results}
+
+    def setup_monorepo_tooling(self, project_id: str, actor: str = "Fox (CTO)") -> Dict[str, Any]:
+        """Tạo cấu trúc Git Submodules và Workspace Tooling hợp nhất (.gitmodules, pyproject.toml, Makefile...)."""
+        project = project_storage.get_project(project_id)
+        if not project:
+            raise ValueError("Project not found")
+        subsystems = project_storage.get_subsystems(project_id)
+        contracts = project_storage.get_contracts(project_id)
+        res = real_runner.generate_monorepo_tooling(
+            project_id=project_id,
+            project_name=project.get("name") or project_id,
+            subsystems=subsystems,
+            contracts=contracts
+        )
+        project["audit_log"].append({
+            "timestamp": datetime.now().isoformat(),
+            "actor": actor,
+            "action": "MONOREPO_TOOLING_GENERATED",
+            "details": f"Sinh thành công {len(res['files'])} manifest monorepo/submodules tại `{res['monorepo_root']}`."
+        })
+        project_storage.save_project(project)
+        return res
+
+    def audit_contract_breaking_changes(
+        self,
+        project_id: str,
+        proposed_contracts: Optional[List[Dict[str, Any]]] = None,
+        actor: str = "Charlie (QA Lead)"
+    ) -> Dict[str, Any]:
+        """So sánh contracts hiện tại với phiên bản mới hoặc audit toàn diện tính tương thích ngược của hợp đồng."""
+        from app.contract_sentinel import contract_sentinel
+        project = project_storage.get_project(project_id)
+        if not project:
+            raise ValueError("Project not found")
+        current_contracts = {c["contract_id"]: c for c in project_storage.get_contracts(project_id)}
+        subsystems = [s["subsystem_id"] for s in project_storage.get_subsystems(project_id)]
+
+        reports = []
+        if proposed_contracts is not None:
+            for prop in proposed_contracts:
+                cid = prop.get("contract_id", "")
+                old_c = current_contracts.get(cid, {})
+                rep = contract_sentinel.compare_contracts(old_c, prop, consumer_list=subsystems)
+                reports.append(rep)
+        else:
+            for cid, c in current_contracts.items():
+                rep = contract_sentinel.compare_contracts(c, c, consumer_list=subsystems)
+                reports.append(rep)
+
+        total_breaking = sum(1 for r in reports if r.get("is_breaking"))
+        summary = {
+            "project_id": project_id,
+            "total_contracts_checked": len(reports),
+            "breaking_contracts_count": total_breaking,
+            "has_breaking_changes": total_breaking > 0,
+            "reports": reports
+        }
+        if total_breaking > 0:
+            project["audit_log"].append({
+                "timestamp": datetime.now().isoformat(),
+                "actor": actor,
+                "action": "CONTRACT_BREAKING_CHANGES_DETECTED",
+                "details": f"Phát hiện {total_breaking} hợp đồng vi phạm tương thích ngược (breaking changes)!"
+            })
+            project_storage.save_project(project)
+        return summary
+
+    def get_subsystems_topology(self, project_id: str) -> Dict[str, Any]:
+        """Tổng hợp cấu trúc Topology đồ thị phân hệ, bao gồm Nodes, Edges, Metrics và Mermaid Graph syntax."""
+        project = project_storage.get_project(project_id)
+        if not project:
+            raise ValueError("Project not found")
+
+        subsystems = project_storage.get_subsystems(project_id)
+        contracts = project_storage.get_contracts(project_id)
+        tasks = project_storage.get_wbs_tasks(project_id)
+
+        task_stats: Dict[str, Dict[str, int]] = {}
+        for t in tasks:
+            sid = t.get("subsystem_id") or "core"
+            st = task_stats.setdefault(sid, {"count": 0, "verified": 0, "loc": 0})
+            st["count"] += 1
+            if t.get("status") == "VERIFIED":
+                st["verified"] += 1
+            st["loc"] += int(t.get("loc") or 0)
+
+        nodes = []
+        for s in subsystems:
+            sid = s.get("subsystem_id") or "core"
+            stats = task_stats.get(sid, {"count": 0, "verified": 0, "loc": 0})
+            nodes.append({
+                "id": sid,
+                "name": s.get("name") or sid,
+                "prefix": s.get("prefix") or "SUB",
+                "lead_agent": s.get("lead_agent") or "Alex (Dev)",
+                "description": s.get("description") or "",
+                "status": s.get("status") or "ACTIVE",
+                "repo_url": s.get("repo_url") or "",
+                "task_count": stats["count"],
+                "verified_count": stats["verified"],
+                "loc": stats["loc"]
+            })
+
+        edges = []
+        for c in contracts:
+            provider = c.get("provider_subsystem") or "core"
+            consumer = c.get("consumer_subsystem") or "*"
+            cid = c.get("contract_id") or "CTR"
+            ctype = c.get("contract_type") or "REST_OPENAPI"
+            title = c.get("title") or "Interface Contract"
+
+            targets = [s["subsystem_id"] for s in subsystems if s["subsystem_id"] != provider] if consumer == "*" else [consumer]
+            for tgt in targets:
+                edges.append({
+                    "id": cid,
+                    "provider": provider,
+                    "consumer": tgt,
+                    "contract_type": ctype,
+                    "title": title,
+                    "status": c.get("status") or "ACTIVE"
+                })
+
+        mermaid_lines = ["graph LR"]
+        for n in nodes:
+            safe_name = n["name"].replace('"', "'")
+            status_badge = "✅" if n["task_count"] > 0 and n["verified_count"] == n["task_count"] else "⚡"
+            mermaid_lines.append(f'    {n["id"]}["{status_badge} [{n["prefix"]}] {safe_name}<br/><small>{n["lead_agent"]} • {n["task_count"]} Tasks ({n["loc"]} LOC)</small>"]')
+
+        for e in edges:
+            c_tag = "REST" if "REST" in e["contract_type"] else "EVENT"
+            mermaid_lines.append(f'    {e["provider"]} -->|"{e["id"]} [{c_tag}]"| {e["consumer"]}')
+
+        mermaid_code = "\n".join(mermaid_lines)
+
+        iso_status = "PASSED"
+        try:
+            iso_res = real_runner.verify_subsystem_isolation(project_id)
+            if not iso_res.get("passed"):
+                iso_status = "VIOLATIONS_FOUND"
+        except Exception:
+            pass
+
+        return {
+            "project_id": project_id,
+            "project_name": project.get("name") or project_id,
+            "nodes": nodes,
+            "edges": edges,
+            "metrics": {
+                "total_subsystems": len(nodes),
+                "total_contracts": len(contracts),
+                "total_tasks": len(tasks),
+                "isolation_status": iso_status
+            },
+            "mermaid_code": mermaid_code
         }
 
     def get_document_register(self, project_id: str) -> Dict[str, Any]:

@@ -40,10 +40,12 @@ class ClaudeCodeEngine(BaseComputeEngine):
         cmd = [self.binary_path, "-p", full_prompt]
         cwd = input_data.working_dir if input_data.working_dir and os.path.isdir(input_data.working_dir) else None
 
+        proc = None
         try:
             proc = await asyncio.create_subprocess_exec(
                 *cmd,
                 cwd=cwd,
+                stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE
             )
@@ -56,6 +58,20 @@ class ClaudeCodeEngine(BaseComputeEngine):
                 exit_code=proc.returncode if proc.returncode is not None else 0,
                 execution_duration_ms=duration_ms,
                 engine_used=EngineKind.CLAUDE_CODE.value
+            )
+        except asyncio.TimeoutError:
+            try:
+                proc.kill()
+                await proc.wait()
+            except Exception:
+                pass
+            duration_ms = round((time.time() - start_time) * 1000, 1)
+            return EngineOutput(
+                stdout_content="",
+                exit_code=-1,
+                execution_duration_ms=duration_ms,
+                engine_used=EngineKind.CLAUDE_CODE.value,
+                error=f"Claude CLI execution timed out after {input_data.timeout_seconds}s"
             )
         except Exception as e:
             duration_ms = round((time.time() - start_time) * 1000, 1)

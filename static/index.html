@@ -249,6 +249,11 @@
       background: var(--success);
       color: white;
     }
+    .phase-step.needs-rerun .phase-circle {
+      background: var(--warning);
+      color: white;
+      box-shadow: 0 0 0 2px var(--warning-light);
+    }
     .phase-step.has-gate .phase-circle {
       border: 2px solid var(--warning);
     }
@@ -1373,9 +1378,22 @@
       STAGES.forEach((s, idx) => {
         const step = document.createElement('div');
         const isActive = s.id === selectedPhase;
-        const isPassed = s.id < currentWfStage;
+        const stData = (currentProject.stages && currentProject.stages[String(s.id)]) || {};
+        const isCompleted = stData.status === 'COMPLETED' && !stData.needs_execution;
+        const isNeedsRerun = stData.status === 'NEEDS_RERUN' || !!stData.needs_execution;
+        const isPassed = s.id < currentWfStage && isCompleted;
 
-        step.className = `phase-step ${isActive ? 'active' : ''} ${isPassed ? 'passed' : ''} ${s.gate ? 'has-gate' : ''}`;
+        let statusClass = '';
+        let circleHtml = s.id;
+        if (isNeedsRerun && s.id <= currentWfStage) {
+          statusClass = 'needs-rerun';
+          circleHtml = '<i class="fa-solid fa-rotate-right" title="Bắt buộc thực thi lại"></i>';
+        } else if (isPassed) {
+          statusClass = 'passed';
+          circleHtml = '<i class="fa-solid fa-check"></i>';
+        }
+
+        step.className = `phase-step ${isActive ? 'active' : ''} ${statusClass} ${s.gate ? 'has-gate' : ''}`;
         step.onclick = () => selectPhase(s.id);
 
         let gateBadge = '';
@@ -1388,10 +1406,12 @@
           }
         }
 
+        let rerunBadge = (isNeedsRerun && s.id <= currentWfStage) ? ' <span class="badge" style="background:#fed9cc; color:#d83b01; font-size:0.62rem; padding:1px 4px;">Cần chạy</span>' : '';
+
         step.innerHTML = `
-          <div class="phase-circle">${isPassed ? '<i class="fa-solid fa-check"></i>' : s.id}</div>
+          <div class="phase-circle">${circleHtml}</div>
           <div class="phase-info">
-            <h4>${s.name} ${gateBadge}</h4>
+            <h4>${s.name} ${gateBadge}${rerunBadge}</h4>
             <span>${s.desc}</span>
           </div>
         `;
@@ -1581,6 +1601,7 @@
     }
 
     let selectedSprintFilter = 'ALL';
+    let selectedSubsystemFilter = 'ALL';
 
     function renderTaskManagerPanel() {
       const panel = document.getElementById('taskManagerPanel');
@@ -1594,23 +1615,58 @@
       panel.style.display = 'block';
 
       const allTasks = currentProject.wbs_tasks || [];
+      const subs = currentProject.subsystems || [];
+      const contracts = currentProject.contracts || [];
+
       const sprints = Array.from(new Set(allTasks.map(t => t.sprint_version || 'v1.0')));
       if (selectedSprintFilter !== 'ALL' && !sprints.includes(selectedSprintFilter)) {
         selectedSprintFilter = 'ALL';
       }
-      const visibleTasks = selectedSprintFilter === 'ALL'
-        ? allTasks
-        : allTasks.filter(t => (t.sprint_version || 'v1.0') === selectedSprintFilter);
+      if (selectedSubsystemFilter !== 'ALL' && !subs.some(s => s.subsystem_id === selectedSubsystemFilter)) {
+        selectedSubsystemFilter = 'ALL';
+      }
+
+      const visibleTasks = allTasks.filter(t => {
+        const matchSprint = selectedSprintFilter === 'ALL' || (t.sprint_version || 'v1.0') === selectedSprintFilter;
+        const matchSub = selectedSubsystemFilter === 'ALL' || (t.subsystem_id || 'core') === selectedSubsystemFilter;
+        return matchSprint && matchSub;
+      });
 
       const filterPillsHtml = [
-        `<button class="btn ${selectedSprintFilter === 'ALL' ? 'btn-primary' : 'btn-secondary'}" style="padding:3px 10px; font-size:0.75rem;" onclick="selectedSprintFilter='ALL'; renderTaskManagerPanel();">Tất cả (${allTasks.length})</button>`,
+        `<button class="btn ${selectedSprintFilter === 'ALL' ? 'btn-primary' : 'btn-secondary'}" style="padding:3px 10px; font-size:0.75rem;" onclick="selectedSprintFilter='ALL'; renderTaskManagerPanel();">Tất cả Sprint (${allTasks.length})</button>`,
         ...sprints.map(sp => {
           const cnt = allTasks.filter(t => (t.sprint_version || 'v1.0') === sp).length;
           return `<button class="btn ${selectedSprintFilter === sp ? 'btn-primary' : 'btn-secondary'}" style="padding:3px 10px; font-size:0.75rem;" onclick="selectedSprintFilter='${sp}'; renderTaskManagerPanel();">${sp} (${cnt})</button>`;
         })
       ].join('');
 
+      const subFilterPillsHtml = subs.length > 0 ? [
+        `<button class="btn ${selectedSubsystemFilter === 'ALL' ? 'btn-primary' : 'btn-secondary'}" style="padding:3px 10px; font-size:0.75rem;" onclick="selectedSubsystemFilter='ALL'; renderTaskManagerPanel();">Toàn Bộ Phân Hệ</button>`,
+        ...subs.map(s => {
+          const cnt = allTasks.filter(t => t.subsystem_id === s.subsystem_id).length;
+          return `<button class="btn ${selectedSubsystemFilter === s.subsystem_id ? 'btn-primary' : 'btn-secondary'}" style="padding:3px 10px; font-size:0.75rem;" onclick="selectedSubsystemFilter='${s.subsystem_id}'; renderTaskManagerPanel();">${s.prefix} (${cnt})</button>`;
+        })
+      ].join('') : '';
+
       const pendingCount = visibleTasks.filter(t => t.status !== 'VERIFIED').length;
+      let subBannerHtml = '';
+      if (subs.length > 0) {
+        subBannerHtml = `
+          <div style="background:#eef6ff; border:1px solid #c7dfff; border-radius:6px; padding:8px 12px; margin-bottom:10px; display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px;">
+            <div style="font-size:0.78rem; color:#005a9e; display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+              <i class="fa-solid fa-cubes"></i> <b>Kiến Trúc Đa Phân Hệ (Bounded Contexts):</b> 
+              ${subs.map(s => `<span class="badge" style="background:#0078d4; color:white; margin:0 2px;">${s.prefix}: ${s.name}</span>`).join('')}
+            </div>
+            <div style="display:flex; align-items:center; gap:8px;">
+              <span style="font-size:0.75rem; color:#5c2d91; font-weight:600;"><i class="fa-solid fa-file-contract"></i> ${contracts.length} Interface Contracts Active</span>
+              <button class="btn btn-secondary" style="padding:3px 9px; font-size:0.72rem; border-color:#8e24aa; color:#8e24aa;" onclick="openTopologyModal()"><i class="fa-solid fa-network-wired"></i> Sơ Đồ Topology</button>
+              <button class="btn btn-secondary" style="padding:3px 9px; font-size:0.72rem; border-color:#5c2d91; color:#5c2d91;" onclick="openContractsModal()"><i class="fa-solid fa-code"></i> Xem Hợp Đồng</button>
+              <button class="btn btn-secondary" style="padding:3px 9px; font-size:0.72rem; border-color:#107c41; color:#107c41;" onclick="openMultiRepoModal()"><i class="fa-solid fa-code-branch"></i> Quản Lý Multi-Repo</button>
+            </div>
+          </div>
+        `;
+      }
+
       const rowsHtml = visibleTasks.map(t => {
         const stColor = t.status === 'VERIFIED' ? 'badge-success' : (t.status === 'IMPLEMENTED' ? 'badge-primary' : 'badge-warning');
         const actType = (t.action_type || 'CREATE').toUpperCase();
@@ -1620,9 +1676,10 @@
         const locInfo = t.loc ? `${t.loc} LOC` : '--';
         const commitInfo = t.git_commit ? `#${t.git_commit}` : '';
         const depBadge = t.depends_on ? `<div style="font-size:0.72rem; color:#5c2d91; margin-top:2px;"><i class="fa-solid fa-diagram-next"></i> Phụ thuộc: <b>${t.depends_on}</b></div>` : '';
+        const subBadge = t.subsystem_id ? `<span class="badge" style="background:#eef2ff; color:#3730a3; font-size:0.68rem; margin-right:4px; font-weight:700;">${String(t.subsystem_id).replace(/^sub_/, '').toUpperCase()}</span>` : '';
         return `
           <tr>
-            <td style="font-weight:700; white-space:nowrap;">${t.task_id}</td>
+            <td style="font-weight:700; white-space:nowrap;">${subBadge}${t.task_id}</td>
             <td style="white-space:nowrap;"><span class="badge badge-primary">${t.sprint_version || 'v1.0'}</span></td>
             <td style="white-space:nowrap;"><span class="badge" style="${actBadgeStyle}">${actType}</span></td>
             <td>
@@ -1656,6 +1713,7 @@
       }).join('') || `<tr><td colspan="7" style="text-align:center; color:var(--text-secondary); padding:14px;">Chưa có task nào trong bộ lọc này. Bấm <b>+ Thêm Task Mới</b> để tạo task.</td></tr>`;
 
       panel.innerHTML = `
+        ${subBannerHtml}
         <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:10px;">
           <div>
             <div style="font-size:0.95rem; font-weight:700; color:var(--primary); display:flex; align-items:center; gap:8px;">
@@ -1665,12 +1723,17 @@
               Thêm/Sửa/Xóa task linh hoạt, chọn chế độ <code>CREATE</code> hoặc <code>MODIFY / BUGFIX / REFACTOR</code>, mở <b>IDE</b> sửa code trực tiếp hoặc chạy từng task theo thứ tự phụ thuộc.
             </div>
           </div>
-          <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
-            ${filterPillsHtml}
-            ${pendingCount > 0 ? `<button class="btn btn-success" style="padding:5px 12px; font-size:0.78rem;" onclick="runPendingTasksUI(this)"><i class="fa-solid fa-bolt"></i> Chạy Task Chờ (${pendingCount})</button>` : ''}
-            <button class="btn btn-primary" style="padding:5px 12px; font-size:0.78rem;" onclick="openTaskEditorModal(null)">
-              <i class="fa-solid fa-plus"></i> Thêm Task Mới
-            </button>
+          <div style="display:flex; flex-direction:column; align-items:flex-end; gap:6px;">
+            <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+              ${subFilterPillsHtml}
+            </div>
+            <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+              ${filterPillsHtml}
+              ${pendingCount > 0 ? `<button class="btn btn-success" style="padding:4px 10px; font-size:0.75rem;" onclick="runPendingTasksUI(this)"><i class="fa-solid fa-bolt"></i> Chạy Task Chờ (${pendingCount})</button>` : ''}
+              <button class="btn btn-primary" style="padding:4px 10px; font-size:0.75rem;" onclick="openTaskEditorModal(null)">
+                <i class="fa-solid fa-plus"></i> Thêm Task Mới
+              </button>
+            </div>
           </div>
         </div>
         <div style="overflow-x:auto; background:white; border-radius:8px; border:1px solid var(--border-subtle);">
@@ -1848,13 +1911,370 @@
 
     async function runPendingTasksUI(btn) {
       if (!currentProject) return;
-      const spQuery = selectedSprintFilter && selectedSprintFilter !== 'ALL' ? `?sprint_version=${encodeURIComponent(selectedSprintFilter)}` : '';
+      const params = new URLSearchParams();
+      if (selectedSprintFilter && selectedSprintFilter !== 'ALL') params.set('sprint_version', selectedSprintFilter);
+      if (selectedSubsystemFilter && selectedSubsystemFilter !== 'ALL') params.set('subsystem_id', selectedSubsystemFilter);
+      const qStr = params.toString() ? `?${params.toString()}` : '';
       await withLoading(btn, "Đang Thực Thi Loạt Task Chờ Theo Thứ Tự Phụ Thuộc...", async () => {
-        const res = await fetch(`/api/projects/${currentProject.id}/tasks/run-pending${spQuery}`, { method: 'POST' });
+        const res = await fetch(`/api/projects/${currentProject.id}/tasks/run-pending${qStr}`, { method: 'POST' });
         if (!res.ok) throw new Error("Lỗi chạy loạt Task: " + (await res.text()));
         currentProject = await res.json();
         selectedVersion = null;
         renderProject();
+      });
+    }
+
+    async function splitReposUI(btn) {
+      openMultiRepoModal();
+    }
+
+    async function openMultiRepoModal() {
+      if (!currentProject) return;
+      let modal = document.getElementById('multiRepoManagerModal');
+      if (!modal) {
+        modal = document.createElement('div');
+        modal.id = 'multiRepoManagerModal';
+        modal.className = 'modal-overlay';
+        document.body.appendChild(modal);
+      }
+      
+      const subs = currentProject.subsystems || [];
+      const subItemsHtml = subs.map(s => `
+        <div style="background:#f8fafd; border:1px solid var(--border-subtle); border-radius:8px; padding:12px; margin-bottom:10px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+            <div style="font-weight:700; color:var(--primary); font-size:0.92rem;">
+              <span class="badge" style="background:#0078d4; color:white; margin-right:6px;">${s.prefix}</span> ${s.name}
+            </div>
+            <span class="badge badge-success">${s.status || 'ACTIVE'}</span>
+          </div>
+          <div style="font-size:0.75rem; color:var(--text-secondary); margin-bottom:6px;">
+            Thư mục repo độc lập: <code style="background:#e1dfdd; padding:2px 6px; border-radius:4px; font-family:monospace;">workspaces/${currentProject.id}__repos/${s.subsystem_id}</code>
+          </div>
+          <div style="display:flex; gap:8px; align-items:center;">
+            <input type="text" id="remote_url_${s.subsystem_id}" value="${s.repo_url || ''}" placeholder="Git Remote URL (VD: git@github.com:org/${s.subsystem_id}.git)" style="flex:1; padding:6px 10px; font-size:0.8rem; border:1px solid var(--border-subtle); border-radius:4px; font-family:monospace;" />
+            <button class="btn btn-secondary" style="padding:6px 12px; font-size:0.76rem;" onclick="saveSubsystemRemoteUI('${s.subsystem_id}', this)"><i class="fa-solid fa-floppy-disk"></i> Lưu URL</button>
+          </div>
+        </div>
+      `).join('') || '<div style="text-align:center; padding:20px; color:var(--text-secondary);">Chưa có Bounded Context nào.</div>';
+
+      modal.innerHTML = `
+        <div class="modal-card" style="width: 880px; max-width: 95vw; max-height: 85vh; display: flex; flex-direction: column; gap: 12px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid var(--border-subtle); padding-bottom:8px;">
+            <div style="font-size:1.05rem; font-weight:700; color:var(--primary); display:flex; align-items:center; gap:8px;">
+              <i class="fa-solid fa-code-branch"></i> Quản Lý Multi-Repo & Đồng Bộ Git Remotes
+            </div>
+            <button class="btn btn-secondary" onclick="document.getElementById('multiRepoManagerModal').style.display='none'">Đóng</button>
+          </div>
+          <div style="font-size:0.8rem; color:var(--text-secondary);">
+            Tách dự án lớn thành các kho Git độc lập theo Bounded Context (DDD). Mỗi phân hệ sở hữu repo riêng kèm thư mục <code>contracts/</code> dùng chung, sẵn sàng push lên GitHub/GitLab riêng biệt.
+          </div>
+          <div style="display:flex; gap:8px; flex-wrap:wrap; padding:8px 0; border-bottom:1px solid var(--border-subtle);">
+            <button class="btn btn-primary" style="padding:6px 14px; font-size:0.8rem;" onclick="splitReposActionUI(this)"><i class="fa-solid fa-scissors"></i> Tách Lại Multi-Repo (Re-Split)</button>
+            <button class="btn btn-secondary" style="padding:6px 14px; font-size:0.8rem; border-color:#0078d4; color:#0078d4;" onclick="generateMonorepoToolingUI(this)"><i class="fa-solid fa-layer-group"></i> Sinh Cấu Hình Monorepo & Git Submodules</button>
+            <button class="btn btn-secondary" style="padding:6px 14px; font-size:0.8rem;" onclick="syncReposActionUI('status', this)"><i class="fa-solid fa-circle-info"></i> Kiểm Tra Trạng Thái Git</button>
+            <button class="btn btn-success" style="padding:6px 14px; font-size:0.8rem;" onclick="syncReposActionUI('push', this)"><i class="fa-solid fa-cloud-arrow-up"></i> Push Tất Cả Lên Remote</button>
+            <button class="btn btn-secondary" style="padding:6px 14px; font-size:0.8rem;" onclick="syncReposActionUI('pull', this)"><i class="fa-solid fa-cloud-arrow-down"></i> Pull Từ Remote</button>
+          </div>
+          <div style="flex:1; overflow-y:auto; padding-right:4px;">
+            ${subItemsHtml}
+            <div id="multirepoSyncLogs" style="margin-top:10px; display:none;">
+              <div style="font-weight:700; font-size:0.8rem; margin-bottom:4px; color:var(--primary);"><i class="fa-solid fa-terminal"></i> Nhật Ký Git Sync:</div>
+              <pre id="multirepoSyncLogsContent" style="background:#1e1e1e; color:#d4d4d4; padding:10px; border-radius:6px; font-size:0.75rem; max-height:180px; overflow:auto; margin:0; font-family:'JetBrains Mono', monospace;"></pre>
+            </div>
+          </div>
+        </div>
+      `;
+      modal.style.display = 'flex';
+    }
+
+    async function saveSubsystemRemoteUI(subId, btn) {
+      if (!currentProject) return;
+      const input = document.getElementById('remote_url_' + subId);
+      if (!input) return;
+      const url = input.value.trim();
+      await withLoading(btn, "Đang lưu...", async () => {
+        const res = await fetch('/api/projects/' + currentProject.id + '/subsystems/' + subId + '/repo', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({repo_url: url})
+        });
+        if (!res.ok) throw new Error(await res.text());
+        showToast('Git Remote', 'Đã cập nhật remote URL cho phân hệ ' + subId, 'success');
+        const s = (currentProject.subsystems || []).find(x => x.subsystem_id === subId);
+        if (s) s.repo_url = url;
+      });
+    }
+
+    async function splitReposActionUI(btn) {
+      if (!currentProject) return;
+      await withLoading(btn, "Đang tách repo...", async () => {
+        const res = await fetch('/api/projects/' + currentProject.id + '/repos/split', { method: 'POST' });
+        if (!res.ok) throw new Error("Lỗi: " + (await res.text()));
+        const data = await res.json();
+        showToast('Multi-Repo', 'Đã tách ' + data.repos.length + ' repo độc lập tại ' + data.root, 'success');
+      });
+    }
+
+    async function syncReposActionUI(action, btn) {
+      if (!currentProject) return;
+      await withLoading(btn, 'Đang thực hiện ' + action + '...', async () => {
+        const res = await fetch('/api/projects/' + currentProject.id + '/repos/sync', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({action: action})
+        });
+        if (!res.ok) throw new Error("Lỗi: " + (await res.text()));
+        const data = await res.json();
+        const logsDiv = document.getElementById('multirepoSyncLogs');
+        const logsContent = document.getElementById('multirepoSyncLogsContent');
+        if (logsDiv && logsContent) {
+          logsDiv.style.display = 'block';
+          logsContent.textContent = JSON.stringify(data, null, 2);
+        }
+        showToast('Multi-Repo Git', 'Thao tác ' + action + ' hoàn tất.', 'success');
+      });
+    }
+
+    async function generateMonorepoToolingUI(btn) {
+      if (!currentProject) return;
+      await withLoading(btn, "Đang sinh cấu hình Monorepo & Submodules...", async () => {
+        const res = await fetch('/api/projects/' + currentProject.id + '/repos/monorepo-tooling', { method: 'POST' });
+        if (!res.ok) throw new Error("Lỗi: " + (await res.text()));
+        const data = await res.json();
+        const logsDiv = document.getElementById('multirepoSyncLogs');
+        const logsContent = document.getElementById('multirepoSyncLogsContent');
+        if (logsDiv && logsContent) {
+          logsDiv.style.display = 'block';
+          logsContent.textContent = "Đã sinh thành công cấu hình Monorepo Workspace tại:\n" + data.monorepo_root + "\n\nDanh mục files:\n" + (data.files || []).map(f => "- " + f).join("\n") + "\n\nLiên kết " + data.subsystems_linked + " submodules.";
+        }
+        showToast('Monorepo Tooling', `Đã sinh thành công ${data.files.length} manifest monorepo/submodules`, 'success');
+      });
+    }
+
+    async function openTopologyModal() {
+      if (!currentProject) return;
+      let modal = document.getElementById('topologyGraphModal');
+      if (!modal) {
+        modal = document.createElement('div');
+        modal.id = 'topologyGraphModal';
+        modal.className = 'modal-overlay';
+        document.body.appendChild(modal);
+      }
+
+      modal.innerHTML = `
+        <div class="modal-card" style="width: 1040px; max-width: 96vw; max-height: 90vh; display: flex; flex-direction: column; gap: 12px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid var(--border-subtle); padding-bottom:8px;">
+            <div style="font-size:1.08rem; font-weight:700; color:#8e24aa; display:flex; align-items:center; gap:8px;">
+              <i class="fa-solid fa-network-wired"></i> Sơ Đồ Topology Tương Tác Liên Phân Hệ (Interactive Topology Graph)
+            </div>
+            <button class="btn btn-secondary" onclick="document.getElementById('topologyGraphModal').style.display='none'">Đóng</button>
+          </div>
+          <div id="topoLoading" style="text-align:center; padding:24px; color:var(--text-secondary);">
+            <i class="fa-solid fa-spinner fa-spin"></i> Đang tải cấu trúc topology phân hệ...
+          </div>
+          <div id="topoContent" style="display:none; flex:1; overflow-y:auto; display:flex; flex-direction:column; gap:12px;"></div>
+        </div>
+      `;
+      modal.style.display = 'flex';
+
+      try {
+        const res = await fetch('/api/projects/' + currentProject.id + '/topology');
+        if (!res.ok) throw new Error(await res.text());
+        const data = await res.json();
+        const contentDiv = document.getElementById('topoContent');
+        const loadingDiv = document.getElementById('topoLoading');
+        loadingDiv.style.display = 'none';
+        contentDiv.style.display = 'flex';
+
+        const nodesHtml = (data.nodes || []).map(n => `
+          <div style="flex:1; min-width:240px; background:#faf5ff; border:1px solid #e9d5ff; border-radius:8px; padding:12px; cursor:pointer; transition:transform 0.15s, box-shadow 0.15s;" 
+               onmouseover="this.style.boxShadow='0 4px 12px rgba(142,36,170,0.15)'; this.style.transform='translateY(-2px)';" 
+               onmouseout="this.style.boxShadow='none'; this.style.transform='none';"
+               onclick="selectedSubsystemFilter='${n.id}'; document.getElementById('topologyGraphModal').style.display='none'; renderTaskManagerPanel(); showToast('Bộ Lọc Phân Hệ', 'Đã chuyển góc nhìn sang phân hệ ' + '${n.prefix}', 'info');">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+              <span class="badge" style="background:#8e24aa; color:white; font-weight:700;">${n.prefix}</span>
+              <span class="badge badge-success">${n.verified_count}/${n.task_count} Tasks</span>
+            </div>
+            <div style="font-weight:700; color:#581c87; font-size:0.88rem; margin-bottom:4px;">${n.name}</div>
+            <div style="font-size:0.75rem; color:#7e22ce; margin-bottom:6px;"><i class="fa-solid fa-user-astronaut"></i> ${n.lead_agent}</div>
+            <div style="font-size:0.72rem; color:var(--text-secondary); line-height:1.3; margin-bottom:8px;">${n.description || 'Quản lý nghiệp vụ domain chuyên biệt'}</div>
+            <div style="display:flex; justify-content:space-between; align-items:center; font-size:0.72rem; color:var(--text-tertiary); border-top:1px solid #f3e8ff; padding-top:6px;">
+              <span>${n.loc} LOC</span>
+              <span style="color:#8e24aa; font-weight:600;"><i class="fa-solid fa-filter"></i> Lọc Tasks</span>
+            </div>
+          </div>
+        `).join('') || '<div style="color:var(--text-secondary);">Chưa có Bounded Context nào.</div>';
+
+        const edgesHtml = (data.edges || []).map(e => `
+          <div style="display:flex; justify-content:space-between; align-items:center; background:#f8fafd; border:1px solid var(--border-subtle); border-radius:6px; padding:8px 12px; margin-bottom:6px; font-size:0.78rem;">
+            <div>
+              <span class="badge" style="background:#eef2ff; color:#3730a3; margin-right:6px; font-weight:700;">${e.id}</span>
+              <b>${e.provider}</b> &nbsp;
+              <i class="fa-solid fa-arrow-right-long" style="color:${(e.contract_type || '').includes('REST') ? '#0078d4' : '#107c41'};"></i> &nbsp;
+              <b>${e.consumer}</b>
+              <span style="color:var(--text-secondary); margin-left:8px;">(${e.title})</span>
+            </div>
+            <span class="badge" style="background:${(e.contract_type || '').includes('REST') ? '#e5f1fb' : '#e6f4ea'}; color:${(e.contract_type || '').includes('REST') ? '#0078d4' : '#107c41'};">
+              ${e.contract_type}
+            </span>
+          </div>
+        `).join('') || '<div style="font-size:0.78rem; color:var(--text-secondary);">Không có luồng giao tiếp liên phân hệ nào.</div>';
+
+        contentDiv.innerHTML = `
+          <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap:10px;">
+            <div style="background:#f8fafd; border:1px solid var(--border-subtle); border-radius:8px; padding:10px 14px;">
+              <div style="font-size:0.72rem; color:var(--text-secondary); text-transform:uppercase; font-weight:700;">Bounded Contexts</div>
+              <div style="font-size:1.3rem; font-weight:700; color:#8e24aa; margin-top:2px;">${data.metrics.total_subsystems} Phân Hệ</div>
+            </div>
+            <div style="background:#f8fafd; border:1px solid var(--border-subtle); border-radius:8px; padding:10px 14px;">
+              <div style="font-size:0.72rem; color:var(--text-secondary); text-transform:uppercase; font-weight:700;">Interface Contracts</div>
+              <div style="font-size:1.3rem; font-weight:700; color:#0078d4; margin-top:2px;">${data.metrics.total_contracts} Hợp Đồng</div>
+            </div>
+            <div style="background:#f8fafd; border:1px solid var(--border-subtle); border-radius:8px; padding:10px 14px;">
+              <div style="font-size:0.72rem; color:var(--text-secondary); text-transform:uppercase; font-weight:700;">Tổng Tasks & Quy Mô</div>
+              <div style="font-size:1.3rem; font-weight:700; color:#107c41; margin-top:2px;">${data.metrics.total_tasks} Tasks</div>
+            </div>
+            <div style="background:#f8fafd; border:1px solid var(--border-subtle); border-radius:8px; padding:10px 14px;">
+              <div style="font-size:0.72rem; color:var(--text-secondary); text-transform:uppercase; font-weight:700;">Cách Ly Kiến Trúc</div>
+              <div style="font-size:1.1rem; font-weight:700; color:${data.metrics.isolation_status === 'PASSED' ? '#107c41' : '#d13438'}; margin-top:4px;">
+                <i class="fa-solid fa-shield-halved"></i> ${data.metrics.isolation_status}
+              </div>
+            </div>
+          </div>
+
+          <div style="background:#ffffff; border:1px solid var(--border-subtle); border-radius:8px; padding:12px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+              <div style="font-weight:700; font-size:0.88rem; color:#8e24aa;"><i class="fa-solid fa-project-diagram"></i> Biểu Đồ Quan Hệ Bounded Contexts & Hợp Đồng Giao Tiếp:</div>
+              <div style="display:flex; gap:6px;">
+                <button class="btn btn-secondary" style="padding:3px 9px; font-size:0.72rem;" onclick="copyMermaidCode(this, \`${(data.mermaid_code || '').replace(/`/g, '\\`')}\`)"><i class="fa-solid fa-copy"></i> Copy Mermaid</button>
+              </div>
+            </div>
+            <div id="topologyMermaidContainer" style="min-height:180px; display:flex; justify-content:center; align-items:center; background:#fafafa; border-radius:6px; padding:16px;">
+              <pre class="mermaid" style="margin:0; background:transparent;">${data.mermaid_code}</pre>
+            </div>
+          </div>
+
+          <div>
+            <div style="font-weight:700; font-size:0.85rem; color:var(--primary); margin-bottom:6px;"><i class="fa-solid fa-cubes"></i> Danh Mục Phân Hệ Nghiệp Vụ (Nhấp thẻ để lọc Backlog):</div>
+            <div style="display:flex; gap:10px; flex-wrap:wrap;">
+              ${nodesHtml}
+            </div>
+          </div>
+
+          <div>
+            <div style="font-weight:700; font-size:0.85rem; color:var(--primary); margin-bottom:6px;"><i class="fa-solid fa-file-contract"></i> Luồng Dữ Liệu & Hợp Đồng Giao Tiếp:</div>
+            ${edgesHtml}
+          </div>
+        `;
+
+        if (typeof mermaid !== 'undefined') {
+          const mEl = document.getElementById('topologyMermaidContainer');
+          if (mEl) {
+            const chartId = 'topo_chart_' + Date.now();
+            mermaid.render(chartId, data.mermaid_code).then(({svg}) => {
+              mEl.innerHTML = svg;
+            }).catch(e => {
+              console.warn("Mermaid topo render err:", e);
+            });
+          }
+        }
+      } catch (err) {
+        document.getElementById('topoLoading').innerHTML = `<span style="color:var(--danger);"><i class="fa-solid fa-circle-exclamation"></i> Lỗi tải sơ đồ: ${err.message}</span>`;
+      }
+    }
+
+    function copyMermaidCode(btn, code) {
+      navigator.clipboard.writeText(code).then(() => {
+        showToast('Mermaid', 'Đã sao chép mã Mermaid vào clipboard', 'success');
+      });
+    }
+
+    function openContractsModal() {
+      if (!currentProject) return;
+      let modal = document.getElementById('contractsInspectorModal');
+      if (!modal) {
+        modal = document.createElement('div');
+        modal.id = 'contractsInspectorModal';
+        modal.className = 'modal-overlay';
+        document.body.appendChild(modal);
+      }
+      const contracts = currentProject.contracts || [];
+      const contractsHtml = contracts.map(c => `
+        <div style="background:#f8fafd; border:1px solid var(--border-subtle); border-radius:8px; padding:12px; margin-bottom:12px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+            <div style="font-weight:700; color:var(--primary); font-size:0.92rem;">
+              <span class="badge badge-primary" style="margin-right:6px;">${c.contract_id}</span> ${c.title}
+            </div>
+            <span class="badge" style="background:#eef2ff; color:#3730a3; font-weight:700;">${c.contract_type}</span>
+          </div>
+          <div style="font-size:0.78rem; color:var(--text-secondary); margin-bottom:8px;">
+            Provider: <b>${c.provider_subsystem}</b> &nbsp;→&nbsp; Consumer: <b>${c.consumer_subsystem}</b>
+          </div>
+          <pre style="background:#1e1e1e; color:#d4d4d4; padding:10px; border-radius:6px; font-size:0.76rem; max-height:220px; overflow:auto; margin:0; font-family:'JetBrains Mono', monospace;">${JSON.stringify(c.schema || {}, null, 2)}</pre>
+        </div>
+      `).join('') || '<div style="text-align:center; padding:20px; color:var(--text-secondary);">Chưa có Interface Contract nào được tạo.</div>';
+
+      modal.innerHTML = `
+        <div class="modal-card" style="width: 880px; max-width: 95vw; max-height: 85vh; display: flex; flex-direction: column; gap: 12px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid var(--border-subtle); padding-bottom:8px;">
+            <div style="font-size:1.05rem; font-weight:700; color:var(--primary); display:flex; align-items:center; gap:8px;">
+              <i class="fa-solid fa-file-contract"></i> Danh Mục Hợp Đồng Giao Tiếp Liên Phân Hệ (Interface Contracts)
+            </div>
+            <div style="display:flex; gap:8px;">
+              <button class="btn btn-primary" style="padding:5px 12px; font-size:0.78rem;" onclick="auditContractBreakingChangesUI(this)"><i class="fa-solid fa-shield-halved"></i> Kiểm Tra Breaking Changes (Sentinel)</button>
+              <button class="btn btn-secondary" onclick="document.getElementById('contractsInspectorModal').style.display='none'">Đóng</button>
+            </div>
+          </div>
+          <div style="font-size:0.8rem; color:var(--text-secondary);">
+            Các phân hệ (Bounded Contexts) giao tiếp với nhau độc lập thông qua các Interface Contracts (OpenAPI & Event Schemas). Sentinel tự động giám sát mọi thay đổi để bảo vệ tương thích ngược.
+          </div>
+          <div id="contractSentinelResults" style="display:none; border-radius:6px; padding:10px;"></div>
+          <div style="flex:1; overflow-y:auto; padding-right:4px;">
+            ${contractsHtml}
+          </div>
+        </div>
+      `;
+      modal.style.display = 'flex';
+    }
+
+    async function auditContractBreakingChangesUI(btn) {
+      if (!currentProject) return;
+      await withLoading(btn, "Đang audit Breaking Changes...", async () => {
+        const res = await fetch('/api/projects/' + currentProject.id + '/contracts/audit', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({})
+        });
+        if (!res.ok) throw new Error("Lỗi: " + (await res.text()));
+        const data = await res.json();
+        const resDiv = document.getElementById('contractSentinelResults');
+        if (resDiv) {
+          resDiv.style.display = 'block';
+          if (!data.has_breaking_changes) {
+            resDiv.style.background = '#f6ffed';
+            resDiv.style.border = '1px solid #b7eb8f';
+            resDiv.innerHTML = `
+              <div style="color:#389e0d; font-weight:700; font-size:0.85rem;"><i class="fa-solid fa-circle-check"></i> Tương Thích Ngược 100% (SemVer Safe)</div>
+              <div style="font-size:0.78rem; color:#52c41a; margin-top:3px;">Đã kiểm tra ${data.total_contracts_checked} hợp đồng. Không phát hiện bất kỳ thay đổi nào làm phá vỡ các Bounded Contexts tiêu thụ.</div>
+            `;
+          } else {
+            resDiv.style.background = '#fff1f0';
+            resDiv.style.border = '1px solid #ffa39e';
+            const findingsHtml = data.reports.flatMap(r => (r.findings || []).map(f => `
+              <li style="margin-bottom:3px;">
+                <span class="badge ${f.severity === 'CRITICAL' ? 'badge-danger' : 'badge-warning'}">${f.severity}</span>
+                <b>${f.location}</b>: ${f.description}
+                <div style="font-size:0.74rem; color:#8c1d18;">Khắc phục: ${f.suggested_fix || 'Nâng Major Version'}</div>
+              </li>
+            `)).join('');
+            resDiv.innerHTML = `
+              <div style="color:#cf1322; font-weight:700; font-size:0.85rem;"><i class="fa-solid fa-triangle-exclamation"></i> Phát Hiện ${data.breaking_contracts_count} Hợp Đồng Vi Phạm Tương Thích (Breaking Changes)!</div>
+              <div style="font-size:0.78rem; color:#a8071a; margin:4px 0;">Bắt buộc nâng phiên bản lên <b>MAJOR (v2.0)</b> để tránh crash runtime của các phân hệ phụ thuộc.</div>
+              <ul style="margin:6px 0 0 16px; padding:0; font-size:0.78rem; color:#434343;">${findingsHtml}</ul>
+            `;
+          }
+        }
+        showToast('Sentinel Audit', `Đã audit ${data.total_contracts_checked} hợp đồng (${data.breaking_contracts_count} breaking)`, data.has_breaking_changes ? 'warning' : 'success');
       });
     }
 
@@ -2326,72 +2746,128 @@
     }
 
     function renderGateFooter() {
-          const gateLabel = document.getElementById('gateLabel');
-          const gateActions = document.querySelector('.gate-actions');
-          const stageId = selectedPhase;
-          const wf = currentProject.workflow || { current_stage: 1, status: 'RUNNING', gates: {} };
-          const gates = wf.gates || {};
+      const gateLabel = document.getElementById('gateLabel');
+      const gateActions = document.querySelector('.gate-actions');
+      if (!currentProject) return;
 
-          gateActions.innerHTML = '';
+      const stageId = selectedPhase;
+      const wf = currentProject.workflow || { current_stage: 1, status: 'RUNNING', gates: {} };
+      const gates = wf.gates || {};
+      const currentStage = wf.current_stage || 1;
+      const stData = (currentProject.stages && currentProject.stages[String(stageId)]) || {};
+      const isCompleted = stData.status === 'COMPLETED' && !stData.needs_execution;
+      const isNeedsRerun = stData.status === 'NEEDS_RERUN' || !!stData.needs_execution;
 
-          if (stageId === 2) {
-            // Gate 1: PRD Approval
-            const g1 = gates.gate_1 || { status: 'PENDING' };
-            gateLabel.innerHTML = `<i class="fa-solid fa-stamp" style="color:var(--primary); font-size:1.1rem; margin-right:8px;"></i> <span><b>Gate 1 (PRD Approval):</b> Trạng thái: <span class="badge ${g1.status === 'APPROVED' ? 'badge-success' : 'badge-warning'}">${g1.status}</span></span>`;
-            if (g1.status === 'APPROVED') {
-              gateActions.innerHTML = `
-                <button class="btn btn-primary" onclick="triggerRunStage(this)"><i class="fa-solid fa-wand-magic-sparkles"></i> ⚡ Sinh Lại PRD Bằng AI</button>
-                <button class="btn btn-success" onclick="triggerAdvanceStage(this)"><i class="fa-solid fa-arrow-right"></i> Tiến Sang Giai Đoạn 03 (Kiến Trúc)</button>
-              `;
-            } else {
-              gateActions.innerHTML = `
-                <button class="btn btn-primary" onclick="triggerRunStage(this)"><i class="fa-solid fa-wand-magic-sparkles"></i> ⚡ Sinh PRD Bằng AI</button>
-                <button class="btn btn-danger" style="background:#d13438; color:white; border:none;" onclick="submitGateDecision('gate_1', 'REJECTED', this)"><i class="fa-solid fa-xmark"></i> Từ Chối</button>
-                <button class="btn btn-secondary" onclick="submitGateDecision('gate_1', 'CHANGES_REQUESTED', this)"><i class="fa-solid fa-pen"></i> Yêu Cầu Sửa</button>
-                <button class="btn btn-success" onclick="submitGateDecision('gate_1', 'APPROVED', this)"><i class="fa-solid fa-signature"></i> Ký Duyệt Gate 1 (Fox)</button>
-              `;
-            }
-          } else if (stageId === 3) {
-            // Gate 2: Architecture Approval
-            const g2 = gates.gate_2 || { status: 'PENDING' };
-            gateLabel.innerHTML = `<i class="fa-solid fa-shield-cat" style="color:var(--primary); font-size:1.1rem; margin-right:8px;"></i> <span><b>Gate 2 (Architecture Approval):</b> Trạng thái: <span class="badge ${g2.status === 'APPROVED' ? 'badge-success' : 'badge-warning'}">${g2.status}</span></span>`;
-            if (g2.status === 'APPROVED') {
-              gateActions.innerHTML = `
-                <button class="btn btn-primary" onclick="triggerRunStage(this)"><i class="fa-solid fa-wand-magic-sparkles"></i> ⚡ Sinh Lại Kiến Trúc Bằng AI</button>
-                <button class="btn btn-success" onclick="triggerAdvanceStage(this)"><i class="fa-solid fa-arrow-right"></i> Tiến Sang Giai Đoạn 04 (Planning)</button>
-              `;
-            } else {
-              gateActions.innerHTML = `
-                <button class="btn btn-primary" onclick="triggerRunStage(this)"><i class="fa-solid fa-wand-magic-sparkles"></i> ⚡ Sinh Kiến Trúc Bằng AI</button>
-                <button class="btn btn-danger" style="background:#d13438; color:white; border:none;" onclick="submitGateDecision('gate_2', 'REJECTED', this)"><i class="fa-solid fa-xmark"></i> Từ Chối</button>
-                <button class="btn btn-secondary" onclick="submitGateDecision('gate_2', 'CHANGES_REQUESTED', this)"><i class="fa-solid fa-pen"></i> Yêu Cầu Sửa</button>
-                <button class="btn btn-success" onclick="submitGateDecision('gate_2', 'APPROVED', this)"><i class="fa-solid fa-signature"></i> Ký Duyệt Gate 2 (Fox)</button>
-              `;
-            }
-          } else if (stageId === 7) {
-            // Gate 3: Release Approval
-            const g3 = gates.gate_3 || { status: 'PENDING' };
-            gateLabel.innerHTML = `<i class="fa-solid fa-rocket" style="color:var(--primary); font-size:1.1rem; margin-right:8px;"></i> <span><b>Gate 3 (Release Approval):</b> Trạng thái: <span class="badge ${g3.status === 'APPROVED' ? 'badge-success' : 'badge-warning'}">${g3.status}</span></span>`;
-            if (g3.status === 'APPROVED') {
-              gateActions.innerHTML = `
-                <button class="btn btn-success" onclick="triggerAdvanceStage(this)"><i class="fa-solid fa-cloud-arrow-up"></i> Triển Khai Sang Giai Đoạn 08 (Deploy)</button>
-              `;
-            } else {
-              gateActions.innerHTML = `
-                <button class="btn btn-danger" style="background:#d13438; color:white; border:none;" onclick="submitGateDecision('gate_3', 'REJECTED', this)"><i class="fa-solid fa-xmark"></i> Từ Chối Phát Hành</button>
-                <button class="btn btn-secondary" onclick="submitGateDecision('gate_3', 'CHANGES_REQUESTED', this)"><i class="fa-solid fa-rotate-left"></i> Yêu Cầu Sửa</button>
-                <button class="btn btn-success" onclick="submitGateDecision('gate_3', 'APPROVED', this)"><i class="fa-solid fa-signature"></i> Ký Duyệt Phát Hành (Fox)</button>
-              `;
-            }
-          } else {
-            const stInfo = STAGES[stageId - 1];
-            gateLabel.innerHTML = `<i class="fa-solid fa-circle-check" style="color:var(--primary); font-size:1.1rem; margin-right:8px;"></i> <span><b>Giai đoạn ${stInfo.name}:</b> ${stInfo.desc}</span>`;
+      gateActions.innerHTML = '';
+
+      let statusBadge = '';
+      if (isNeedsRerun) {
+        statusBadge = `<span class="badge badge-warning" style="background:#fed9cc; color:#d83b01; font-weight:700;"><i class="fa-solid fa-triangle-exclamation"></i> CẦN THỰC THI LẠI</span>`;
+      } else if (isCompleted) {
+        statusBadge = `<span class="badge badge-success"><i class="fa-solid fa-check"></i> ĐÃ HOÀN TẤT</span>`;
+      } else {
+        statusBadge = `<span class="badge badge-warning">CHƯA THỰC THI</span>`;
+      }
+
+      if (stageId === 2) {
+        // Gate 1: PRD Approval
+        const g1 = gates.gate_1 || { status: 'PENDING' };
+        gateLabel.innerHTML = `<i class="fa-solid fa-stamp" style="color:var(--primary); font-size:1.1rem; margin-right:8px;"></i> <span><b>Gate 1 (PRD Approval):</b> Trạng thái: <span class="badge ${g1.status === 'APPROVED' ? 'badge-success' : 'badge-warning'}">${g1.status}</span> | Hồ sơ: ${statusBadge}</span>`;
+        if (g1.status === 'APPROVED') {
+          gateActions.innerHTML = `
+            <button class="btn btn-primary" onclick="triggerRunStage(this)"><i class="fa-solid fa-wand-magic-sparkles"></i> ⚡ Sinh Lại PRD Bằng AI</button>
+            <button class="btn btn-success" onclick="selectPhase(3)"><i class="fa-solid fa-arrow-right"></i> Chuyển Sang Giai Đoạn 03 (Kiến Trúc)</button>
+          `;
+        } else {
+          if (!isCompleted) {
             gateActions.innerHTML = `
-              <button class="btn btn-primary" onclick="triggerRunStage(this)"><i class="fa-solid fa-play"></i> Thực Thi ${stInfo.name}</button>
-              <button class="btn btn-success" onclick="triggerAdvanceStage(this)"><i class="fa-solid fa-arrow-right"></i> Tiến Bước Kế Tiếp</button>
+              <button class="btn btn-primary" onclick="triggerRunStage(this)"><i class="fa-solid fa-wand-magic-sparkles"></i> ⚡ ${isNeedsRerun ? 'Sinh Lại' : 'Sinh'} PRD Bằng AI</button>
+              <button class="btn btn-secondary" disabled style="opacity:0.6; cursor:not-allowed;" title="Bạn cần thực thi sinh PRD trước khi ký duyệt Gate 1"><i class="fa-solid fa-lock"></i> Ký Duyệt Gate 1 (Cần Thực Thi Trước)</button>
+            `;
+          } else {
+            gateActions.innerHTML = `
+              <button class="btn btn-primary" onclick="triggerRunStage(this)"><i class="fa-solid fa-wand-magic-sparkles"></i> ⚡ Sinh Lại PRD Bằng AI</button>
+              <button class="btn btn-danger" style="background:#d13438; color:white; border:none;" onclick="submitGateDecision('gate_1', 'REJECTED', this)"><i class="fa-solid fa-xmark"></i> Từ Chối</button>
+              <button class="btn btn-secondary" onclick="submitGateDecision('gate_1', 'CHANGES_REQUESTED', this)"><i class="fa-solid fa-pen"></i> Yêu Cầu Sửa</button>
+              <button class="btn btn-success" onclick="submitGateDecision('gate_1', 'APPROVED', this)"><i class="fa-solid fa-signature"></i> Ký Duyệt Gate 1 (Fox)</button>
             `;
           }
         }
+      } else if (stageId === 3) {
+        // Gate 2: Architecture Approval
+        const g2 = gates.gate_2 || { status: 'PENDING' };
+        gateLabel.innerHTML = `<i class="fa-solid fa-shield-cat" style="color:var(--primary); font-size:1.1rem; margin-right:8px;"></i> <span><b>Gate 2 (Architecture Approval):</b> Trạng thái: <span class="badge ${g2.status === 'APPROVED' ? 'badge-success' : 'badge-warning'}">${g2.status}</span> | Hồ sơ: ${statusBadge}</span>`;
+        if (g2.status === 'APPROVED') {
+          gateActions.innerHTML = `
+            <button class="btn btn-primary" onclick="triggerRunStage(this)"><i class="fa-solid fa-wand-magic-sparkles"></i> ⚡ Sinh Lại Kiến Trúc Bằng AI</button>
+            <button class="btn btn-success" onclick="selectPhase(4)"><i class="fa-solid fa-arrow-right"></i> Chuyển Sang Giai Đoạn 04 (Planning)</button>
+          `;
+        } else {
+          if (!isCompleted) {
+            gateActions.innerHTML = `
+              <button class="btn btn-primary" onclick="triggerRunStage(this)"><i class="fa-solid fa-wand-magic-sparkles"></i> ⚡ ${isNeedsRerun ? 'Sinh Lại' : 'Sinh'} Kiến Trúc Bằng AI</button>
+              <button class="btn btn-secondary" disabled style="opacity:0.6; cursor:not-allowed;" title="Bạn cần thực thi sinh Kiến trúc trước khi ký duyệt Gate 2"><i class="fa-solid fa-lock"></i> Ký Duyệt Gate 2 (Cần Thực Thi Trước)</button>
+            `;
+          } else {
+            gateActions.innerHTML = `
+              <button class="btn btn-primary" onclick="triggerRunStage(this)"><i class="fa-solid fa-wand-magic-sparkles"></i> ⚡ Sinh Lại Kiến Trúc Bằng AI</button>
+              <button class="btn btn-danger" style="background:#d13438; color:white; border:none;" onclick="submitGateDecision('gate_2', 'REJECTED', this)"><i class="fa-solid fa-xmark"></i> Từ Chối</button>
+              <button class="btn btn-secondary" onclick="submitGateDecision('gate_2', 'CHANGES_REQUESTED', this)"><i class="fa-solid fa-pen"></i> Yêu Cầu Sửa</button>
+              <button class="btn btn-success" onclick="submitGateDecision('gate_2', 'APPROVED', this)"><i class="fa-solid fa-signature"></i> Ký Duyệt Gate 2 (Fox)</button>
+            `;
+          }
+        }
+      } else if (stageId === 7) {
+        // Gate 3: Release Approval
+        const g3 = gates.gate_3 || { status: 'PENDING' };
+        gateLabel.innerHTML = `<i class="fa-solid fa-rocket" style="color:var(--primary); font-size:1.1rem; margin-right:8px;"></i> <span><b>Gate 3 (Release Approval):</b> Trạng thái: <span class="badge ${g3.status === 'APPROVED' ? 'badge-success' : 'badge-warning'}">${g3.status}</span> | Hồ sơ: ${statusBadge}</span>`;
+        if (g3.status === 'APPROVED') {
+          gateActions.innerHTML = `
+            <button class="btn btn-primary" onclick="triggerRunStage(this)"><i class="fa-solid fa-rotate"></i> ⚡ Đóng Gói Lại Release Artifact</button>
+            <button class="btn btn-success" onclick="selectPhase(8)"><i class="fa-solid fa-cloud-arrow-up"></i> Chuyển Sang Giai Đoạn 08 (Deploy)</button>
+          `;
+        } else {
+          if (!isCompleted) {
+            gateActions.innerHTML = `
+              <button class="btn btn-primary" onclick="triggerRunStage(this)"><i class="fa-solid fa-box"></i> ⚡ ${isNeedsRerun ? 'Đóng Gói Lại' : 'Đóng Gói'} Release Artifact</button>
+              <button class="btn btn-secondary" disabled style="opacity:0.6; cursor:not-allowed;" title="Bạn cần thực thi đóng gói Release Artifact trước khi ký duyệt phát hành"><i class="fa-solid fa-lock"></i> Ký Duyệt Phát Hành (Cần Thực Thi Trước)</button>
+            `;
+          } else {
+            gateActions.innerHTML = `
+              <button class="btn btn-primary" onclick="triggerRunStage(this)"><i class="fa-solid fa-rotate"></i> ⚡ Đóng Gói Lại Release Artifact</button>
+              <button class="btn btn-danger" style="background:#d13438; color:white; border:none;" onclick="submitGateDecision('gate_3', 'REJECTED', this)"><i class="fa-solid fa-xmark"></i> Từ Chối Phát Hành</button>
+              <button class="btn btn-secondary" onclick="submitGateDecision('gate_3', 'CHANGES_REQUESTED', this)"><i class="fa-solid fa-rotate-left"></i> Yêu Cầu Sửa</button>
+              <button class="btn btn-success" onclick="submitGateDecision('gate_3', 'APPROVED', this)"><i class="fa-solid fa-signature"></i> Ký Duyệt Phát Hành (Fox)</button>
+            `;
+          }
+        }
+      } else {
+        const stInfo = STAGES[stageId - 1];
+        gateLabel.innerHTML = `<i class="fa-solid fa-circle-check" style="color:var(--primary); font-size:1.1rem; margin-right:8px;"></i> <span><b>Giai đoạn ${stInfo.name}:</b> ${stInfo.desc} | Trạng thái: ${statusBadge}</span>`;
+        if (stageId < currentStage) {
+          gateActions.innerHTML = `
+            <button class="btn btn-primary" onclick="triggerRunStage(this)"><i class="fa-solid fa-rotate"></i> ⚡ Thực Thi Lại ${stInfo.name}</button>
+            <button class="btn btn-secondary" onclick="selectPhase(${currentStage})"><i class="fa-solid fa-arrow-right"></i> Về Giai Đoạn Hiện Tại (Stage 0${currentStage})</button>
+          `;
+        } else if (stageId === currentStage) {
+          if (isCompleted) {
+            gateActions.innerHTML = `
+              <button class="btn btn-primary" onclick="triggerRunStage(this)"><i class="fa-solid fa-rotate"></i> ⚡ Thực Thi Lại ${stInfo.name}</button>
+              ${stageId < 9 ? '<button class="btn btn-success" onclick="triggerAdvanceStage(this)"><i class="fa-solid fa-arrow-right"></i> Tiến Bước Kế Tiếp</button>' : ''}
+            `;
+          } else {
+            gateActions.innerHTML = `
+              <button class="btn btn-primary" onclick="triggerRunStage(this)"><i class="fa-solid fa-play"></i> Thực Thi ${stInfo.name}</button>
+              <button class="btn btn-secondary" disabled style="opacity:0.6; cursor:not-allowed;" title="Bạn cần thực thi giai đoạn này trước khi chuyển sang bước kế tiếp"><i class="fa-solid fa-lock"></i> Tiến Bước Kế Tiếp (Cần Thực Thi)</button>
+            `;
+          }
+        } else {
+          gateActions.innerHTML = `
+            <button class="btn btn-secondary" disabled style="opacity:0.6; cursor:not-allowed;" title="Chưa đến giai đoạn này, vui lòng hoàn tất các giai đoạn trước"><i class="fa-solid fa-lock"></i> Chưa mở khóa (Chờ Stage 0${currentStage})</button>
+          `;
+        }
+      }
+    }
 
         function renderAuditLog() {
           const at = document.getElementById('auditTimeline');
@@ -2530,6 +3006,11 @@
 
         async function triggerAdvanceStage(btn) {
           if (!currentProject) return;
+          const currStageData = (currentProject.stages && currentProject.stages[String(selectedPhase)]) || {};
+          if (currStageData.status !== 'COMPLETED' || currStageData.needs_execution) {
+            alert("Không thể chuyển bước: Bạn cần thực thi hoàn tất giai đoạn này trước khi chuyển sang bước kế tiếp!");
+            return;
+          }
           await withLoading(btn, "Đang Chuyển Tiếp Bước Kế...", async () => {
             const res = await fetch(`/api/projects/${currentProject.id}/stages/advance`, { method: 'POST' });
             if (!res.ok) {
@@ -2551,6 +3032,15 @@
 
         async function submitGateDecision(gateKey, decision, btn) {
           if (!currentProject) return;
+          if (decision === 'APPROVED') {
+            const gateStageMap = { gate_1: "2", gate_2: "3", gate_3: "7" };
+            const targetStageId = gateStageMap[gateKey];
+            const targetStageData = (currentProject.stages && currentProject.stages[targetStageId]) || {};
+            if (targetStageData.status !== 'COMPLETED' || targetStageData.needs_execution) {
+              alert("Không thể ký duyệt: Giai đoạn này chưa hoàn tất thực thi hoặc đang cần thực thi lại!");
+              return;
+            }
+          }
           const { actor_name, actor_role } = getActiveActorInfo();
           const comment = prompt(
             `[${actor_name} - Vai trò: ${actor_role}] Nhập ghi chú cho quyết định ${decision} tại ${gateKey.toUpperCase()}:`,

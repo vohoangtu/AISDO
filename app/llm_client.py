@@ -38,6 +38,14 @@ class LLMClient:
         system_context = "\n\n".join(system_parts).strip()
         user_prompt = "\n\n".join(user_parts).strip()
 
+        # Optional global cap (seconds) so CI/tests never wait the full per-call timeout.
+        cap = os.getenv("AISDO_LLM_TIMEOUT_CAP", "").strip()
+        if cap:
+            try:
+                timeout = min(timeout, float(cap))
+            except ValueError:
+                pass
+
         input_data = EngineInput(
             prompt_or_command=user_prompt,
             system_context=system_context,
