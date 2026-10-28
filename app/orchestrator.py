@@ -10,6 +10,7 @@ from app.agents import (
     architect_agent,
     planner_agent,
     dev_agent,
+    qa_agent,
     synthesize_subsystems,
     synthesize_contracts,
     parse_markdown_into_sections,

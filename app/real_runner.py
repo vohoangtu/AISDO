@@ -11,7 +11,7 @@ import threading
 from datetime import datetime
 from typing import Dict, Any, List, Optional, Tuple
 
-from app.agents import dev_agent
+from app.agents import dev_agent, qa_agent
 from app.templates import STAGE_DOC_REGISTRY
 
 WORKSPACES_ROOT = os.path.join(os.path.dirname(os.path.dirname(__file__)), "workspaces")
@@ -759,14 +759,35 @@ Các phân hệ chỉ giao tiếp qua các tệp hợp đồng tại thư mục 
         if not api_context:
             api_context = self.extract_workspace_api_summary(project_id, exclude_module=mod_name)
 
-        src_code, test_code, llm_generated = await dev_agent.generate_module_and_tests(
-            project_name=project_name,
-            project_idea=project_idea,
-            task=task,
-            existing_source=existing_source,
-            existing_test=existing_test,
-            workspace_api_context=api_context
-        )
+        tdd_workflow = str(task.get("tdd_workflow") or "two_agent").lower()
+        if tdd_workflow == "two_agent":
+            # Phase 1: Charlie (QA Lead) crafts rigorous unit tests (Red Phase)
+            test_code, tst_llm = await qa_agent.generate_red_phase_tests(
+                project_name=project_name,
+                project_idea=project_idea,
+                task=task,
+                workspace_api_context=api_context,
+                existing_test=existing_test
+            )
+            # Phase 2: Alex (Senior Dev) writes source code specifically to pass Charlie's test suite (Green Phase)
+            src_code, src_llm = await dev_agent.implement_code_for_test(
+                project_name=project_name,
+                project_idea=project_idea,
+                task=task,
+                test_code=test_code,
+                existing_source=existing_source,
+                workspace_api_context=api_context
+            )
+            llm_generated = bool(src_llm or tst_llm)
+        else:
+            src_code, test_code, llm_generated = await dev_agent.generate_module_and_tests(
+                project_name=project_name,
+                project_idea=project_idea,
+                task=task,
+                existing_source=existing_source,
+                existing_test=existing_test,
+                workspace_api_context=api_context
+            )
 
         if strict_production_mode and not llm_generated:
             # In Strict Production Mode, do NOT silently write fake DomainRecord template if LLM was unreachable
@@ -854,6 +875,8 @@ Các phân hệ chỉ giao tiếp qua các tệp hợp đồng tại thư mục 
         return {
             "status": "VERIFIED" if single_test["passed"] else "FAILED",
             "developer": "Alex (Senior Dev)",
+            "qa_lead": "Charlie (QA Lead)",
+            "tdd_workflow": tdd_workflow,
             "task_id": task["task_id"],
             "task_name": task["title"],
             "module_name": mod_name,
@@ -867,7 +890,8 @@ Các phân hệ chỉ giao tiếp qua các tệp hợp đồng tại thư mục 
             "test_output": single_test["output_log"],
             "git_commit": commit_sha,
             "evidence": (
-                f"Task `{task['task_id']}` [{action_type}] ({task['title']}): Đã cập nhật `{os.path.relpath(src_file, ws_path)}` "
+                f"Task `{task['task_id']}` [{action_type}] ({task['title']}): Two-Agent TDD "
+                f"bởi Charlie & Alex. Đã cập nhật `{os.path.relpath(src_file, ws_path)}` "
                 f"({loc} LOC) + `{os.path.basename(test_file)}` | Unit Test: `{'PASS' if single_test['passed'] else 'FAIL'}` "
                 f"[Git commit: `{commit_sha}`]."
             )
@@ -982,26 +1006,70 @@ Các phân hệ chỉ giao tiếp qua các tệp hợp đồng tại thư mục 
             "evidence": f"Đã sinh mã nguồn thật tại `{os.path.basename(src_file)}` ({loc} LOC) [Commit `{commit_sha}`]."
         }
 
+    def detect_runtime_and_test_runner(self, ws_path: str, test_filename: str = "") -> Dict[str, Any]:
+        """Polyglot Test Runner Adapter: Detects Python, Node/TS, Go, Rust and constructs execution command & environment."""
+        env = os.environ.copy()
+
+        # 1. Node.js / TypeScript check
+        pkg_json = os.path.join(ws_path, "package.json")
+        if os.path.exists(pkg_json):
+            try:
+                with open(pkg_json, "r", encoding="utf-8") as f:
+                    content = f.read()
+                if "vitest" in content:
+                    cmd = ["npx", "vitest", "run"]
+                    if test_filename:
+                        cmd.append(test_filename)
+                    return {"runtime": "node-vitest", "cmd": cmd, "env": env}
+                elif "jest" in content:
+                    cmd = ["npx", "jest"]
+                    if test_filename:
+                        cmd.append(test_filename)
+                    return {"runtime": "node-jest", "cmd": cmd, "env": env}
+                else:
+                    return {"runtime": "node-npm", "cmd": ["npm", "test"], "env": env}
+            except Exception:
+                pass
+
+        # 2. Go check
+        go_mod = os.path.join(ws_path, "go.mod")
+        if os.path.exists(go_mod):
+            cmd = ["go", "test", "-v", "./..."]
+            return {"runtime": "go", "cmd": cmd, "env": env}
+
+        # 3. Rust check
+        cargo_toml = os.path.join(ws_path, "Cargo.toml")
+        if os.path.exists(cargo_toml):
+            cmd = ["cargo", "test"]
+            return {"runtime": "rust", "cmd": cmd, "env": env}
+
+        # 4. Default: Python runtime (unittest discover)
+        env["PYTHONPATH"] = ws_path
+        if test_filename:
+            cmd = [sys.executable, "-m", "unittest", "discover", "-s", "tests", "-p", test_filename, "-v"]
+        else:
+            cmd = [sys.executable, "-m", "unittest", "discover", "-s", "tests", "-p", "test_*.py", "-v"]
+        return {"runtime": "python", "cmd": cmd, "env": env}
+
     def run_single_test_file(self, project_id: str, test_filename: str) -> Dict[str, Any]:
         ws_path = self.get_workspace_path(project_id)
-        cmd = [sys.executable, "-m", "unittest", "discover", "-s", "tests", "-p", test_filename, "-v"]
-        env = os.environ.copy()
-        env["PYTHONPATH"] = ws_path
+        runner_cfg = self.detect_runtime_and_test_runner(ws_path, test_filename=test_filename)
         proc = subprocess.run(
-            cmd,
+            runner_cfg["cmd"],
             cwd=ws_path,
-            env=env,
+            env=runner_cfg["env"],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=20
+            timeout=25
         )
         out = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
         return {
             "passed": proc.returncode == 0,
             "exit_code": proc.returncode,
+            "runtime": runner_cfg["runtime"],
             "output_log": out
         }
 
@@ -1151,22 +1219,23 @@ Các phân hệ chỉ giao tiếp qua các tệp hợp đồng tại thư mục 
         return {"passed": not findings, "modules_checked": checked, "findings": findings}
 
     def qa_run_tests(self, project_id: str, task_id: str = "ALL_TASKS", custom_test_command: str = "") -> Dict[str, Any]:
-        """Charlie (QA Lead) executes real unittest/custom test runner + AST SAST/Secret scanning."""
+        """Charlie (QA Lead) executes real polyglot unit/custom test runner + AST SAST/Secret scanning."""
         import shlex
         ws_path = self.get_workspace_path(project_id)
         if not os.path.exists(ws_path):
             raise ValueError(f"Workspace {ws_path} does not exist")
 
         start_time = time.time()
+        runner_cfg = self.detect_runtime_and_test_runner(ws_path)
         clean_custom = (custom_test_command or "").strip()
         if clean_custom:
             cmd = shlex.split(clean_custom)
             if cmd and cmd[0] in ("python", "python3"):
                 cmd[0] = sys.executable
+            env = runner_cfg["env"]
         else:
-            cmd = [sys.executable, "-m", "unittest", "discover", "-s", "tests", "-p", "test_*.py", "-v"]
-        env = os.environ.copy()
-        env["PYTHONPATH"] = ws_path
+            cmd = runner_cfg["cmd"]
+            env = runner_cfg["env"]
 
         proc = subprocess.run(
             cmd,
@@ -1216,6 +1285,7 @@ Các phân hệ chỉ giao tiếp qua các tệp hợp đồng tại thư mục 
         return {
             "status": "PASSED" if passed else "FAILED",
             "qa_engineer": "Charlie (QA Lead)",
+            "runtime": runner_cfg["runtime"],
             "task_id": task_id,
             "exit_code": proc.returncode if unit_passed else 1,
             "duration_seconds": duration,

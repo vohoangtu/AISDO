@@ -1144,6 +1144,89 @@ Trả về đúng 1 JSON object:
             return parsed
         return self._deterministic_domain_module(project_name, task)
 
+    async def implement_code_for_test(
+        self,
+        project_name: str,
+        project_idea: str,
+        task: Dict[str, Any],
+        test_code: str,
+        existing_source: str = "",
+        workspace_api_context: str = ""
+    ) -> Tuple[str, bool]:
+        """Alex (Senior Dev) writes source code in src/ to strictly satisfy Charlie's Red-Phase unit test suite."""
+        module_name = task["module_name"]
+        leaf_mod = module_name.split("/")[-1]
+        action_type = str(task.get("action_type") or ("MODIFY" if existing_source else "CREATE")).upper()
+
+        existing_context = ""
+        if existing_source.strip():
+            existing_context += f"""
+--- MÃ NGUỒN HIỆN TẠI TỪ SPRINT TRƯỚC (`src/{module_name}.py`) ---
+{existing_source[:2500]}
+YÊU CẦU: Duy trì tương thích ngược cho các method cũ, đồng thời mở rộng/sửa đổi để đáp ứng bộ test mới của Charlie.
+"""
+        if workspace_api_context.strip():
+            existing_context += f"""
+--- BẢN ĐỒ API CÁC MODULE KHÁC (CROSS-MODULE AST CONTEXT) ---
+{workspace_api_context[:1500]}
+"""
+
+        prompt = f"""Dự án: {project_name}
+Mục tiêu: {project_idea}
+Task ID: {task['task_id']} — {task['title']} (Action: {action_type})
+Tên module mục tiêu: `src/{module_name}.py`
+Mô tả yêu cầu: {task['description']}
+Phân hệ (Bounded Context): {task.get('subsystem_id') or 'core'}
+Tiêu chí nghiệm thu (AC): {task['acceptance_criteria']}
+{existing_context}
+--- BỘ KIỂM THỬ CHARLIE (QA LEAD) ĐÃ THIẾT KẾ (RED-PHASE SPECIFICATION) ---
+{test_code[:3000]}
+
+QUY TẮC THỰC THI (ALEX - GREEN PHASE):
+1. Bạn phải viết mã nguồn `src/{module_name}.py` sao cho TẤT CẢ các assertions và test cases trong file test trên chạy PASS 100%.
+2. Chỉ sử dụng thư viện chuẩn của Python 3.12+ (dataclasses, typing, hashlib, datetime, json, re, asyncio...).
+3. Tuyệt đối KHÔNG sử dụng `eval`, `exec`, `os.system`, hay `subprocess` với `shell=True`.
+4. Chỉ import các module cùng phân hệ `{task.get('subsystem_id') or 'core'}`. Giao tiếp liên phân hệ chỉ qua dữ liệu thuần (dict/JSON).
+5. Trả về đúng 1 JSON object:
+{{
+  "source_code": "# mã nguồn hoàn chỉnh của src/{module_name}.py"
+}}"""
+        raw = await self.execute_task(prompt, tier="fast", max_tokens=3000)
+        parsed = self._extract_single_code(raw, key="source_code")
+        if parsed and len(parsed) > 60:
+            return parsed, True
+
+        fallback_src, _ = self._deterministic_domain_module(
+            project_name, task, existing_source=existing_source
+        )
+        return fallback_src, False
+
+    def _extract_single_code(self, text: str, key: str = "source_code") -> Optional[str]:
+        if not text:
+            return None
+        clean = text.strip()
+        if clean.startswith("```json"):
+            clean = clean[7:]
+        elif clean.startswith("```"):
+            clean = clean[3:]
+        if clean.endswith("```"):
+            clean = clean[:-3]
+        clean = clean.strip()
+        try:
+            data = json.loads(clean)
+            if isinstance(data, dict) and data.get(key):
+                return str(data[key]).strip() + "\n"
+        except Exception:
+            m = re.search(r"\{[\s\S]*\}", text)
+            if m:
+                try:
+                    data = json.loads(m.group(0))
+                    if isinstance(data, dict) and data.get(key):
+                        return str(data[key]).strip() + "\n"
+                except Exception:
+                    pass
+        return None
+
     def _extract_code_pair(self, text: str) -> Optional[Tuple[str, str]]:
         if not text:
             return None
@@ -1335,8 +1418,115 @@ if __name__ == "__main__":
         return src_code, test_code
 
 
+
+class QAAgent(AIAgent):
+    """Charlie (QA Lead): Generates rigorous TDD Red-Phase unit test suites covering AC, boundary, & ECC edge cases."""
+
+    def __init__(self):
+        super().__init__(
+            name="Charlie",
+            role="Lead QA Automation Engineer",
+            persona=(
+                "Bạn là Charlie, Lead QA Automation Engineer. "
+                "Bạn chịu trách nhiệm thiết kế bộ kiểm thử đơn vị (Unit Tests) theo chuẩn TDD (Red Phase) "
+                "trước khi Developer viết code. Bộ kiểm thử của bạn phải bao phủ 100% Tiêu chí Nghiệm thu (AC), "
+                "các ca kiểm thử biên (Boundary Cases), giá trị rỗng/None, dữ liệu Unicode, "
+                "và các trường hợp chống can thiệp dữ liệu trái phép (ECC Data Integrity)."
+            ),
+            default_tier="fast"
+        )
+
+    async def generate_red_phase_tests(
+        self,
+        project_name: str,
+        project_idea: str,
+        task: Dict[str, Any],
+        workspace_api_context: str = "",
+        existing_test: str = ""
+    ) -> Tuple[str, bool]:
+        """Charlie (QA Lead) authors the Red-Phase unit test suite tests/test_<leaf>.py before implementation."""
+        module_name = task["module_name"]
+        import_mod_path = "src." + module_name.replace("/", ".")
+        leaf_mod = module_name.split("/")[-1]
+        action_type = str(task.get("action_type") or "CREATE").upper()
+        dep_str = str(task.get("depends_on") or "").strip()
+
+        existing_context = ""
+        if existing_test.strip():
+            existing_context += f"""
+--- UNIT TEST HIỆN TẠI TỪ SPRINT TRƯỚC (`tests/test_{leaf_mod}.py`) ---
+{existing_test[:2000]}
+YÊU CẦU: Giữ nguyên các test cases cũ để đảm bảo không bị hồi quy (Regression), bổ sung thêm các test cases mới cho Task {task['task_id']}.
+"""
+        if workspace_api_context.strip():
+            existing_context += f"""
+--- BẢN ĐỒ API CÁC MODULE KHÁC TRONG DỰ ÁN (CROSS-MODULE AST CONTEXT{f' • Phụ thuộc: {dep_str}' if dep_str else ''}) ---
+{workspace_api_context[:1500]}
+"""
+
+        prompt = f"""Dự án: {project_name}
+Mục tiêu dự án: {project_idea}
+Task ID: {task['task_id']} — {task['title']} (Action: {action_type})
+Tên module mục tiêu: `src/{module_name}.py`
+Tên file test mục tiêu: `tests/test_{leaf_mod}.py`
+Mô tả yêu cầu: {task['description']}
+Phân hệ (Bounded Context): {task.get('subsystem_id') or 'core'}
+Tiêu chí nghiệm thu (AC): {task['acceptance_criteria']}
+{existing_context}
+QUY TẮC BẮT BUỘC CHO BỘ KIỂM THỬ RED-PHASE (CHARLIE QA LEAD):
+1. Import module từ `{import_mod_path}`.
+2. Sử dụng thư viện chuẩn `unittest.TestCase`.
+3. Viết ít nhất 4 hàm kiểm thử rõ ràng bao phủ:
+   - Happy Path: Luồng xử lý nghiệp vụ chính theo đúng Tiêu chí Nghiệm thu (AC).
+   - Boundary & Validation: Dữ liệu rỗng, chuỗi trắng, ID không tồn tại phải bắn lỗi ValueError hợp lệ.
+   - ECC Edge Cases: Xử lý chuỗi Unicode tiếng Việt/ký tự đặc biệt, và phát hiện thay đổi dữ liệu trái phép (integrity tampering).
+   - Metrics/Summary: Kiểm tra trạng thái báo cáo tổng hợp của module.
+4. KHÔNG dùng thư viện bên ngoài; chỉ dùng standard library (unittest, typing, dataclasses...).
+5. Trả về đúng 1 JSON object:
+{{
+  "test_code": "# mã nguồn hoàn chỉnh của tests/test_{leaf_mod}.py..."
+}}"""
+        raw = await self.execute_task(prompt, tier="fast", max_tokens=2500)
+        parsed = self._extract_single_code(raw, key="test_code")
+        if parsed and import_mod_path in parsed and "unittest" in parsed and len(parsed) > 80:
+            return parsed, True
+
+        # Fallback to deterministic tests
+        _, deterministic_test = dev_agent._deterministic_domain_module(
+            project_name, task, existing_test=existing_test
+        )
+        return deterministic_test, False
+
+    def _extract_single_code(self, text: str, key: str = "test_code") -> Optional[str]:
+        if not text:
+            return None
+        clean = text.strip()
+        if clean.startswith("```json"):
+            clean = clean[7:]
+        elif clean.startswith("```"):
+            clean = clean[3:]
+        if clean.endswith("```"):
+            clean = clean[:-3]
+        clean = clean.strip()
+        try:
+            data = json.loads(clean)
+            if isinstance(data, dict) and data.get(key):
+                return str(data[key]).strip() + "\n"
+        except Exception:
+            m = re.search(r"\{[\s\S]*\}", text)
+            if m:
+                try:
+                    data = json.loads(m.group(0))
+                    if isinstance(data, dict) and data.get(key):
+                        return str(data[key]).strip() + "\n"
+                except Exception:
+                    pass
+        return None
+
+
 pm_agent = PMAgent()
 architect_agent = ArchitectAgent()
 planner_agent = PlannerAgent()
 dev_agent = DevAgent()
+qa_agent = QAAgent()
 dev_qa_team = dev_agent
