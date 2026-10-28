@@ -1,0 +1,333 @@
+// AISDO Reactive Store & Core Utilities
+let currentProject = null;
+let selectedPhase = 1;
+let selectedVersion = null;
+let selectedSectionKey = null;
+
+const STAGES = [
+  { id: 1, code: 'INTAKE', name: '01 Intake', icon: 'fa-inbox', desc: 'Tiếp nhận' },
+  { id: 2, code: 'DISCOVERY_PRD', name: '02 PRD', icon: 'fa-file-lines', gate: 'gate_1', desc: 'Gate 1: PRD' },
+  { id: 3, code: 'ARCHITECTURE', name: '03 Arch', icon: 'fa-cubes', gate: 'gate_2', desc: 'Gate 2: Kiến trúc' },
+  { id: 4, code: 'PLANNING', name: '04 Planning', icon: 'fa-list-check', desc: 'WBS Sprint' },
+  { id: 5, code: 'DEVELOPMENT', name: '05 Dev', icon: 'fa-code', desc: 'Mã nguồn' },
+  { id: 6, code: 'QA_SECURITY', name: '06 QA & Sec', icon: 'fa-shield-halved', desc: 'Kiểm thử' },
+  { id: 7, code: 'RELEASE_APPROVAL', name: '07 Release', icon: 'fa-stamp', gate: 'gate_3', desc: 'Gate 3: Release' },
+  { id: 8, code: 'DEPLOY_OPERATE', name: '08 Deploy', icon: 'fa-rocket', desc: 'Vận hành' },
+  { id: 9, code: 'CLOSE_LEARN', name: '09 Close', icon: 'fa-box-archive', desc: 'Nghiệm thu' }
+];
+
+async function fetchProjects() {
+  try {
+    const res = await fetch('/api/projects');
+    const list = await res.json();
+    const sel = document.getElementById('projectSelector');
+    if (!sel) return;
+    sel.innerHTML = '';
+    list.forEach(p => {
+      const opt = document.createElement('option');
+      opt.value = p.id;
+      opt.textContent = `${p.name} (${p.project_type})`;
+      sel.appendChild(opt);
+    });
+    if (list.length > 0) {
+      if (!currentProject || !list.find(x => x.id === currentProject.id)) {
+        loadProject(list[0].id);
+      } else {
+        loadProject(currentProject.id);
+      }
+    }
+  } catch (err) {
+    console.error("fetchProjects error:", err);
+  }
+}
+
+async function loadProject(id) {
+  try {
+    const res = await fetch(`/api/projects/${id}`);
+    currentProject = await res.json();
+    const sel = document.getElementById('projectSelector');
+    if (sel) sel.value = id;
+    selectedPhase = (currentProject.workflow && currentProject.workflow.current_stage) || 1;
+    if (window.aisdoStream) {
+      window.aisdoStream.connect(id, (act) => {
+        updateActivityHud(act);
+      });
+    }
+    renderProject();
+  } catch (err) {
+    console.error("loadProject error:", err);
+  }
+}
+
+function switchProject(id) {
+  loadProject(id);
+}
+
+function selectPhase(num) {
+  selectedPhase = num;
+  selectedVersion = null;
+  selectedSectionKey = null;
+  renderProject();
+}
+
+function copyMermaidCode(btn, code) {
+  navigator.clipboard.writeText(code).then(() => {
+    showToast('Mermaid', 'Đã sao chép mã Mermaid vào clipboard', 'success');
+  });
+}
+
+function sanitizeMermaid(raw) {
+  if (!raw) return "";
+  let text = raw.trim();
+  text = text.replace(/^```(?:mermaid)?\s*/i, '').replace(/\s*```$/i, '').trim();
+
+  // 1. Quadrant Chart cleanup
+  if (/^quadrantChart/i.test(text)) {
+    let lines = text.split('\n');
+    let clean = [];
+    for (let line of lines) {
+      let l = line.trim();
+      if (!l) continue;
+      l = l.replace(/["'()]/g, '');
+      clean.push(l);
+    }
+    return clean.join('\n');
+  }
+
+  // 2. Flowchart cleanup (graph TD / flowchart TD)
+  if (/^(?:graph|flowchart)\s+/i.test(text)) {
+    text = text.replace(/-->\|([^"\|\n]*[+&/<>,][^"\|\n]*)\|/g, '-->|"$1"|');
+    text = text.replace(/---\|([^"\|\n]*[+&/<>,][^"\|\n]*)\|/g, '---|"$1"|');
+    text = text.replace(/([a-zA-Z0-9_-]+)\[\(([^"\]\n]*[+&/<>,][^"\]\n]*)\)\]/g, '$1[("$2")]');
+    text = text.replace(/([a-zA-Z0-9_-]+)\[([^"\]\n]*[+&/<>,][^"\]\n]*)\]/g, '$1["$2"]');
+  }
+
+  // 3. State diagram cleanup (stateDiagram / stateDiagram-v2)
+  if (/^stateDiagram/i.test(text)) {
+    text = text.replace(/<->/g, 'qua lại');
+    text = text.replace(/\b([A-Z0-9]+)-([A-Z0-9]+)\b/g, '$1_$2');
+  }
+
+  return text;
+}
+
+function cleanMarkdownTags(mdText) {
+  if (!mdText) return '';
+  let t = String(mdText);
+  t = t.replace(/<\/?final_answer>/gi, '');
+  t = t.replace(/<think>[\s\S]*?<\/think>/gi, '');
+  return t.trim();
+}
+
+async function renderMarkdownWithMermaid(mdText) {
+  const container = document.getElementById('markdownContent');
+  if (!container) return;
+  const cleanMd = cleanMarkdownTags(mdText);
+  container.innerHTML = marked.parse(cleanMd || '');
+
+  if (typeof mermaid === 'undefined') return;
+
+  const blocks = container.querySelectorAll('pre code.language-mermaid');
+  if (!blocks || blocks.length === 0) return;
+
+  for (let i = 0; i < blocks.length; i++) {
+    const block = blocks[i];
+    const raw = block.textContent.trim();
+    const pre = block.parentElement;
+    const cleanCode = sanitizeMermaid(raw);
+    const chartId = 'mm_' + Math.random().toString(36).substring(2, 9);
+    const wrap = document.createElement('div');
+    wrap.className = 'mermaid-container';
+    pre.replaceWith(wrap);
+
+    try {
+      const { svg } = await mermaid.render(chartId, cleanCode);
+      wrap.innerHTML = svg;
+    } catch (err) {
+      console.warn('Mermaid render error:', err);
+      let fallbackSuccess = false;
+      if (/^graph\s+/i.test(cleanCode)) {
+        try {
+          const simpler = cleanCode.replace(/\[\("?(.*?)"?\)\]/g, '["$1"]').replace(/\|"?(.*?)"?\|/g, '');
+          const fId = 'fb_' + Math.random().toString(36).substring(2, 9);
+          const { svg: fbSvg } = await mermaid.render(fId, simpler);
+          wrap.innerHTML = fbSvg;
+          fallbackSuccess = true;
+        } catch (e2) {}
+      }
+      if (!fallbackSuccess) {
+        wrap.innerHTML = `
+          <div class="mermaid-fallback-box">
+            <div style="font-size:0.8rem; font-weight:600; color:var(--primary); margin-bottom:6px;">
+              <i class="fa-solid fa-diagram-project"></i> Sơ đồ luồng (Mermaid Code):
+            </div>
+            <pre style="background:#f9f9f9; padding:12px; border-radius:6px; font-size:0.78rem; text-align:left; overflow-x:auto; border:1px solid var(--border-subtle);"><code>${cleanCode}</code></pre>
+          </div>
+        `;
+      }
+    }
+  }
+
+  highlightCodeBlocks();
+}
+
+function highlightCodeBlocks() {
+  if (typeof hljs === 'undefined') return;
+  const container = document.getElementById('markdownContent');
+  if (!container) return;
+  const blocks = container.querySelectorAll('pre code');
+
+  blocks.forEach(block => {
+    if (block.classList.contains('language-mermaid')) return;
+
+    hljs.highlightElement(block);
+
+    const pre = block.parentElement;
+    if (pre && !pre.querySelector('.code-header-bar')) {
+      let lang = 'CODE';
+      block.classList.forEach(cls => {
+        if (cls.startsWith('language-')) {
+          lang = cls.replace('language-', '').toUpperCase();
+        }
+      });
+
+      const headerBar = document.createElement('div');
+      headerBar.className = 'code-header-bar';
+      headerBar.innerHTML = `
+        <span><i class="fa-solid fa-code"></i> ${lang}</span>
+        <button class="code-copy-btn" onclick="copyCode(this)"><i class="fa-regular fa-copy"></i> Sao chép</button>
+      `;
+      pre.insertBefore(headerBar, pre.firstChild);
+    }
+  });
+}
+
+function copyCode(btn) {
+  const pre = btn.closest('pre');
+  const code = pre ? pre.querySelector('code') : null;
+  if (code) {
+    navigator.clipboard.writeText(code.innerText).then(() => {
+      const orig = btn.innerHTML;
+      btn.innerHTML = `<i class="fa-solid fa-check"></i> Đã chép!`;
+      btn.style.color = 'var(--success)';
+      setTimeout(() => {
+        btn.innerHTML = orig;
+        btn.style.color = '';
+      }, 2000);
+    });
+  }
+}
+
+function showToast(title, message, type = 'info', duration = 4500) {
+  const container = document.getElementById('toastContainer');
+  if (!container) return;
+  const toast = document.createElement('div');
+  toast.className = `toast-card toast-${type}`;
+  
+  const iconMap = {
+    info: 'fa-circle-info',
+    success: 'fa-circle-check',
+    warning: 'fa-triangle-exclamation',
+    error: 'fa-circle-xmark'
+  };
+  
+  toast.innerHTML = `
+    <div class="toast-icon"><i class="fa-solid ${iconMap[type] || 'fa-info'}"></i></div>
+    <div class="toast-content">
+      <div class="toast-title">${title}</div>
+      <div class="toast-msg">${message}</div>
+    </div>
+  `;
+  container.appendChild(toast);
+
+  setTimeout(() => {
+    toast.classList.add('fade-out');
+    setTimeout(() => toast.remove(), 350);
+  }, duration);
+
+  if (window.Notification && Notification.permission === 'granted') {
+    try { new Notification(title, { body: message }); } catch (e) {}
+  }
+}
+
+let activityInterval = null;
+
+function updateActivityHud(act) {
+  if (!act) return;
+  const hud = document.getElementById('activityHud');
+  if (!hud) return;
+  if (act.active) {
+    hud.style.display = 'flex';
+    document.getElementById('hudTaskName').textContent = act.task_name || 'Đang thực thi...';
+    document.getElementById('hudPercent').textContent = `${act.percent || 0}%`;
+    document.getElementById('hudAgent').textContent = `${act.agent || 'AI'}:`;
+    document.getElementById('hudStepTitle').textContent = act.step_title || 'Đang xử lý...';
+    document.getElementById('hudProgressFill').style.width = `${act.percent || 0}%`;
+  } else {
+    if (hud.style.display === 'flex') {
+      document.getElementById('hudPercent').textContent = '100%';
+      document.getElementById('hudStepTitle').textContent = act.step_title || 'Hoàn tất!';
+      document.getElementById('hudProgressFill').style.width = '100%';
+      setTimeout(() => {
+        hud.style.display = 'none';
+      }, 3000);
+    }
+  }
+}
+
+function pollActivity() {
+  if (!currentProject) return;
+  fetch(`/api/projects/${currentProject.id}/activity`)
+    .then(r => r.json())
+    .then(act => {
+      updateActivityHud(act);
+    })
+    .catch(() => {});
+}
+
+function startActivityPolling() {
+  if (activityInterval) clearInterval(activityInterval);
+  pollActivity();
+  activityInterval = setInterval(pollActivity, 1200);
+}
+
+function stopActivityPolling() {
+  if (activityInterval) {
+    clearInterval(activityInterval);
+    activityInterval = null;
+  }
+  pollActivity();
+}
+
+async function withLoading(btn, loadingText, asyncFn) {
+  if (!btn) return asyncFn();
+  const origHtml = btn.innerHTML;
+  btn.disabled = true;
+  btn.classList.add('is-loading');
+  btn.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> ${loadingText}`;
+
+  showToast("Tác Vụ Bắt Đầu", loadingText, "info", 3000);
+  startActivityPolling();
+
+  try {
+    const result = await asyncFn();
+    showToast("Hoàn Tất Thành Công", "Dữ liệu và trạng thái đã được đồng bộ chuẩn mực!", "success", 4000);
+    return result;
+  } catch (err) {
+    console.error(err);
+    showToast("Có Lỗi Xảy Ra", err.message || "Tác vụ gặp sự cố, vui lòng thử lại.", "error", 5000);
+    throw err;
+  } finally {
+    btn.disabled = false;
+    btn.classList.remove('is-loading');
+    btn.innerHTML = origHtml;
+    stopActivityPolling();
+  }
+}
+
+function getActiveActorInfo() {
+  const sel = document.getElementById('activeRoleSelector');
+  const raw = (sel && sel.value) ? sel.value : 'Fox|CTO';
+  const [actor_name, actor_role] = raw.split('|');
+  return { actor_name: actor_name || 'Fox', actor_role: actor_role || 'CTO' };
+}
