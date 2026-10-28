@@ -488,6 +488,40 @@ async def export_rl_dataset(project_id: str):
         raise HTTPException(status_code=400, detail=str(e))
 
 
+@app.get("/api/projects/{project_id}/rl-trainer/status")
+async def get_rl_trainer_status(project_id: str):
+    try:
+        from app.rl_trainer import rl_trainer_engine
+        return rl_trainer_engine.get_trainer_status(project_id)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.post("/api/projects/{project_id}/rl-trainer/trigger")
+async def trigger_rl_trainer(project_id: str, payload: Optional[Dict[str, Any]] = None):
+    try:
+        from app.rl_trainer import rl_trainer_engine
+        p = payload or {}
+        return await rl_trainer_engine.trigger_training_job(
+            project_id=project_id,
+            total_epochs=int(p.get("epochs", 3)),
+            learning_rate=float(p.get("learning_rate", 5e-5)),
+            target_adapter_name=p.get("adapter_name")
+        )
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.post("/api/projects/{project_id}/rl-trainer/activate-adapter")
+async def activate_rl_adapter(project_id: str, payload: Dict[str, Any]):
+    try:
+        from app.rl_trainer import rl_trainer_engine
+        adapter_id = payload.get("adapter_id", "BASE_MODEL")
+        return rl_trainer_engine.activate_adapter(project_id, adapter_id)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
 @app.post("/api/projects/{project_id}/break-glass")
 async def break_glass(project_id: str, req: BreakGlassRequest):
     try:
