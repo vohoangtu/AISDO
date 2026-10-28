@@ -147,6 +147,7 @@ class ProjectStorage:
                 "ALTER TABLE wbs_tasks ADD COLUMN depends_on TEXT NOT NULL DEFAULT ''",
                 "ALTER TABLE wbs_tasks ADD COLUMN subsystem_id TEXT NOT NULL DEFAULT 'core'",
                 "ALTER TABLE wbs_tasks ADD COLUMN epic_id TEXT NOT NULL DEFAULT ''",
+                "ALTER TABLE wbs_tasks ADD COLUMN tdd_workflow TEXT NOT NULL DEFAULT 'two_agent'",
                 "ALTER TABLE subsystems ADD COLUMN repo_url TEXT NOT NULL DEFAULT ''"
             ):
                 try:
@@ -271,9 +272,10 @@ class ProjectStorage:
                 dep_on = t.get("depends_on") or ""
                 sub_id = t.get("subsystem_id") or "core"
                 ep_id = t.get("epic_id") or ""
+                tdd_wf = str(t.get("tdd_workflow") or "two_agent").lower()
                 conn.execute("""
-                    INSERT INTO wbs_tasks (project_id, task_id, title, module_name, assignee, priority, points, description, acceptance_criteria, status, sprint_version, action_type, depends_on, subsystem_id, epic_id, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    INSERT INTO wbs_tasks (project_id, task_id, title, module_name, assignee, priority, points, description, acceptance_criteria, status, sprint_version, action_type, depends_on, subsystem_id, epic_id, tdd_workflow, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(project_id, task_id) DO UPDATE SET
                         title=excluded.title,
                         module_name=excluded.module_name,
@@ -288,6 +290,7 @@ class ProjectStorage:
                         depends_on=CASE WHEN excluded.depends_on != '' THEN excluded.depends_on ELSE wbs_tasks.depends_on END,
                         subsystem_id=CASE WHEN excluded.subsystem_id != '' THEN excluded.subsystem_id ELSE wbs_tasks.subsystem_id END,
                         epic_id=CASE WHEN excluded.epic_id != '' THEN excluded.epic_id ELSE wbs_tasks.epic_id END,
+                        tdd_workflow=excluded.tdd_workflow,
                         updated_at=excluded.updated_at
                 """, (
                     project_id,
@@ -305,19 +308,21 @@ class ProjectStorage:
                     dep_on,
                     sub_id,
                     ep_id,
+                    tdd_wf,
                     now_iso
                 ))
 
     def upsert_single_wbs_task(self, project_id: str, task: Dict[str, Any]) -> Dict[str, Any]:
         now_iso = datetime.now().isoformat()
+        tdd_wf = str(task.get("tdd_workflow") or "two_agent").lower()
         with self._get_conn() as conn:
             conn.execute("""
                 INSERT INTO wbs_tasks (
                     project_id, task_id, title, module_name, assignee, priority, points,
                     description, acceptance_criteria, status, sprint_version, action_type,
-                    depends_on, source_file, test_file, loc, git_commit, subsystem_id, epic_id, updated_at
+                    depends_on, source_file, test_file, loc, git_commit, subsystem_id, epic_id, tdd_workflow, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(project_id, task_id) DO UPDATE SET
                     title=excluded.title,
                     module_name=excluded.module_name,
@@ -336,6 +341,7 @@ class ProjectStorage:
                     git_commit=CASE WHEN excluded.git_commit != '' THEN excluded.git_commit ELSE wbs_tasks.git_commit END,
                     subsystem_id=CASE WHEN excluded.subsystem_id != '' THEN excluded.subsystem_id ELSE wbs_tasks.subsystem_id END,
                     epic_id=CASE WHEN excluded.epic_id != '' THEN excluded.epic_id ELSE wbs_tasks.epic_id END,
+                    tdd_workflow=excluded.tdd_workflow,
                     updated_at=excluded.updated_at
             """, (
                 project_id,
@@ -357,6 +363,7 @@ class ProjectStorage:
                 task.get("git_commit", ""),
                 task.get("subsystem_id", "core"),
                 task.get("epic_id", ""),
+                tdd_wf,
                 now_iso
             ))
         return self.get_single_wbs_task(project_id, task["task_id"]) or task
@@ -364,7 +371,7 @@ class ProjectStorage:
     def get_single_wbs_task(self, project_id: str, task_id: str) -> Optional[Dict[str, Any]]:
         with self._get_conn() as conn:
             row = conn.execute(
-                "SELECT task_id, title, module_name, assignee, priority, points, description, acceptance_criteria, status, sprint_version, action_type, depends_on, source_file, test_file, loc, git_commit, subsystem_id, epic_id, updated_at FROM wbs_tasks WHERE project_id = ? AND task_id = ?",
+                "SELECT task_id, title, module_name, assignee, priority, points, description, acceptance_criteria, status, sprint_version, action_type, depends_on, source_file, test_file, loc, git_commit, subsystem_id, epic_id, tdd_workflow, updated_at FROM wbs_tasks WHERE project_id = ? AND task_id = ?",
                 (project_id, task_id)
             ).fetchone()
             return dict(row) if row else None
@@ -383,7 +390,7 @@ class ProjectStorage:
     def get_wbs_tasks(self, project_id: str) -> List[Dict[str, Any]]:
         with self._get_conn() as conn:
             rows = conn.execute(
-                "SELECT task_id, title, module_name, assignee, priority, points, description, acceptance_criteria, status, sprint_version, action_type, depends_on, source_file, test_file, loc, git_commit, subsystem_id, epic_id, updated_at FROM wbs_tasks WHERE project_id = ? ORDER BY task_id ASC",
+                "SELECT task_id, title, module_name, assignee, priority, points, description, acceptance_criteria, status, sprint_version, action_type, depends_on, source_file, test_file, loc, git_commit, subsystem_id, epic_id, tdd_workflow, updated_at FROM wbs_tasks WHERE project_id = ? ORDER BY task_id ASC",
                 (project_id,)
             ).fetchall()
             return [dict(r) for r in rows]

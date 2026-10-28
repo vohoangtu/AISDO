@@ -765,11 +765,14 @@
         const commitInfo = t.git_commit ? `#${t.git_commit}` : '';
         const depBadge = t.depends_on ? `<div style="font-size:0.72rem; color:#5c2d91; margin-top:2px;"><i class="fa-solid fa-diagram-next"></i> Phụ thuộc: <b>${t.depends_on}</b></div>` : '';
         const subBadge = t.subsystem_id ? `<span class="badge" style="background:#eef2ff; color:#3730a3; font-size:0.68rem; margin-right:4px; font-weight:700;">${String(t.subsystem_id).replace(/^sub_/, '').toUpperCase()}</span>` : '';
+        const tddBadge = (t.tdd_workflow || 'two_agent') === 'two_agent'
+          ? `<span class="badge" style="background:#e0f2fe; color:#0284c7; font-size:0.68rem; margin-left:4px;" title="Two-Agent TDD: Charlie (QA) viết Test trước, Alex (Dev) viết code pass test"><i class="fa-solid fa-flask"></i> Red&rarr;Green</span>`
+          : '';
         return `
           <tr>
             <td style="font-weight:700; white-space:nowrap;">${subBadge}${t.task_id}</td>
             <td style="white-space:nowrap;"><span class="badge badge-primary">${t.sprint_version || 'v1.0'}</span></td>
-            <td style="white-space:nowrap;"><span class="badge" style="${actBadgeStyle}">${actType}</span></td>
+            <td style="white-space:nowrap;"><span class="badge" style="${actBadgeStyle}">${actType}</span>${tddBadge}</td>
             <td>
               <div style="font-weight:600; color:var(--text-main);">${t.title}</div>
               <div style="font-size:0.76rem; color:var(--text-secondary); margin-top:2px;">${t.description || ''}</div>
@@ -862,22 +865,29 @@
               <h3 id="tskModalTitle" style="font-size:1.1rem; font-weight:600;"></h3>
               <button class="btn btn-secondary" onclick="document.getElementById('taskEditorModal').style.display='none'">Đóng</button>
             </div>
-            <div style="display:grid; grid-template-columns: 1fr 1fr 1fr; gap:10px;">
+            <div style="display:grid; grid-template-columns: 1fr 1fr 1.2fr 1.4fr; gap:10px;">
               <div class="form-group">
                 <label>Mã Task (Để trống = Tự sinh)</label>
                 <input type="text" id="tskIdInput" class="form-control" placeholder="VD: TSK-05">
               </div>
               <div class="form-group">
-                <label>Chu Kỳ Sprint / Phiên Bản</label>
+                <label>Chu Kỳ Sprint</label>
                 <input type="text" id="tskSprintInput" class="form-control" placeholder="VD: v1.1">
               </div>
               <div class="form-group">
-                <label>Loại Tác Vụ (Action Mode)</label>
+                <label>Loại Tác Vụ</label>
                 <select id="tskActionInput" class="form-control">
-                  <option value="CREATE">CREATE — Tạo module mới</option>
-                  <option value="MODIFY">MODIFY — Nâng cấp module đã có</option>
-                  <option value="BUGFIX">BUGFIX — Vá lỗi module đã có</option>
-                  <option value="REFACTOR">REFACTOR — Tối ưu hóa mã nguồn</option>
+                  <option value="CREATE">CREATE — Tạo mới</option>
+                  <option value="MODIFY">MODIFY — Nâng cấp</option>
+                  <option value="BUGFIX">BUGFIX — Vá lỗi</option>
+                  <option value="REFACTOR">REFACTOR — Tối ưu</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label>Quy Trình TDD</label>
+                <select id="tskTddWorkflowInput" class="form-control">
+                  <option value="two_agent">Two-Agent (Red &rarr; Green)</option>
+                  <option value="classic">Single-Pass (Đồng thời)</option>
                 </select>
               </div>
             </div>
@@ -939,6 +949,7 @@
       document.getElementById('tskIdInput').readOnly = !!existing;
       document.getElementById('tskSprintInput').value = existing ? (existing.sprint_version || 'v1.0') : (currentProject.release_version || 'v1.0');
       document.getElementById('tskActionInput').value = existing ? (existing.action_type || 'CREATE') : 'CREATE';
+      document.getElementById('tskTddWorkflowInput').value = existing ? (existing.tdd_workflow || 'two_agent') : 'two_agent';
       document.getElementById('tskTitleInput').value = existing ? (existing.title || '') : '';
       document.getElementById('tskModuleInput').value = existing ? (existing.module_name || '') : '';
       document.getElementById('tskDependsInput').value = existing ? (existing.depends_on || '') : '';
@@ -956,6 +967,7 @@
         task_id: document.getElementById('tskIdInput').value.trim(),
         sprint_version: document.getElementById('tskSprintInput').value.trim() || (currentProject.release_version || 'v1.0'),
         action_type: document.getElementById('tskActionInput').value,
+        tdd_workflow: document.getElementById('tskTddWorkflowInput').value,
         title: document.getElementById('tskTitleInput').value.trim(),
         module_name: document.getElementById('tskModuleInput').value.trim(),
         depends_on: document.getElementById('tskDependsInput').value.trim(),
