@@ -50,12 +50,23 @@ class ProjectStorage:
             print(f"[Storage] Repair warning: {e}")
 
     def _get_conn(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.db_path, timeout=30.0)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL;")
-        conn.execute("PRAGMA synchronous=NORMAL;")
-        conn.execute("PRAGMA foreign_keys=ON;")
-        return conn
+        try:
+            conn = sqlite3.connect(self.db_path, timeout=30.0)
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA journal_mode=WAL;")
+            conn.execute("PRAGMA synchronous=NORMAL;")
+            conn.execute("PRAGMA foreign_keys=ON;")
+            return conn
+        except (sqlite3.DatabaseError, sqlite3.OperationalError) as e:
+            print(f"[Storage] Runtime SQLite error caught ({e}). Triggering self-healing repair...")
+            self._verify_and_repair_db()
+            # Direct reconnect without recursing endlessly
+            conn = sqlite3.connect(self.db_path, timeout=30.0)
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA journal_mode=WAL;")
+            conn.execute("PRAGMA synchronous=NORMAL;")
+            conn.execute("PRAGMA foreign_keys=ON;")
+            return conn
 
     def _init_db(self):
         with self._get_conn() as conn:
