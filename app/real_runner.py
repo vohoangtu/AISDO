@@ -759,6 +759,23 @@ Các phân hệ chỉ giao tiếp qua các tệp hợp đồng tại thư mục 
         if not api_context:
             api_context = self.extract_workspace_api_summary(project_id, exclude_module=mod_name)
 
+        # ThinkRail Git Worktree Isolation
+        use_worktree = bool(task.get("use_worktree", True))
+        wt_info = {"is_worktree": False, "worktree_path": ws_path}
+        from app.worktree_manager import git_worktree_manager
+        if use_worktree and os.path.exists(os.path.join(ws_path, ".git")):
+            wt_res = git_worktree_manager.create_worktree(ws_path, task["task_id"])
+            if wt_res.get("success"):
+                wt_info = wt_res
+
+        active_ws = wt_info["worktree_path"]
+        src_file = os.path.join(active_ws, "src", f"{mod_name}.py")
+        base_leaf = mod_name.split("/")[-1]
+        test_filename = f"test_{base_leaf}.py"
+        test_file = os.path.join(active_ws, "tests", test_filename)
+        os.makedirs(os.path.dirname(src_file), exist_ok=True)
+        os.makedirs(os.path.dirname(test_file), exist_ok=True)
+
         tdd_workflow = str(task.get("tdd_workflow") or "two_agent").lower()
         if tdd_workflow == "two_agent":
             # Phase 1: Charlie (QA Lead) crafts rigorous unit tests (Red Phase)
@@ -815,7 +832,7 @@ Các phân hệ chỉ giao tiếp qua các tệp hợp đồng tại thư mục 
             f.write(test_code)
 
         # Verify module test immediately; if it fails, self-heal once right here
-        single_test = self.run_single_test_file(project_id, test_filename)
+        single_test = self.run_single_test_file(project_id, test_filename, custom_ws_path=active_ws)
         healed = False
         if not single_test["passed"]:
             fixed_src, fixed_tst = await dev_agent.fix_module_with_traceback(
@@ -829,7 +846,7 @@ Các phân hệ chỉ giao tiếp qua các tệp hợp đồng tại thư mục 
                 f.write(fixed_src)
             with open(test_file, "w", encoding="utf-8") as f:
                 f.write(fixed_tst)
-            single_test = self.run_single_test_file(project_id, test_filename)
+            single_test = self.run_single_test_file(project_id, test_filename, custom_ws_path=active_ws)
             if not single_test["passed"] and not strict_production_mode:
                 # Only use fallback template when strict_production_mode is False
                 fb_src, fb_tst = dev_agent._deterministic_domain_module(
@@ -839,7 +856,7 @@ Các phân hệ chỉ giao tiếp qua các tệp hợp đồng tại thư mục 
                     f.write(fb_src)
                 with open(test_file, "w", encoding="utf-8") as f:
                     f.write(fb_tst)
-                single_test = self.run_single_test_file(project_id, test_filename)
+                single_test = self.run_single_test_file(project_id, test_filename, custom_ws_path=active_ws)
             with open(src_file, "r", encoding="utf-8") as f:
                 src_code = f.read()
             healed = True
@@ -865,24 +882,38 @@ Các phân hệ chỉ giao tiếp qua các tệp hợp đồng tại thư mục 
 
         loc = len(src_code.splitlines())
         commit_prefix = "fix" if action_type == "BUGFIX" else ("refactor" if action_type == "REFACTOR" else "feat")
-        commit_sha = self.commit_workspace(
-            project_id,
-            f"{commit_prefix}({mod_name}): [{action_type}] {task['task_id']} - {task['title']}"
-        )
+        commit_msg = f"{commit_prefix}({mod_name}): [{action_type}] {task['task_id']} - {task['title']}"
+
+        if wt_info.get("is_worktree") and single_test["passed"]:
+            git_worktree_manager.commit_worktree(active_ws, commit_msg)
+            merge_res = git_worktree_manager.merge_and_remove_worktree(ws_path, task["task_id"])
+            commit_sha = merge_res.get("head_sha") or "HEAD"
+        elif wt_info.get("is_worktree"):
+            git_worktree_manager.remove_worktree(ws_path, task["task_id"])
+            commit_sha = "NONE"
+        else:
+            commit_sha = self.commit_workspace(
+                project_id,
+                commit_msg
+            )
         if update_codemap:
             self.generate_workspace_codemap(project_id, project_name)
+
+        final_src_file = os.path.join(ws_path, "src", f"{mod_name}.py")
+        final_test_file = os.path.join(ws_path, "tests", test_filename)
 
         return {
             "status": "VERIFIED" if single_test["passed"] else "FAILED",
             "developer": "Alex (Senior Dev)",
             "qa_lead": "Charlie (QA Lead)",
             "tdd_workflow": tdd_workflow,
+            "worktree_isolated": wt_info.get("is_worktree", False),
             "task_id": task["task_id"],
             "task_name": task["title"],
             "module_name": mod_name,
             "action_type": action_type,
-            "source_file": src_file,
-            "test_file": test_file,
+            "source_file": final_src_file,
+            "test_file": final_test_file,
             "lines_of_code": loc,
             "llm_generated": llm_generated,
             "self_healed": healed,
@@ -1051,8 +1082,8 @@ Các phân hệ chỉ giao tiếp qua các tệp hợp đồng tại thư mục 
             cmd = [sys.executable, "-m", "unittest", "discover", "-s", "tests", "-p", "test_*.py", "-v"]
         return {"runtime": "python", "cmd": cmd, "env": env}
 
-    def run_single_test_file(self, project_id: str, test_filename: str) -> Dict[str, Any]:
-        ws_path = self.get_workspace_path(project_id)
+    def run_single_test_file(self, project_id: str, test_filename: str, custom_ws_path: str = "") -> Dict[str, Any]:
+        ws_path = custom_ws_path or self.get_workspace_path(project_id)
         runner_cfg = self.detect_runtime_and_test_runner(ws_path, test_filename=test_filename)
         proc = subprocess.run(
             runner_cfg["cmd"],

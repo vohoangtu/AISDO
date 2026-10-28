@@ -240,6 +240,30 @@ async def get_project_topology(project_id: str):
         raise HTTPException(status_code=400, detail=str(e))
 
 
+@app.get("/api/projects/{project_id}/spec-graph")
+async def get_project_spec_graph(project_id: str):
+    try:
+        from app.spec_graph import spec_graph_engine
+        return spec_graph_engine.build_project_spec_graph(project_id)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.post("/api/projects/{project_id}/spec-refinements")
+async def propose_spec_refinement(project_id: str, payload: Dict[str, Any]):
+    try:
+        from app.spec_graph import spec_graph_engine
+        return spec_graph_engine.propose_spec_refinement(
+            project_id=project_id,
+            task_id=payload.get("task_id", "GENERAL"),
+            proposal_title=payload.get("proposal_title", "Đề xuất cập nhật đặc tả"),
+            details=payload.get("details", ""),
+            author=payload.get("author", "Charlie (QA Lead)")
+        )
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
 @app.get("/api/projects/{project_id}/ast/symbols")
 async def get_project_ast_symbols(project_id: str):
     from app.ast_indexer import ast_symbol_indexer
