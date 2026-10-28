@@ -13,3 +13,4 @@ workspaces/*__repos/
 workspaces/*__monorepo/
 
 *.db.corrupt.*
+data/backups/
