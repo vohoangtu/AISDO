@@ -19,8 +19,35 @@ class ProjectStorage:
         self.db_path = db_path
         self.json_path = json_path
         os.makedirs(os.path.dirname(self.db_path), exist_ok=True)
+        self._verify_and_repair_db()
         self._init_db()
         self._migrate_from_json_if_needed()
+
+    def _verify_and_repair_db(self):
+        """Self-healing SQLite engine: Validates database page integrity and restores from projects.json if corrupted."""
+        if not os.path.exists(self.db_path):
+            return
+        try:
+            conn = sqlite3.connect(self.db_path, timeout=5.0)
+            res = conn.execute("PRAGMA quick_check;").fetchone()
+            conn.close()
+            if res and res[0] == "ok":
+                return
+        except Exception:
+            pass
+
+        import shutil, time
+        ts = int(time.time())
+        corrupt_backup = f"{self.db_path}.corrupt.{ts}"
+        try:
+            shutil.move(self.db_path, corrupt_backup)
+            for ext in ("-wal", "-shm"):
+                wal_f = self.db_path + ext
+                if os.path.exists(wal_f):
+                    os.remove(wal_f)
+            print(f"[Storage] Corrupted SQLite DB detected and quarantined to {corrupt_backup}. Rebuilt cleanly from JSON.")
+        except Exception as e:
+            print(f"[Storage] Repair warning: {e}")
 
     def _get_conn(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.db_path, timeout=30.0)
