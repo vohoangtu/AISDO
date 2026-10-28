@@ -53,11 +53,15 @@ class AgentTrajectory:
         }
 
 
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DEFAULT_WORKSPACES_DIR = os.path.join(BASE_DIR, "workspaces")
+
+
 class TrajectoryExporter:
     """Quản lý và xuất dữ liệu quỹ đạo hành vi (Trajectories) của Agent."""
 
-    def __init__(self, base_workspaces_dir: str = "/home/fox/orca/AISDO/workspaces"):
-        self.base_dir = base_workspaces_dir
+    def __init__(self, base_workspaces_dir: Optional[str] = None):
+        self.base_dir = base_workspaces_dir or DEFAULT_WORKSPACES_DIR
 
     def _get_storage_dir(self, project_id: str) -> str:
         d = os.path.join(self.base_dir, project_id, "trajectories")

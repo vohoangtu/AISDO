@@ -1,12 +1,13 @@
 import os
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel
 from typing import Dict, Any, Optional, List
 
 from app.storage import project_storage
 from app.orchestrator import orchestrator, activity_tracker
+from app.live_stream import live_stream
 from app.real_runner import real_runner, RELEASES_ROOT
 from app.templates import STAGE_SECTIONS
 
@@ -37,6 +38,7 @@ class GateDecisionRequest(BaseModel):
     actor_name: Optional[str] = "Fox"
     actor_role: Optional[str] = "CTO"
     gate_pin: Optional[str] = "2026"
+    totp_code: Optional[str] = None
 
 
 class ProjectSettingsPayload(BaseModel):
@@ -311,7 +313,8 @@ async def decide_gate(project_id: str, gate_key: str, req: GateDecisionRequest):
             signature_ref=req.signature_ref or "",
             actor_name=req.actor_name or "Fox",
             actor_role=req.actor_role or "CTO",
-            gate_pin=req.gate_pin or "2026"
+            gate_pin=req.gate_pin or "2026",
+            totp_code=req.totp_code or ""
         )
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -488,6 +491,32 @@ async def get_activity(project_id: str):
     return activity_tracker.get(project_id)
 
 
+@app.get("/api/projects/{project_id}/stream")
+async def stream_project_events(project_id: str, request: Request):
+    """Server-Sent Events (SSE) stream for real-time activity, logs, and stage transitions."""
+    return StreamingResponse(
+        live_stream.event_generator(project_id, request),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache, no-transform",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no"
+        }
+    )
+
+
+@app.get("/api/projects/{project_id}/compliance-pack")
+async def get_compliance_pack(project_id: str, format: str = "json"):
+    """Xuất bộ hồ sơ kiểm toán và nghiệm thu tuân thủ chuẩn Enterprise (Compliance Pack)."""
+    try:
+        data = orchestrator.export_compliance_dossier(project_id)
+        if format.lower() in ("markdown", "md"):
+            return PlainTextResponse(data["markdown"], media_type="text/markdown")
+        return data
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
 @app.get("/api/projects/{project_id}/workspace")
 async def get_workspace_overview(project_id: str):
     return real_runner.list_workspace_files(project_id)
@@ -519,6 +548,30 @@ async def run_stage_stress_test(project_id: str, stage_id: int):
         return await orchestrator.stress_test_stage(project_id, stage_id)
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.post("/api/projects/{project_id}/stages/{stage_id}/debate")
+async def run_stage_multi_agent_debate(project_id: str, stage_id: int):
+    """Kích hoạt phiên Tranh biện Kỹ thuật Đa tác nhân (Bob vs Charlie vs Alex) cho giai đoạn."""
+    try:
+        return await orchestrator.debate_stage(project_id, stage_id)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.get("/api/auth/totp/setup")
+async def get_totp_setup():
+    """Lấy thông tin cấu hình 2FA TOTP cho Human Approver (Fox CTO)."""
+    from app.totp import get_totp_token
+    totp_secret = os.getenv("AISDO_TOTP_SECRET", "JBSWY3DPEHPK3PXP")
+    current_code = get_totp_token(totp_secret)
+    return {
+        "issuer": "AISDO Enterprise",
+        "account": "fox@nextech.corp",
+        "secret": totp_secret,
+        "current_code": current_code,
+        "step_seconds": 30
+    }
 
 
 @app.get("/api/projects/{project_id}/traceability")

@@ -1,0 +1,19 @@
+version: '3.8'
+
+services:
+  aisdo:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: aisdo-enterprise
+    restart: unless-stopped
+    ports:
+      - "8900:8900"
+    environment:
+      - PORT=8900
+      - HOST=0.0.0.0
+      - AISDO_SIGNING_SECRET=${AISDO_SIGNING_SECRET:-aisdo-enterprise-hmac-key-fox-2026}
+    volumes:
+      - ./data:/app/data
+      - ./workspaces:/app/workspaces
+      - ./releases:/app/releases

@@ -823,6 +823,25 @@ Các phân hệ chỉ giao tiếp qua các tệp hợp đồng tại thư mục 
                 src_code = f.read()
             healed = True
 
+            # Record Self-Healing repair trajectory for RL Fine-Tuning
+            try:
+                from app.trajectory_exporter import trajectory_exporter
+                trajectory_exporter.record_trajectory(
+                    project_id=project_id,
+                    task=task,
+                    prompt=f"Self-heal module {mod_name} with test failure:\n{single_test.get('output_log', '')[:400]}",
+                    generated_source=src_code,
+                    generated_test=test_code,
+                    reward_breakdown={
+                        "total_reward": 0.95 if single_test["passed"] else 0.45,
+                        "verdict": "OPTIMAL" if single_test["passed"] else "SUBOPTIMAL",
+                        "components": {"unit_test": 1.0 if single_test["passed"] else 0.0},
+                        "penalties": [] if single_test["passed"] else ["SELF_HEAL_INCOMPLETE"]
+                    }
+                )
+            except Exception:
+                pass
+
         loc = len(src_code.splitlines())
         commit_prefix = "fix" if action_type == "BUGFIX" else ("refactor" if action_type == "REFACTOR" else "feat")
         commit_sha = self.commit_workspace(
@@ -1306,7 +1325,7 @@ volumes:
 
         # Git commit artifacts
         self._run_git(ws_path, ["add", "Dockerfile", "docker-compose.yml"])
-        self._run_git(ws_path, ["commit", "-m", f"chore(devops): Dave auto-generated Dockerfile & docker-compose for {version if 'version' in locals() else 'release'}"])
+        self._run_git(ws_path, ["commit", "-m", f"chore(devops): Dave auto-generated Dockerfile & docker-compose for {project_id}"])
 
         return {
             "dockerfile": dockerfile_path,
