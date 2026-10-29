@@ -1,4 +1,5 @@
 import os
+import re
 import json
 import sqlite3
 import hashlib
@@ -141,6 +142,50 @@ class ProjectStorage:
 
                 CREATE INDEX IF NOT EXISTS idx_subsystems_proj ON subsystems(project_id);
                 CREATE INDEX IF NOT EXISTS idx_contracts_proj ON contracts(project_id);
+
+                CREATE TABLE IF NOT EXISTS agent_memories (
+                    id TEXT PRIMARY KEY,
+                    bank_id TEXT NOT NULL DEFAULT 'global',
+                    project_id TEXT NOT NULL DEFAULT '',
+                    agent_role TEXT NOT NULL DEFAULT '',
+                    memory_type TEXT NOT NULL DEFAULT 'WORLD_FACT',
+                    title TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    tags TEXT NOT NULL DEFAULT '[]',
+                    metadata_json TEXT NOT NULL DEFAULT '{}',
+                    confidence REAL NOT NULL DEFAULT 1.0,
+                    is_active INTEGER NOT NULL DEFAULT 1,
+                    invalidation_reason TEXT NOT NULL DEFAULT '',
+                    consolidated_into TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_memories_bank ON agent_memories(bank_id, memory_type, is_active);
+                CREATE INDEX IF NOT EXISTS idx_memories_proj ON agent_memories(project_id);
+
+                CREATE VIRTUAL TABLE IF NOT EXISTS agent_memories_fts USING fts5(
+                    id UNINDEXED,
+                    bank_id,
+                    title,
+                    content,
+                    tags
+                );
+
+                CREATE TRIGGER IF NOT EXISTS trg_agent_memories_ai AFTER INSERT ON agent_memories BEGIN
+                    INSERT INTO agent_memories_fts(id, bank_id, title, content, tags)
+                    VALUES (new.id, new.bank_id, new.title, new.content, new.tags);
+                END;
+
+                CREATE TRIGGER IF NOT EXISTS trg_agent_memories_ad AFTER DELETE ON agent_memories BEGIN
+                    DELETE FROM agent_memories_fts WHERE id = old.id;
+                END;
+
+                CREATE TRIGGER IF NOT EXISTS trg_agent_memories_au AFTER UPDATE ON agent_memories BEGIN
+                    DELETE FROM agent_memories_fts WHERE id = old.id;
+                    INSERT INTO agent_memories_fts(id, bank_id, title, content, tags)
+                    VALUES (new.id, new.bank_id, new.title, new.content, new.tags);
+                END;
             """)
             try:
                 conn.execute("ALTER TABLE wbs_tasks ADD COLUMN sprint_version TEXT NOT NULL DEFAULT 'v1.0'")
@@ -159,7 +204,8 @@ class ProjectStorage:
                 "ALTER TABLE wbs_tasks ADD COLUMN subsystem_id TEXT NOT NULL DEFAULT 'core'",
                 "ALTER TABLE wbs_tasks ADD COLUMN epic_id TEXT NOT NULL DEFAULT ''",
                 "ALTER TABLE wbs_tasks ADD COLUMN tdd_workflow TEXT NOT NULL DEFAULT 'two_agent'",
-                "ALTER TABLE subsystems ADD COLUMN repo_url TEXT NOT NULL DEFAULT ''"
+                "ALTER TABLE subsystems ADD COLUMN repo_url TEXT NOT NULL DEFAULT ''",
+                "ALTER TABLE agent_memories ADD COLUMN consolidated_into TEXT NOT NULL DEFAULT ''"
             ):
                 try:
                     conn.execute(col_ddl)
@@ -590,6 +636,261 @@ class ProjectStorage:
 
         self._write_json_snapshot()
         return {"deleted": deleted, "project_id": project_id, "workspace_trashed": trashed_ws}
+
+    # =========================================================================
+    # COGNITIVE MEMORY (HINDSIGHT-INSPIRED 4-TIER ARCHITECTURE)
+    # =========================================================================
+
+    def upsert_memory(self, memory: Dict[str, Any]) -> Dict[str, Any]:
+        """Stores or updates a cognitive memory item in SQLite and syncs to FTS5."""
+        now_iso = datetime.now().isoformat()
+        mem_id = memory.get("id") or f"mem_{hashlib.sha256((memory.get('title', '') + now_iso).encode('utf-8')).hexdigest()[:12]}"
+        bank_id = memory.get("bank_id", "global")
+        project_id = memory.get("project_id", "")
+        agent_role = memory.get("agent_role", "")
+        memory_type = memory.get("memory_type", "WORLD_FACT")
+        title = memory.get("title", "").strip()
+        content = memory.get("content", "").strip()
+        tags_raw = memory.get("tags", [])
+        tags_str = json.dumps(tags_raw if isinstance(tags_raw, list) else [str(tags_raw)], ensure_ascii=False)
+        metadata_raw = memory.get("metadata", {})
+        metadata_str = json.dumps(metadata_raw if isinstance(metadata_raw, dict) else {}, ensure_ascii=False)
+        confidence = float(memory.get("confidence", 1.0))
+        is_active = 1 if memory.get("is_active", True) else 0
+        invalidation_reason = memory.get("invalidation_reason", "")
+        consolidated_into = memory.get("consolidated_into", "")
+        created_at = memory.get("created_at", now_iso)
+        updated_at = now_iso
+
+        with self._get_conn() as conn:
+            conn.execute("""
+                INSERT INTO agent_memories (
+                    id, bank_id, project_id, agent_role, memory_type,
+                    title, content, tags, metadata_json, confidence,
+                    is_active, invalidation_reason, consolidated_into, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    bank_id = excluded.bank_id,
+                    project_id = excluded.project_id,
+                    agent_role = excluded.agent_role,
+                    memory_type = excluded.memory_type,
+                    title = excluded.title,
+                    content = excluded.content,
+                    tags = excluded.tags,
+                    metadata_json = excluded.metadata_json,
+                    confidence = excluded.confidence,
+                    is_active = excluded.is_active,
+                    invalidation_reason = excluded.invalidation_reason,
+                    consolidated_into = excluded.consolidated_into,
+                    updated_at = excluded.updated_at
+            """, (
+                mem_id, bank_id, project_id, agent_role, memory_type,
+                title, content, tags_str, metadata_str, confidence,
+                is_active, invalidation_reason, consolidated_into, created_at, updated_at
+            ))
+
+        return {
+            "id": mem_id,
+            "bank_id": bank_id,
+            "project_id": project_id,
+            "agent_role": agent_role,
+            "memory_type": memory_type,
+            "title": title,
+            "content": content,
+            "tags": json.loads(tags_str),
+            "metadata": json.loads(metadata_str),
+            "confidence": confidence,
+            "is_active": bool(is_active),
+            "invalidation_reason": invalidation_reason,
+            "consolidated_into": consolidated_into,
+            "created_at": created_at,
+            "updated_at": updated_at
+        }
+
+    def get_memory(self, memory_id: str) -> Optional[Dict[str, Any]]:
+        with self._get_conn() as conn:
+            row = conn.execute("SELECT * FROM agent_memories WHERE id = ?", (memory_id,)).fetchone()
+            if not row:
+                return None
+            d = dict(row)
+            try:
+                d["tags"] = json.loads(d["tags"])
+            except Exception:
+                d["tags"] = []
+            try:
+                d["metadata"] = json.loads(d["metadata_json"])
+            except Exception:
+                d["metadata"] = {}
+            d["is_active"] = bool(d["is_active"])
+            return d
+
+    def search_memories(
+        self,
+        bank_id: Optional[str] = None,
+        query: str = "",
+        memory_type: Optional[str] = None,
+        agent_role: Optional[str] = None,
+        limit: int = 5,
+        only_active: bool = True
+    ) -> List[Dict[str, Any]]:
+        """Fast hybrid search: Uses SQLite FTS5 for lexical matching with fallback to LIKE query."""
+        clean_q = (query or "").strip()
+        results: List[Dict[str, Any]] = []
+
+        with self._get_conn() as conn:
+            if clean_q:
+                # Sanitize query for FTS5 (strip punctuation/boolean operators)
+                sanitized_terms = re.findall(r"\w+", clean_q, re.UNICODE)
+                fts_expr = " OR ".join(sanitized_terms) if sanitized_terms else ""
+                if fts_expr:
+                    sql = """
+                        SELECT m.*, fts.rank
+                        FROM agent_memories m
+                        JOIN agent_memories_fts fts ON m.id = fts.id
+                        WHERE agent_memories_fts MATCH ?
+                    """
+                    params: List[Any] = [fts_expr]
+                    if only_active:
+                        sql += " AND m.is_active = 1"
+                    if bank_id:
+                        sql += " AND m.bank_id = ?"
+                        params.append(bank_id)
+                    if memory_type:
+                        sql += " AND m.memory_type = ?"
+                        params.append(memory_type)
+                    if agent_role:
+                        sql += " AND m.agent_role = ?"
+                        params.append(agent_role)
+                    sql += " ORDER BY fts.rank ASC, m.confidence DESC, m.updated_at DESC LIMIT ?"
+                    params.append(limit)
+
+                    try:
+                        rows = conn.execute(sql, params).fetchall()
+                        for r in rows:
+                            d = dict(r)
+                            try:
+                                d["tags"] = json.loads(d["tags"])
+                            except Exception:
+                                d["tags"] = []
+                            try:
+                                d["metadata"] = json.loads(d["metadata_json"])
+                            except Exception:
+                                d["metadata"] = {}
+                            d["is_active"] = bool(d["is_active"])
+                            results.append(d)
+                    except sqlite3.OperationalError:
+                        results = []
+
+            # Fallback or empty query
+            if not results:
+                sql = "SELECT * FROM agent_memories WHERE 1=1"
+                params = []
+                if only_active:
+                    sql += " AND is_active = 1"
+                if bank_id:
+                    sql += " AND bank_id = ?"
+                    params.append(bank_id)
+                if memory_type:
+                    sql += " AND memory_type = ?"
+                    params.append(memory_type)
+                if agent_role:
+                    sql += " AND agent_role = ?"
+                    params.append(agent_role)
+                if clean_q:
+                    sql += " AND (title LIKE ? OR content LIKE ?)"
+                    params.extend([f"%{clean_q}%", f"%{clean_q}%"])
+                sql += " ORDER BY confidence DESC, updated_at DESC LIMIT ?"
+                params.append(limit)
+                rows = conn.execute(sql, params).fetchall()
+                for r in rows:
+                    d = dict(r)
+                    try:
+                        d["tags"] = json.loads(d["tags"])
+                    except Exception:
+                        d["tags"] = []
+                    try:
+                        d["metadata"] = json.loads(d["metadata_json"])
+                    except Exception:
+                        d["metadata"] = {}
+                    d["is_active"] = bool(d["is_active"])
+                    results.append(d)
+
+        return results
+
+    def list_memories(
+        self,
+        bank_id: Optional[str] = None,
+        memory_type: Optional[str] = None,
+        project_id: Optional[str] = None,
+        limit: int = 50,
+        only_active: bool = True
+    ) -> List[Dict[str, Any]]:
+        with self._get_conn() as conn:
+            sql = "SELECT * FROM agent_memories WHERE 1=1"
+            params: List[Any] = []
+            if only_active:
+                sql += " AND is_active = 1"
+            if bank_id:
+                sql += " AND bank_id = ?"
+                params.append(bank_id)
+            if memory_type:
+                sql += " AND memory_type = ?"
+                params.append(memory_type)
+            if project_id:
+                sql += " AND project_id = ?"
+                params.append(project_id)
+            sql += " ORDER BY updated_at DESC LIMIT ?"
+            params.append(limit)
+            rows = conn.execute(sql, params).fetchall()
+            out = []
+            for r in rows:
+                d = dict(r)
+                try:
+                    d["tags"] = json.loads(d["tags"])
+                except Exception:
+                    d["tags"] = []
+                try:
+                    d["metadata"] = json.loads(d["metadata_json"])
+                except Exception:
+                    d["metadata"] = {}
+                d["is_active"] = bool(d["is_active"])
+                out.append(d)
+            return out
+
+    def invalidate_memory(self, memory_id: str, reason: str = "") -> bool:
+        """Belief update: Marks an older memory as superseded/invalidated due to contradiction."""
+        now_iso = datetime.now().isoformat()
+        with self._get_conn() as conn:
+            cur = conn.execute("""
+                UPDATE agent_memories
+                SET is_active = 0, invalidation_reason = ?, updated_at = ?
+                WHERE id = ?
+            """, (reason, now_iso, memory_id))
+            return cur.rowcount > 0
+
+    def delete_memory(self, memory_id: str) -> bool:
+        with self._get_conn() as conn:
+            cur = conn.execute("DELETE FROM agent_memories WHERE id = ?", (memory_id,))
+            return cur.rowcount > 0
+
+    def list_memory_banks(self) -> List[Dict[str, Any]]:
+        """Summarizes distinct memory banks and their statistics."""
+        with self._get_conn() as conn:
+            rows = conn.execute("""
+                SELECT
+                    bank_id,
+                    COUNT(*) as total_count,
+                    SUM(CASE WHEN is_active = 1 THEN 1 ELSE 0 END) as active_count,
+                    SUM(CASE WHEN memory_type = 'WORLD_FACT' THEN 1 ELSE 0 END) as world_facts,
+                    SUM(CASE WHEN memory_type = 'EXPERIENCE' THEN 1 ELSE 0 END) as experiences,
+                    SUM(CASE WHEN memory_type = 'OBSERVATION' THEN 1 ELSE 0 END) as observations,
+                    SUM(CASE WHEN memory_type = 'MENTAL_MODEL' THEN 1 ELSE 0 END) as mental_models,
+                    MAX(updated_at) as last_updated
+                FROM agent_memories
+                GROUP BY bank_id
+                ORDER BY total_count DESC
+            """).fetchall()
+            return [dict(r) for r in rows]
 
 
 project_storage = ProjectStorage()

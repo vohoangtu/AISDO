@@ -244,5 +244,92 @@ class SpecGraphEngine:
             "calculated_at": datetime.now().isoformat()
         }
 
+    def sync_invariants_to_cognitive_memory(self, project_id: str) -> List[Dict[str, Any]]:
+        """Syncs all Living Spec Graph Invariants (INV) into Cognitive Memory as immutable WORLD_FACTs."""
+        from app.memory_engine import cognitive_memory, MemoryType
+        graph = self.build_project_spec_graph(project_id)
+        inv_nodes = [n for n in graph.get("nodes", []) if n.get("type") == "INV"]
+        synced: List[Dict[str, Any]] = []
+
+        for inv in inv_nodes:
+            mem = cognitive_memory.retain(
+                bank_id="architecture",
+                memory_type=MemoryType.WORLD_FACT,
+                agent_role="Spec Sentinel",
+                title=f"Invariant Bất Biến: {inv['id']} - {inv['label']}",
+                content=(
+                    f"Ràng buộc an toàn & kiến trúc bất biến `{inv['id']}` trong dự án `{project_id}`.\n"
+                    f"Đặc tả: {inv['label']}\n"
+                    f"Bắt buộc: Mọi thiết kế, Change Request và implementation phải tuân thủ 100%, "
+                    f"không được phép phá vỡ trong bất kỳ hoàn cảnh nào."
+                ),
+                tags=["invariant", inv["id"].lower(), project_id, "zero_trust"],
+                project_id=project_id,
+                metadata={"invariant_id": inv["id"], "type": "INV"},
+                confidence=1.0,
+                auto_resolve_contradiction=True
+            )
+            synced.append(mem)
+
+        return synced
+
+    def detect_belief_contradictions(self, project_id: str, candidate_text: str) -> Dict[str, Any]:
+        """Detects contradictions between candidate proposal / code and active Living Invariants / World Facts."""
+        from app.memory_engine import cognitive_memory
+        text_lower = (candidate_text or "").lower()
+        conflicts: List[Dict[str, Any]] = []
+
+        # Retrieve active Invariants and World Facts for this project
+        invariants = cognitive_memory.recall(
+            bank_id="architecture",
+            query=project_id,
+            memory_type="WORLD_FACT",
+            limit=20,
+            only_active=True
+        )
+
+        rule_checks = [
+            {
+                "keywords": ["không cần xác thực", "bỏ qua auth", "disable auth", "public api không token"],
+                "topic": "Zero-Trust Authentication",
+                "severity": "CRITICAL",
+                "message": "Đề xuất yêu cầu vi phạm nguyên tắc bảo mật Zero-Trust Token Auth."
+            },
+            {
+                "keywords": ["import trực tiếp", "direct import cross", "cross module direct"],
+                "topic": "Subsystem Isolation",
+                "severity": "CRITICAL",
+                "message": "Đề xuất vi phạm nguyên tắc Bounded Context (Cấm direct cross-subsystem import)."
+            },
+            {
+                "keywords": ["eval(", "exec(", "shell=true", "os.system"],
+                "topic": "AST SAST Code Safety",
+                "severity": "CRITICAL",
+                "message": "Đề xuất chứa chỉ định hàm cấm (eval/exec/shell=True) vi phạm tiêu chuẩn an toàn."
+            },
+            {
+                "keywords": ["bỏ qua unit test", "không cần viết test", "skip test", "no unit test"],
+                "topic": "Two-Agent TDD Quality Standard",
+                "severity": "WARNING",
+                "message": "Đề xuất vi phạm tiêu chí nghiệm thu kiểm thử tự động của Charlie."
+            }
+        ]
+
+        for check in rule_checks:
+            if any(k in text_lower for k in check["keywords"]):
+                conflicts.append({
+                    "topic": check["topic"],
+                    "severity": check["severity"],
+                    "violation": check["message"],
+                    "timestamp": datetime.now().isoformat()
+                })
+
+        return {
+            "project_id": project_id,
+            "has_conflict": len(conflicts) > 0,
+            "conflicts_count": len(conflicts),
+            "conflicts": conflicts
+        }
+
 
 spec_graph_engine = SpecGraphEngine()

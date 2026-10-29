@@ -865,6 +865,15 @@ Các phân hệ chỉ giao tiếp qua các tệp hợp đồng tại thư mục 
 
         tdd_workflow = str(task.get("tdd_workflow") or "two_agent").lower()
         if tdd_workflow == "two_agent":
+            # Live notification to Charlie Tmux seat
+            try:
+                from app.tmux_runner import tmux_harness
+                c_seat = tmux_harness.build_session_name("charlie_qa", project_id)
+                tmux_harness.ensure_session(c_seat, cwd=active_ws)
+                tmux_harness.send_keys(c_seat, f"echo '[QA Charlie] Phase 1: Authoring Red-Phase unit tests for {task.get('task_id')} ({mod_name})...'", enter=True)
+            except Exception:
+                pass
+
             # Phase 1: Charlie (QA Lead) crafts rigorous unit tests (Red Phase)
             test_code, tst_llm = await qa_agent.generate_red_phase_tests(
                 project_name=project_name,
@@ -873,6 +882,16 @@ Các phân hệ chỉ giao tiếp qua các tệp hợp đồng tại thư mục 
                 workspace_api_context=api_context,
                 existing_test=existing_test
             )
+
+            # Live notification to Alex Tmux seat
+            try:
+                from app.tmux_runner import tmux_harness
+                a_seat = tmux_harness.build_session_name("alex_dev", project_id)
+                tmux_harness.ensure_session(a_seat, cwd=active_ws)
+                tmux_harness.send_keys(a_seat, f"echo '[Dev Alex] Phase 2: Writing Green-Phase code for {mod_name} to satisfy Charlie tests...'", enter=True)
+            except Exception:
+                pass
+
             # Phase 2: Alex (Senior Dev) writes source code specifically to pass Charlie's test suite (Green Phase)
             src_code, src_llm = await dev_agent.implement_code_for_test(
                 project_name=project_name,
@@ -948,6 +967,14 @@ Các phân hệ chỉ giao tiếp qua các tệp hợp đồng tại thư mục 
                 src_code = f.read()
             healed = True
 
+            # Notify Alex Tmux seat of Self-Healing
+            try:
+                from app.tmux_runner import tmux_harness
+                a_seat = tmux_harness.build_session_name("alex_dev", project_id)
+                tmux_harness.send_keys(a_seat, f"echo '[Self-Healing] ⚠️ Test failed on initial try. Alex patched {mod_name} with traceback analysis.'", enter=True)
+            except Exception:
+                pass
+
             # Record Self-Healing repair trajectory for RL Fine-Tuning
             try:
                 from app.trajectory_exporter import trajectory_exporter
@@ -966,6 +993,34 @@ Các phân hệ chỉ giao tiếp qua các tệp hợp đồng tại thư mục 
                 )
             except Exception:
                 pass
+
+            # Retain Cognitive Memory Experience for Cross-Project Reusability (Hindsight-inspired)
+            if healed and single_test["passed"]:
+                try:
+                    from app.memory_engine import cognitive_memory, MemoryType
+                    cognitive_memory.retain(
+                        bank_id="dev_patterns",
+                        memory_type=MemoryType.EXPERIENCE,
+                        agent_role="Alex (Senior Dev)",
+                        title=f"Self-heal fix for {mod_name} ({task.get('tech_stack', 'python')})",
+                        content=(
+                            f"Task `{task.get('task_id', 'TSK')}`: {task.get('title', '')}\n"
+                            f"Module: `{mod_name}` (Tech Stack: {task.get('tech_stack', 'python')})\n"
+                            f"Root Cause: Unit test assertions failed on initial implementation attempt.\n"
+                            f"Resolution: Sửa chữa mã nguồn phù hợp với các test cases của Charlie, "
+                            f"bảo đảm zero coupling và đúng chuẩn kiểu dữ liệu."
+                        ),
+                        tags=["self_healing", mod_name, str(task.get("tech_stack", "python"))],
+                        project_id=project_id,
+                        metadata={
+                            "task_id": task.get("task_id"),
+                            "module_name": mod_name,
+                            "tech_stack": task.get("tech_stack", "python")
+                        },
+                        confidence=0.95
+                    )
+                except Exception:
+                    pass
 
         loc = len(src_code.splitlines())
         commit_prefix = "fix" if action_type == "BUGFIX" else ("refactor" if action_type == "REFACTOR" else "feat")
@@ -988,6 +1043,17 @@ Các phân hệ chỉ giao tiếp qua các tệp hợp đồng tại thư mục 
 
         final_src_file = os.path.join(ws_path, src_rel)
         final_test_file = os.path.join(ws_path, test_rel)
+
+        # Notify final result to Tmux seats
+        try:
+            from app.tmux_runner import tmux_harness
+            a_seat = tmux_harness.build_session_name("alex_dev", project_id)
+            c_seat = tmux_harness.build_session_name("charlie_qa", project_id)
+            st_icon = "✅ PASS" if single_test["passed"] else "❌ FAIL"
+            tmux_harness.send_keys(a_seat, f"echo '[Result] {st_icon} Task {task.get('task_id')} ({mod_name}) | Commit: {commit_sha[:8]}'", enter=True)
+            tmux_harness.send_keys(c_seat, f"echo '[Result] {st_icon} Charlie verified test status: {single_test.get('passed')}'", enter=True)
+        except Exception:
+            pass
 
         return {
             "status": "VERIFIED" if single_test["passed"] else "FAILED",

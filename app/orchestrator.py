@@ -341,6 +341,19 @@ class SDCOrchestrator:
             activity_tracker.start(project_id, f"Thực thi {st_name}", total_steps=3)
             activity_tracker.update(project_id, 1, f"{agent_name} đang phân tích và thực thi...", agent=agent_name)
 
+            # Live Broadcast to Persistent Tmux Seats (OpenRig-inspired)
+            try:
+                from app.tmux_runner import tmux_harness
+                ws_dir = real_runner.get_workspace_path(project_id)
+                tmux_harness.broadcast_stage_event(
+                    stage_id=stage_id,
+                    project_id=project_id,
+                    message=f"Bắt đầu thực thi {st_name} bởi {agent_name}...",
+                    cwd=ws_dir
+                )
+            except Exception:
+                pass
+
             stage_data = project.get("stages", {}).get(stage_str, {})
             curr_content = stage_data.get("content", "")
 
@@ -610,11 +623,44 @@ class SDCOrchestrator:
 2. **Sự cố P1 — Cần Rollback về Phiên bản ổn định trước đó:**
    - **Lệnh thực thi trong Git Workspace:** `git log --oneline -n 5` $\rightarrow$ `git revert HEAD` hoặc giải nén gói `releases/{project_id}_{rel_ver}.tar.gz` đã xác thực SHA-256."""
 
-            elif stage_id == 9:  # Close & Learn + ECC AST Codemap (docs/CODEMAPS/INDEX.md)
-                activity_tracker.update(project_id, 1, "Alice & Charlie đang tổng hợp hồ sơ nghiệm thu & sinh AST Codemap...", agent="Alice & Charlie")
+            elif stage_id == 9:  # Close & Learn + Cognitive Memory Retain + ECC AST Codemap
+                activity_tracker.update(project_id, 1, "Alice & Charlie đang tổng hợp hồ sơ nghiệm thu & trích xuất tri thức nhận thức...", agent="Alice & Charlie")
                 codemap_info = real_runner.generate_workspace_codemap(project_id, project["name"])
                 ws_files = real_runner.list_workspace_files(project_id)
                 audit_check = project_storage.verify_audit_chain(project_id)
+                tasks = project_storage.get_wbs_tasks(project_id)
+                qa_stage = project.get("stages", {}).get("6", {})
+
+                # Extract Cognitive Memories into persistent banks (Hindsight-inspired Learning Loop)
+                retained_memories = []
+                try:
+                    from app.memory_engine import cognitive_memory
+                    retained_memories = cognitive_memory.extract_learnings_from_stage9(
+                        project_id=project_id,
+                        project_name=project["name"],
+                        idea=project["idea"],
+                        tasks=tasks,
+                        qa_report=qa_stage,
+                        audit_count=audit_check.get("entries_checked", 0)
+                    )
+                except Exception:
+                    pass
+
+                mem_section = ""
+                if retained_memories:
+                    mem_rows = "\n".join([
+                        f"| `{m['id']}` | **{m['memory_type']}** | {m['agent_role']} | {m['title']} | `{m['bank_id']}` | {int(m.get('confidence', 1.0)*100)}% |"
+                        for m in retained_memories
+                    ])
+                    mem_section = f"""
+
+### 4. Tri Thức Đã Đúc Kết Vào Ngân Hàng Ký Ức (Cross-Project Cognitive Memory Banks)
+*Hệ thống đã tự động phân loại và lưu trữ tri thức tái sử dụng cho các dự án tương lai:*
+
+| ID Ký Ức | Tầng Ký Ức | Tác Giả | Tiêu Đề Bài Học / Mẫu Thiết Kế | Ngân Hàng | Tin Cậy |
+| :--- | :---: | :---: | :--- | :---: | :---: |
+{mem_rows}"""
+
                 prompt = f"""Dự án '{project['name']}' ({project['idea']}) đã hoàn tất toàn bộ 8 giai đoạn phát triển, kiểm thử SAST, đóng gói phát hành và Smoke Test.
 - Tổng số file trong workspace: {len(ws_files['files'])} files
 - Số commit Git: {len(ws_files['git_log'])} commits
@@ -634,7 +680,7 @@ Hãy viết **Hồ sơ Nghiệm thu & Tổng kết Dự án (Enterprise Close & 
 - **Lịch sử Git:** `{len(ws_files['git_log'])} commits` đã xác thực
 - **Toàn vẹn kiểm toán:** `{audit_check['entries_checked']} sự kiện` nối chuỗi SHA-256 hợp lệ (`{audit_check['head_hash'][:20]}...`)
 - **Kết luận:** Dự án hoàn thành xuất sắc 9 giai đoạn Enterprise SDLC và sẵn sàng đưa vào khai thác dài hạn."""
-                content_v1 = f"{base_close}\n\n---\n\n{codemap_info['content']}"
+                content_v1 = f"{base_close}{mem_section}\n\n---\n\n{codemap_info['content']}"
             else:
                 content_v1 = curr_content
 
@@ -2309,6 +2355,19 @@ Hãy viết ngắn gọn Phân tích Tác động Kỹ thuật (Impact Analysis)
                     generated_test=tst_code,
                     reward_breakdown=data_dict
                 )
+
+            # Cognitive Memory Integration (Hindsight-inspired Gold Patterns & Anti-Patterns)
+            try:
+                from app.memory_engine import cognitive_memory
+                cognitive_memory.integrate_rl_reward(
+                    project_id=project_id,
+                    task=t,
+                    reward_breakdown=data_dict,
+                    source_code=src_code,
+                    test_code=tst_code
+                )
+            except Exception:
+                pass
 
         rewards = [te["total_reward"] for te in task_evaluations]
         avg_reward = sum(rewards) / len(rewards) if rewards else 0.0

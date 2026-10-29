@@ -552,8 +552,24 @@ class ArchitectAgent(AIAgent):
     async def generate_section(self, section_spec: Dict[str, Any], project_name: str, prd_summary: str, idea: str = "") -> str:
         sections = get_sections_for_stage(3)
         sec_list = "\n".join([f"- **`## {s['title']}`**: {s['prompt']}" for s in sections])
-        prompt = f"""Dự án Doanh nghiệp: {project_name}
 
+        # Cognitive Memory Reflection for Architecture (Hindsight-inspired)
+        arch_reflection = ""
+        try:
+            from app.memory_engine import cognitive_memory
+            ref = cognitive_memory.reflect(
+                bank_id="architecture",
+                query=f"{project_name} {idea}",
+                agent_role="Bob (Architect)",
+                limit=2
+            )
+            if ref and ref.get("text"):
+                arch_reflection = f"\n\n{ref['text']}\n"
+        except Exception:
+            pass
+
+        prompt = f"""Dự án Doanh nghiệp: {project_name}
+{arch_reflection}
 TOÀN BỘ TÀI LIỆU PRD ĐÃ ĐƯỢC DUYỆT TẠI GATE 1 (Bám sát 100% các mã REQ và NFR dưới đây):
 {prd_summary[:15000]}
 
@@ -1143,6 +1159,20 @@ Module `src/{module_name}.py` ĐÃ TỒN TẠI từ Sprint trước. BẮT BUỘ
 {workspace_api_context[:1500]}
 """
 
+        # Cognitive Memory Reflection for QA (Hindsight-inspired)
+        try:
+            from app.memory_engine import cognitive_memory
+            ref = cognitive_memory.reflect(
+                bank_id="qa_guidelines",
+                query=f"{module_name} {task.get('title', '')} {task.get('tech_stack', '')}",
+                agent_role="Charlie (QA Lead)",
+                limit=2
+            )
+            if ref and ref.get("text"):
+                existing_context += f"\n{ref['text']}\n"
+        except Exception:
+            pass
+
         st = str(task.get("tech_stack") or "").lower()
         if "php" in st:
             rules = f"""QUY TẮC BẮT BUỘC (CHUẨN PHP 8.5 & LARAVEL 13 / CLEAN DDD):
@@ -1248,6 +1278,20 @@ YÊU CẦU: Duy trì tương thích ngược cho các method cũ, đồng thời
 --- BẢN ĐỒ API CÁC MODULE KHÁC (CROSS-MODULE AST CONTEXT) ---
 {workspace_api_context[:1500]}
 """
+
+        # Cognitive Memory Reflection (Hindsight-inspired Cross-Project Learning)
+        try:
+            from app.memory_engine import cognitive_memory
+            reflection = cognitive_memory.reflect(
+                bank_id="dev_patterns",
+                query=f"{module_name} {task.get('title', '')} {task.get('tech_stack', '')}",
+                agent_role="Alex (Senior Dev)",
+                limit=2
+            )
+            if reflection and reflection.get("text"):
+                existing_context += f"\n{reflection['text']}\n"
+        except Exception:
+            pass
 
         st = str(task.get("tech_stack") or "").lower()
         if "php" in st:
@@ -1636,6 +1680,20 @@ YÊU CẦU: Giữ nguyên các test cases cũ để đảm bảo không bị h�
 --- BẢN ĐỒ API CÁC MODULE KHÁC TRONG DỰ ÁN (CROSS-MODULE AST CONTEXT{f' • Phụ thuộc: {dep_str}' if dep_str else ''}) ---
 {workspace_api_context[:1500]}
 """
+
+        # Cognitive Memory Reflection for QA (Hindsight-inspired)
+        try:
+            from app.memory_engine import cognitive_memory
+            ref = cognitive_memory.reflect(
+                bank_id="qa_guidelines",
+                query=f"{module_name} {task.get('title', '')} {task.get('tech_stack', '')}",
+                agent_role="Charlie (QA Lead)",
+                limit=2
+            )
+            if ref and ref.get("text"):
+                existing_context += f"\n{ref['text']}\n"
+        except Exception:
+            pass
 
         st = str(task.get("tech_stack") or "").lower()
         if "php" in st:
