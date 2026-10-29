@@ -15,7 +15,8 @@ async function submitNewProject(btn) {
   const privacy = document.getElementById('npPrivacy').checked;
   const existing_repo_path = (document.getElementById('npRepoPath') && document.getElementById('npRepoPath').value.trim()) || '';
   const in_place_repo = !!(document.getElementById('npInPlaceRepo') && document.getElementById('npInPlaceRepo').checked);
-  const tech_stack = (document.getElementById('npTechStack') && document.getElementById('npTechStack').value) || 'python-fastapi';
+  const tech_stack = (document.getElementById('npTechStack') && document.getElementById('npTechStack').value) || 'php-laravel13';
+  const scale_tier = (document.getElementById('npScaleTier') && document.getElementById('npScaleTier').value) || '1k';
   const test_command = (document.getElementById('npTestCommand') && document.getElementById('npTestCommand').value.trim()) || '';
   const strict_production_mode = !!(document.getElementById('npStrictMode') && document.getElementById('npStrictMode').checked);
 
@@ -36,6 +37,7 @@ async function submitNewProject(btn) {
         existing_repo_path,
         in_place_repo,
         tech_stack,
+        scale_tier,
         test_command,
         strict_production_mode
       })

@@ -130,7 +130,8 @@ class SDCOrchestrator:
         privacy_mode: bool = True,
         existing_repo_path: str = "",
         in_place_repo: bool = False,
-        tech_stack: str = "python_unittest",
+        tech_stack: str = "python-fastapi",
+        scale_tier: str = "1k",
         test_command: str = "",
         strict_production_mode: bool = False,
         actor: str = "Human Approver (Fox)"
@@ -229,7 +230,8 @@ class SDCOrchestrator:
             "subsystems": subsystems,
             "contracts": contracts,
             "privacy_mode": privacy_mode,
-            "tech_stack": tech_stack or "python_unittest",
+            "tech_stack": tech_stack or "php-laravel13",
+            "scale_tier": scale_tier or "1k",
             "test_command": (test_command or "").strip(),
             "strict_production_mode": bool(strict_production_mode),
             "in_place_repo": use_in_place,
@@ -401,11 +403,12 @@ class SDCOrchestrator:
                         f"Đang thực thi `{clean_tid}` ({task['module_name']}.py)...",
                         agent="Alex & Charlie (Worker)"
                     )
+                    t_with_stack = {**task, "tech_stack": project.get("tech_stack", "php-laravel13"), "scale_tier": project.get("scale_tier", "1k")}
                     exec_res = await real_runner.execute_single_wbs_task(
                         project_id=project_id,
                         project_name=project["name"],
                         project_idea=project["idea"],
-                        task=task,
+                        task=t_with_stack,
                         update_codemap=True,
                         strict_production_mode=bool(project.get("strict_production_mode", False))
                     )
@@ -1781,11 +1784,12 @@ Hãy viết ngắn gọn Phân tích Tác động Kỹ thuật (Impact Analysis)
                 agent="Alex & Charlie (Targeted Task Runner)"
             )
 
+            t_with_stack = {**task, "tech_stack": project.get("tech_stack", "php-laravel13"), "scale_tier": project.get("scale_tier", "1k")}
             exec_res = await real_runner.execute_single_wbs_task(
                 project_id=project_id,
                 project_name=project["name"],
                 project_idea=project["idea"],
-                task=task,
+                task=t_with_stack,
                 update_codemap=True,
                 strict_production_mode=bool(project.get("strict_production_mode", False))
             )
@@ -1933,7 +1937,9 @@ Hãy viết ngắn gọn Phân tích Tác động Kỹ thuật (Impact Analysis)
         self._ensure_workspace_binding(project)
 
         if "tech_stack" in settings and settings["tech_stack"] is not None:
-            project["tech_stack"] = str(settings["tech_stack"]).strip() or "python-fastapi"
+            project["tech_stack"] = str(settings["tech_stack"]).strip() or "php-laravel13"
+        if "scale_tier" in settings and settings["scale_tier"] is not None:
+            project["scale_tier"] = str(settings["scale_tier"]).strip() or "1k"
         if "test_command" in settings and settings["test_command"] is not None:
             project["test_command"] = str(settings["test_command"]).strip()
         if "strict_production_mode" in settings and settings["strict_production_mode"] is not None:

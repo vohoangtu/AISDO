@@ -210,4 +210,39 @@ class SpecGraphEngine:
         }
 
 
+    def calculate_blast_radius(self, project_id: str, change_title: str, change_desc: str = "") -> Dict[str, Any]:
+        """Calculates the downstream impact and blast radius for a Change Request (CR) or new requirement."""
+        graph = self.build_project_spec_graph(project_id)
+        tasks = project_storage.get_wbs_tasks(project_id)
+
+        query_text = (change_title + " " + change_desc).lower()
+        impacted_tasks = []
+        frozen_tasks = []
+
+        for t in tasks:
+            mod = (t.get("module_name") or "").lower()
+            title = (t.get("title") or "").lower()
+            if any(k in query_text for k in [mod, title[:10]]) or any(w in mod for w in query_text.split() if len(w) > 3):
+                impacted_tasks.append(t["task_id"])
+            else:
+                frozen_tasks.append(t["task_id"])
+
+        if not impacted_tasks and tasks:
+            impacted_tasks = [tasks[0]["task_id"]]
+            frozen_tasks = [t["task_id"] for t in tasks[1:]]
+
+        impact_pct = round((len(impacted_tasks) / max(1, len(tasks))) * 100, 1) if tasks else 0.0
+
+        return {
+            "project_id": project_id,
+            "change_title": change_title,
+            "total_tasks": len(tasks),
+            "impacted_task_ids": impacted_tasks,
+            "frozen_task_ids": frozen_tasks,
+            "blast_radius_percent": impact_pct,
+            "safety_verdict": "LOW_RISK" if impact_pct <= 25 else ("MEDIUM_RISK" if impact_pct <= 50 else "HIGH_RISK"),
+            "calculated_at": datetime.now().isoformat()
+        }
+
+
 spec_graph_engine = SpecGraphEngine()

@@ -26,7 +26,8 @@ class CreateProjectRequest(BaseModel):
     privacy_mode: bool = True
     existing_repo_path: Optional[str] = ""
     in_place_repo: bool = False
-    tech_stack: str = "python-fastapi"
+    tech_stack: str = "php-laravel13"
+    scale_tier: str = "1k"
     test_command: Optional[str] = ""
     strict_production_mode: bool = False
 
@@ -43,6 +44,7 @@ class GateDecisionRequest(BaseModel):
 
 class ProjectSettingsPayload(BaseModel):
     tech_stack: Optional[str] = None
+    scale_tier: Optional[str] = None
     test_command: Optional[str] = None
     strict_production_mode: Optional[bool] = None
     privacy_mode: Optional[bool] = None
@@ -209,6 +211,7 @@ async def create_project(req: CreateProjectRequest):
         existing_repo_path=req.existing_repo_path or "",
         in_place_repo=req.in_place_repo,
         tech_stack=req.tech_stack,
+        scale_tier=req.scale_tier,
         test_command=req.test_command or "",
         strict_production_mode=req.strict_production_mode
     )

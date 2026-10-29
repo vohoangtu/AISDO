@@ -232,3 +232,213 @@ def get_sections_for_stage(stage_id: int) -> List[Dict[str, str]]:
 
 
 get_sections_for_phase = get_sections_for_stage
+
+
+TECH_STACK_REGISTRY: Dict[str, Dict[str, Any]] = {
+    "php-laravel13": {
+        "name": "PHP 8.5 / Laravel 13 / DDD Clean Architecture",
+        "language": "php",
+        "version": "8.5",
+        "framework": "laravel13",
+        "paradigm": "framework",
+        "extension": ".php",
+        "src_dir": "app",
+        "test_dir": "tests",
+        "test_command": "php artisan test",
+        "layers": {
+            "domain": "app/Domain",
+            "application": "app/Application",
+            "infrastructure": "app/Infrastructure",
+            "presentation": "app/Http"
+        }
+    },
+    "php-vanilla": {
+        "name": "PHP 8.5 Vanilla (Standard Library / PDO / PSR-4)",
+        "language": "php",
+        "version": "8.5",
+        "framework": "vanilla",
+        "paradigm": "vanilla",
+        "extension": ".php",
+        "src_dir": "src",
+        "test_dir": "tests",
+        "test_command": "php tests/runner.php",
+        "layers": {
+            "domain": "src/Domain",
+            "application": "src/Application",
+            "infrastructure": "src/Infrastructure",
+            "presentation": "src/Presentation"
+        }
+    },
+    "golang-gin": {
+        "name": "Golang / Gin / GORM Microservice",
+        "language": "go",
+        "version": "1.22",
+        "framework": "gin",
+        "paradigm": "framework",
+        "extension": ".go",
+        "src_dir": "internal",
+        "test_dir": "internal",
+        "test_command": "go test -v ./...",
+        "layers": {
+            "domain": "internal/domain",
+            "application": "internal/usecase",
+            "infrastructure": "internal/repository",
+            "presentation": "internal/handler"
+        }
+    },
+    "golang-vanilla": {
+        "name": "Golang Vanilla (net/http Standard Library)",
+        "language": "go",
+        "version": "1.22",
+        "framework": "vanilla",
+        "paradigm": "vanilla",
+        "extension": ".go",
+        "src_dir": "internal",
+        "test_dir": "internal",
+        "test_command": "go test -v ./...",
+        "layers": {
+            "domain": "internal/domain",
+            "application": "internal/service",
+            "infrastructure": "internal/store",
+            "presentation": "internal/api"
+        }
+    },
+    "node-typescript": {
+        "name": "Node.js / TypeScript / NestJS / Clean Architecture",
+        "language": "typescript",
+        "version": "5.5",
+        "framework": "nestjs",
+        "paradigm": "framework",
+        "extension": ".ts",
+        "src_dir": "src",
+        "test_dir": "tests",
+        "test_command": "npx vitest run",
+        "layers": {
+            "domain": "src/domain",
+            "application": "src/application",
+            "infrastructure": "src/infrastructure",
+            "presentation": "src/presentation"
+        }
+    },
+    "node-vanilla": {
+        "name": "Node.js Vanilla (Native HTTP / TypeScript)",
+        "language": "typescript",
+        "version": "5.5",
+        "framework": "vanilla",
+        "paradigm": "vanilla",
+        "extension": ".ts",
+        "src_dir": "src",
+        "test_dir": "tests",
+        "test_command": "npm test",
+        "layers": {
+            "domain": "src/domain",
+            "application": "src/application",
+            "infrastructure": "src/infrastructure",
+            "presentation": "src/presentation"
+        }
+    },
+    "python-fastapi": {
+        "name": "Python 3.12 / FastAPI / Clean Architecture",
+        "language": "python",
+        "version": "3.12",
+        "framework": "fastapi",
+        "paradigm": "framework",
+        "extension": ".py",
+        "src_dir": "src",
+        "test_dir": "tests",
+        "test_command": "python -m unittest discover tests -v",
+        "layers": {
+            "domain": "src/domain",
+            "application": "src/application",
+            "infrastructure": "src/infrastructure",
+            "presentation": "src/presentation"
+        }
+    },
+    "python-vanilla": {
+        "name": "Python 3.12 Vanilla (Standard Library Pure DDD)",
+        "language": "python",
+        "version": "3.12",
+        "framework": "vanilla",
+        "paradigm": "vanilla",
+        "extension": ".py",
+        "src_dir": "src",
+        "test_dir": "tests",
+        "test_command": "python -m unittest discover tests -v",
+        "layers": {
+            "domain": "src/domain",
+            "application": "src/application",
+            "infrastructure": "src/infrastructure",
+            "presentation": "src/presentation"
+        }
+    },
+    "rust-axum": {
+        "name": "Rust / Axum / Tokio High-Perf",
+        "language": "rust",
+        "version": "2024",
+        "framework": "axum",
+        "paradigm": "framework",
+        "extension": ".rs",
+        "src_dir": "src",
+        "test_dir": "tests",
+        "test_command": "cargo test",
+        "layers": {
+            "domain": "src/domain",
+            "application": "src/application",
+            "infrastructure": "src/infrastructure",
+            "presentation": "src/presentation"
+        }
+    }
+}
+
+SCALE_TIERS: Dict[str, Dict[str, Any]] = {
+    "1k": {
+        "code": "1k",
+        "title": "Tier 1: 1.000 CCU",
+        "target_ccu": 1000,
+        "throughput_rps": "200 - 1.000 RPS",
+        "p95_slo_ms": 50,
+        "topology": "In-Memory Worker Mode (Octane / FrankenPHP / Fastify) + Optimistic Concurrency Control",
+        "database_strategy": "Optimized SQLite WAL / Single PostgreSQL with Connection Pool",
+        "caching": "In-process Memory Cache / Redis Single-Node"
+    },
+    "10k": {
+        "code": "10k",
+        "title": "Tier 2: 10.000 CCU",
+        "target_ccu": 10000,
+        "throughput_rps": "2.000 - 10.000 RPS",
+        "p95_slo_ms": 40,
+        "topology": "Stateless Horizontal Clustered Monolith + Load Balancer + Redis Cluster",
+        "database_strategy": "1 Primary Master (Writes) + 3 Read Replicas (Reads)",
+        "caching": "Distributed Redis Cluster (Master-Replica with Sentinel)"
+    },
+    "100k": {
+        "code": "100k",
+        "title": "Tier 3: 100.000 CCU",
+        "target_ccu": 100000,
+        "throughput_rps": "20.000 - 100.000 RPS",
+        "p95_slo_ms": 30,
+        "topology": "Event-Driven Microservices + Apache Kafka Partitioned Streaming",
+        "database_strategy": "Database Sharding (Vitess / Citus / Horizontal Shards)",
+        "caching": "Multi-tier Edge CDN + Redis + Saga Orchestrator"
+    },
+    "1m": {
+        "code": "1m",
+        "title": "Tier 4: 1.000.000 CCU (Hyper-Scale)",
+        "target_ccu": 1000000,
+        "throughput_rps": "200.000 - 1.000.000+ RPS",
+        "p95_slo_ms": 20,
+        "topology": "Hot-path Go/Rust Gateway + CQRS & Event Sourcing + Multi-Region Active-Active",
+        "database_strategy": "ScyllaDB / Cassandra + Sharded Distributed Write Engine",
+        "caching": "Global Anycast Edge CDN + CQRS Read Optimized Views"
+    }
+}
+
+
+def get_tech_stack_info(stack_key: str) -> Dict[str, Any]:
+    norm = (stack_key or "").lower().strip()
+    return TECH_STACK_REGISTRY.get(norm, TECH_STACK_REGISTRY.get("python-fastapi", {}))
+
+
+def get_scale_tier_info(tier_key: str) -> Dict[str, Any]:
+    norm = (tier_key or "").lower().strip()
+    return SCALE_TIERS.get(norm, SCALE_TIERS.get("1k", {}))

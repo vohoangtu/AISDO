@@ -1,24 +1,45 @@
-"""Enterprise AST Codemap Indexer & Scope-Limited Context Engine for AISDO.
-Analyzes codebase abstract syntax trees (AST) to produce lightweight symbol signatures,
+"""Enterprise Polyglot AST Codemap Indexer & Scope-Limited Context Engine for AISDO.
+Analyzes codebase abstract syntax trees (AST) and symbol structures across
+PHP 8.5, Golang, TypeScript, Rust, and Python to produce lightweight symbol signatures,
 enabling multi-thousand task projects without LLM context degradation.
 """
 import ast
 import os
+import re
 import json
 from typing import Dict, Any, List, Optional
 
 
 class ASTSymbolIndexer:
-    """Parses Python source files using standard library `ast` to extract lightweight module signatures."""
+    """Parses Python, PHP, Go, TypeScript and Rust files to extract lightweight module signatures."""
 
-    @staticmethod
-    def parse_file_symbols(file_path: str) -> Dict[str, Any]:
+    @classmethod
+    def parse_file_symbols(cls, file_path: str) -> Dict[str, Any]:
         if not os.path.exists(file_path):
             return {}
 
+        ext = os.path.splitext(file_path)[1].lower()
         try:
-            with open(file_path, "r", encoding="utf-8") as f:
+            with open(file_path, "r", encoding="utf-8", errors="replace") as f:
                 source = f.read()
+        except Exception:
+            return {}
+
+        if ext == ".py":
+            return cls._parse_python_symbols(source, file_path)
+        elif ext == ".php":
+            return cls._parse_php_symbols(source, file_path)
+        elif ext == ".go":
+            return cls._parse_go_symbols(source, file_path)
+        elif ext in (".ts", ".js"):
+            return cls._parse_ts_symbols(source, file_path)
+        elif ext == ".rs":
+            return cls._parse_rust_symbols(source, file_path)
+        return {}
+
+    @staticmethod
+    def _parse_python_symbols(source: str, file_path: str) -> Dict[str, Any]:
+        try:
             tree = ast.parse(source, filename=file_path)
         except Exception:
             return {}
@@ -33,24 +54,25 @@ class ASTSymbolIndexer:
                 methods: List[Dict[str, Any]] = []
                 for item in node.body:
                     if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                        methods.append(ASTSymbolIndexer._format_func_signature(item))
+                        methods.append(ASTSymbolIndexer._format_py_func(item))
                 classes.append({
                     "name": node.name,
                     "docstring": cls_doc.split("\n")[0] if cls_doc else "",
                     "methods": methods
                 })
             elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                functions.append(ASTSymbolIndexer._format_func_signature(node))
+                functions.append(ASTSymbolIndexer._format_py_func(node))
 
         return {
             "file": os.path.basename(file_path),
+            "language": "python",
             "docstring": docstring.split("\n")[0] if docstring else "",
             "classes": classes,
             "functions": functions
         }
 
     @staticmethod
-    def _format_func_signature(func_node: Any) -> Dict[str, Any]:
+    def _format_py_func(func_node: Any) -> Dict[str, Any]:
         name = func_node.name
         is_async = isinstance(func_node, ast.AsyncFunctionDef)
         args_list = []
@@ -79,22 +101,186 @@ class ASTSymbolIndexer:
             "summary": doc.split("\n")[0] if doc else ""
         }
 
+    @staticmethod
+    def _parse_php_symbols(source: str, file_path: str) -> Dict[str, Any]:
+        classes: List[Dict[str, Any]] = []
+        functions: List[Dict[str, Any]] = []
+
+        # Find classes, readonly classes, interfaces, enums
+        class_matches = re.finditer(
+            r"(?:(?:final|abstract|readonly)\s+)*(class|interface|enum|trait)\s+([A-Za-z0-9_]+)",
+            source
+        )
+        for cm in class_matches:
+            c_kind, c_name = cm.group(1), cm.group(2)
+            classes.append({
+                "name": f"{c_kind} {c_name}",
+                "docstring": f"PHP 8.5 {c_kind}",
+                "methods": []
+            })
+
+        # Find public methods and functions
+        func_matches = re.finditer(
+            r"(?:public\s+(?:static\s+)?(?:readonly\s+)?function\s+|function\s+)([A-Za-z0-9_]+)\s*\((.*?)\)(?:\s*:\s*([A-Za-z0-9_\\?|]+))?",
+            source
+        )
+        for fm in func_matches:
+            f_name, f_args, f_ret = fm.group(1), fm.group(2) or "", fm.group(3) or "void"
+            if classes:
+                classes[0]["methods"].append({
+                    "name": f_name,
+                    "is_async": False,
+                    "args": [a.strip() for a in f_args.split(",") if a.strip()],
+                    "returns": f_ret.strip(),
+                    "summary": ""
+                })
+            else:
+                functions.append({
+                    "name": f_name,
+                    "is_async": False,
+                    "args": [a.strip() for a in f_args.split(",") if a.strip()],
+                    "returns": f_ret.strip(),
+                    "summary": ""
+                })
+
+        return {
+            "file": os.path.basename(file_path),
+            "language": "php",
+            "docstring": "PHP 8.5 Source File",
+            "classes": classes,
+            "functions": functions
+        }
+
+    @staticmethod
+    def _parse_go_symbols(source: str, file_path: str) -> Dict[str, Any]:
+        classes: List[Dict[str, Any]] = []
+        functions: List[Dict[str, Any]] = []
+
+        type_matches = re.finditer(r"type\s+([A-Za-z0-9_]+)\s+(struct|interface)", source)
+        for tm in type_matches:
+            t_name, t_kind = tm.group(1), tm.group(2)
+            classes.append({
+                "name": f"{t_name} ({t_kind})",
+                "docstring": f"Go {t_kind}",
+                "methods": []
+            })
+
+        func_matches = re.finditer(
+            r"func\s+(?:\((?:[a-zA-Z0-9_\*\s]+)\)\s+)?([A-Za-z0-9_]+)\s*\((.*?)\)(?:\s*(?:\((.*?)\)|([A-Za-z0-9_\*]+)))?",
+            source
+        )
+        for fm in func_matches:
+            f_name, f_args = fm.group(1), fm.group(2) or ""
+            f_ret = fm.group(3) or fm.group(4) or "()"
+            functions.append({
+                "name": f_name,
+                "is_async": False,
+                "args": [a.strip() for a in f_args.split(",") if a.strip()],
+                "returns": f_ret.strip(),
+                "summary": ""
+            })
+
+        return {
+            "file": os.path.basename(file_path),
+            "language": "go",
+            "docstring": "Go Source File",
+            "classes": classes,
+            "functions": functions
+        }
+
+    @staticmethod
+    def _parse_ts_symbols(source: str, file_path: str) -> Dict[str, Any]:
+        classes: List[Dict[str, Any]] = []
+        functions: List[Dict[str, Any]] = []
+
+        ts_classes = re.finditer(r"export\s+(?:default\s+)?(class|interface|type)\s+([A-Za-z0-9_]+)", source)
+        for cm in ts_classes:
+            c_kind, c_name = cm.group(1), cm.group(2)
+            classes.append({
+                "name": f"{c_kind} {c_name}",
+                "docstring": f"TypeScript {c_kind}",
+                "methods": []
+            })
+
+        ts_funcs = re.finditer(
+            r"export\s+(?:async\s+)?function\s+([A-Za-z0-9_]+)\s*\((.*?)\)(?:\s*:\s*([A-Za-z0-9_<>\[\]]+))?",
+            source
+        )
+        for fm in ts_funcs:
+            f_name, f_args, f_ret = fm.group(1), fm.group(2) or "", fm.group(3) or "any"
+            functions.append({
+                "name": f_name,
+                "is_async": "async" in fm.group(0),
+                "args": [a.strip() for a in f_args.split(",") if a.strip()],
+                "returns": f_ret.strip(),
+                "summary": ""
+            })
+
+        return {
+            "file": os.path.basename(file_path),
+            "language": "typescript",
+            "docstring": "TypeScript Source File",
+            "classes": classes,
+            "functions": functions
+        }
+
+    @staticmethod
+    def _parse_rust_symbols(source: str, file_path: str) -> Dict[str, Any]:
+        classes: List[Dict[str, Any]] = []
+        functions: List[Dict[str, Any]] = []
+
+        structs = re.finditer(r"pub\s+(struct|enum|trait)\s+([A-Za-z0-9_]+)", source)
+        for sm in structs:
+            s_kind, s_name = sm.group(1), sm.group(2)
+            classes.append({
+                "name": f"{s_kind} {s_name}",
+                "docstring": f"Rust {s_kind}",
+                "methods": []
+            })
+
+        fns = re.finditer(r"pub\s+(?:async\s+)?fn\s+([A-Za-z0-9_]+)\s*\((.*?)\)(?:\s*->\s*([A-Za-z0-9_<>]+))?", source)
+        for fm in fns:
+            f_name, f_args, f_ret = fm.group(1), fm.group(2) or "", fm.group(3) or "()"
+            functions.append({
+                "name": f_name,
+                "is_async": "async" in fm.group(0),
+                "args": [a.strip() for a in f_args.split(",") if a.strip()],
+                "returns": f_ret.strip(),
+                "summary": ""
+            })
+
+        return {
+            "file": os.path.basename(file_path),
+            "language": "rust",
+            "docstring": "Rust Source File",
+            "classes": classes,
+            "functions": functions
+        }
+
     @classmethod
     def index_workspace(cls, workspace_path: str) -> Dict[str, Any]:
-        """Scans workspace `src/` and generates an index of all symbol signatures."""
-        src_dir = os.path.join(workspace_path, "src")
-        if not os.path.exists(src_dir):
-            return {"modules": {}}
+        """Scans workspace `src/`, `app/`, `internal/` across all polyglot languages."""
+        scan_dirs = ["src", "app", "internal"]
+        valid_exts = {".py", ".php", ".go", ".ts", ".js", ".rs"}
 
         index: Dict[str, Any] = {"modules": {}}
-        for root, _, files in os.walk(src_dir):
-            for file in sorted(files):
-                if file.endswith(".py") and not file.startswith("__"):
-                    rel_path = os.path.relpath(os.path.join(root, file), src_dir)
-                    mod_name = os.path.splitext(rel_path)[0].replace(os.sep, ".")
-                    syms = cls.parse_file_symbols(os.path.join(root, file))
-                    if syms:
-                        index["modules"][mod_name] = syms
+        for s_sub in scan_dirs:
+            target_dir = os.path.join(workspace_path, s_sub)
+            if not os.path.exists(target_dir):
+                continue
+            for root, _, files in os.walk(target_dir):
+                for file in sorted(files):
+                    ext = os.path.splitext(file)[1].lower()
+                    if ext in valid_exts and not file.startswith("__") and not file.startswith("."):
+                        fpath = os.path.join(root, file)
+                        rel_from_sub = os.path.relpath(fpath, target_dir)
+                        mod_short = os.path.splitext(rel_from_sub)[0].replace(os.sep, ".")
+                        rel_from_ws = os.path.relpath(fpath, workspace_path)
+                        mod_full = os.path.splitext(rel_from_ws)[0].replace(os.sep, "/")
+                        syms = cls.parse_file_symbols(fpath)
+                        if syms:
+                            index["modules"][mod_short] = syms
+                            index["modules"][mod_full] = syms
 
         # Write symbol map cache
         codemaps_dir = os.path.join(workspace_path, "docs", "CODEMAPS")
@@ -130,7 +316,7 @@ class ASTSymbolIndexer:
             if dep_set and mod_name not in dep_set and not any(d in mod_name for d in dep_set):
                 continue
 
-            lines.append(f"# --- Module: src/{mod_name}.py ---")
+            lines.append(f"# --- Module: {mod_name} ({data.get('language', 'unknown')}) ---")
             for c in data.get("classes", []):
                 lines.append(f"class {c['name']}:")
                 if c.get("docstring"):
