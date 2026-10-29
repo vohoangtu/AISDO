@@ -1249,10 +1249,32 @@ YÊU CẦU: Duy trì tương thích ngược cho các method cũ, đồng thời
 {workspace_api_context[:1500]}
 """
 
+        st = str(task.get("tech_stack") or "").lower()
+        if "php" in st:
+            impl_rules = f"""QUY TẮC THỰC THI PHP 8.5 / LARAVEL 13 (ALEX - GREEN PHASE):
+1. Bạn phải viết mã nguồn PHP 8.5+ sao cho TẤT CẢ các assertions trong file test của Charlie chạy PASS 100%.
+2. Cú pháp bắt buộc: `<?php\ndeclare(strict_types=1);\nnamespace App\\Services;` (hoặc namespace phù hợp).
+3. KHÔNG sử dụng `eval()`, `exec()`, `passthru()`, `system()`, `unserialize()`. Bắn ngoại lệ `InvalidArgumentException` khi dữ liệu không hợp lệ.
+4. Trả về đúng 1 JSON object:
+{{\n  \"source_code\": \"<?php\\ndeclare(strict_types=1);\\nnamespace App\\\\Services;\\n...\"\n}}"""
+        elif "go" in st:
+            impl_rules = f"""QUY TẮC THỰC THI GOLANG (ALEX - GREEN PHASE):
+1. Viết mã nguồn Go package `service` thỏa mãn toàn bộ unit test.
+2. Trả về đúng 1 JSON object:
+{{\n  \"source_code\": \"package service\\n...\"\n}}"""
+        else:
+            impl_rules = f"""QUY TẮC THỰC THI PYTHON (ALEX - GREEN PHASE):
+1. Bạn phải viết mã nguồn `src/{module_name}.py` sao cho TẤT CẢ các assertions và test cases trong file test trên chạy PASS 100%.
+2. Chỉ sử dụng thư viện chuẩn của Python 3.12+ (dataclasses, typing, hashlib, datetime, json, re, asyncio...).
+3. Tuyệt đối KHÔNG sử dụng `eval`, `exec`, `os.system`, hay `subprocess` với `shell=True`.
+4. Chỉ import các module cùng phân hệ `{task.get('subsystem_id') or 'core'}`. Giao tiếp liên phân hệ chỉ qua dữ liệu thuần (dict/JSON).
+5. Trả về đúng 1 JSON object:
+{{\n  \"source_code\": \"# mã nguồn hoàn chỉnh của src/{module_name}.py\"\n}}"""
+
         prompt = f"""Dự án: {project_name}
 Mục tiêu: {project_idea}
 Task ID: {task['task_id']} — {task['title']} (Action: {action_type})
-Tên module mục tiêu: `src/{module_name}.py`
+Module: `{module_name}` (Tech Stack: {task.get('tech_stack', 'php-laravel13')})
 Mô tả yêu cầu: {task['description']}
 Phân hệ (Bounded Context): {task.get('subsystem_id') or 'core'}
 Tiêu chí nghiệm thu (AC): {task['acceptance_criteria']}
@@ -1260,15 +1282,7 @@ Tiêu chí nghiệm thu (AC): {task['acceptance_criteria']}
 --- BỘ KIỂM THỬ CHARLIE (QA LEAD) ĐÃ THIẾT KẾ (RED-PHASE SPECIFICATION) ---
 {test_code[:3000]}
 
-QUY TẮC THỰC THI (ALEX - GREEN PHASE):
-1. Bạn phải viết mã nguồn `src/{module_name}.py` sao cho TẤT CẢ các assertions và test cases trong file test trên chạy PASS 100%.
-2. Chỉ sử dụng thư viện chuẩn của Python 3.12+ (dataclasses, typing, hashlib, datetime, json, re, asyncio...).
-3. Tuyệt đối KHÔNG sử dụng `eval`, `exec`, `os.system`, hay `subprocess` với `shell=True`.
-4. Chỉ import các module cùng phân hệ `{task.get('subsystem_id') or 'core'}`. Giao tiếp liên phân hệ chỉ qua dữ liệu thuần (dict/JSON).
-5. Trả về đúng 1 JSON object:
-{{
-  "source_code": "# mã nguồn hoàn chỉnh của src/{module_name}.py"
-}}"""
+{impl_rules}"""
         raw = await self.execute_task(prompt, tier="fast", max_tokens=3000)
         parsed = self._extract_single_code(raw, key="source_code")
         if parsed and len(parsed) > 40:
@@ -1623,16 +1637,20 @@ YÊU CẦU: Giữ nguyên các test cases cũ để đảm bảo không bị h�
 {workspace_api_context[:1500]}
 """
 
-        prompt = f"""Dự án: {project_name}
-Mục tiêu dự án: {project_idea}
-Task ID: {task['task_id']} — {task['title']} (Action: {action_type})
-Tên module mục tiêu: `src/{module_name}.py`
-Tên file test mục tiêu: `tests/test_{leaf_mod}.py`
-Mô tả yêu cầu: {task['description']}
-Phân hệ (Bounded Context): {task.get('subsystem_id') or 'core'}
-Tiêu chí nghiệm thu (AC): {task['acceptance_criteria']}
-{existing_context}
-QUY TẮC BẮT BUỘC CHO BỘ KIỂM THỬ RED-PHASE (CHARLIE QA LEAD):
+        st = str(task.get("tech_stack") or "").lower()
+        if "php" in st:
+            qa_rules = f"""QUY TẮC BẮT BUỘC CHO BỘ KIỂM THỬ PHP 8.5 / LARAVEL 13 (CHARLIE QA LEAD):
+1. Ngôn ngữ: PHP 8.5+. Viết test class trong namespace `Tests\\Unit` kế thừa `PHPUnit\\Framework\\TestCase`.
+2. Viết ít nhất 4 ca kiểm thử: Happy Path, ngoại lệ (`expectException(InvalidArgumentException::class)`), xác thực mã băm SHA-256 integrity, và summary metrics.
+3. Trả về đúng 1 JSON object:
+{{\n  \"test_code\": \"<?php\\ndeclare(strict_types=1);\\nnamespace Tests\\\\Unit;\\n\\nuse PHPUnit\\\\Framework\\\\TestCase;\\n...\"\n}}"""
+        elif "go" in st:
+            qa_rules = f"""QUY TẮC BẮT BUỘC CHO BỘ KIỂM THỬ GOLANG (CHARLIE QA LEAD):
+1. Dùng standard package `testing` với các hàm `func Test...(t *testing.T)`.
+2. Trả về đúng 1 JSON object:
+{{\n  \"test_code\": \"package service\\n\\nimport \\\"testing\\\"\\n...\"\n}}"""
+        else:
+            qa_rules = f"""QUY TẮC BẮT BUỘC CHO BỘ KIỂM THỬ RED-PHASE PYTHON (CHARLIE QA LEAD):
 1. Import module từ `{import_mod_path}`.
 2. Sử dụng thư viện chuẩn `unittest.TestCase`.
 3. Viết ít nhất 4 hàm kiểm thử rõ ràng bao phủ:
@@ -1642,9 +1660,17 @@ QUY TẮC BẮT BUỘC CHO BỘ KIỂM THỬ RED-PHASE (CHARLIE QA LEAD):
    - Metrics/Summary: Kiểm tra trạng thái báo cáo tổng hợp của module.
 4. KHÔNG dùng thư viện bên ngoài; chỉ dùng standard library (unittest, typing, dataclasses...).
 5. Trả về đúng 1 JSON object:
-{{
-  "test_code": "# mã nguồn hoàn chỉnh của tests/test_{leaf_mod}.py..."
-}}"""
+{{\n  \"test_code\": \"# mã nguồn hoàn chỉnh của tests/test_{leaf_mod}.py...\"\n}}"""
+
+        prompt = f"""Dự án: {project_name}
+Mục tiêu dự án: {project_idea}
+Task ID: {task['task_id']} — {task['title']} (Action: {action_type})
+Module: `{module_name}` (Tech Stack: {task.get('tech_stack', 'php-laravel13')})
+Mô tả yêu cầu: {task['description']}
+Phân hệ (Bounded Context): {task.get('subsystem_id') or 'core'}
+Tiêu chí nghiệm thu (AC): {task['acceptance_criteria']}
+{existing_context}
+{qa_rules}"""
         raw = await self.execute_task(prompt, tier="fast", max_tokens=2500)
         parsed = self._extract_single_code(raw, key="test_code")
         if parsed and ("unittest" in parsed or "TestCase" in parsed or "test(" in parsed or "func Test" in parsed) and len(parsed) > 40:

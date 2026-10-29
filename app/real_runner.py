@@ -397,7 +397,7 @@ Hệ thống quản lý Monorepo hợp nhất cho dự án đa phân hệ (Bound
             "files": generated_files
         }
 
-    def init_workspace(self, project_id: str, project_name: str) -> Dict[str, Any]:
+    def init_workspace(self, project_id: str, project_name: str, tech_stack: str = "") -> Dict[str, Any]:
         ws_path = self.get_workspace_path(project_id)
         src_path = os.path.join(ws_path, "src")
         tests_path = os.path.join(ws_path, "tests")
@@ -441,13 +441,14 @@ build-backend = "hatchling.build"
                 f.write(f"# {project_name} (`{project_id}`)\n\nAutomated Enterprise Workspace managed by AISDO Platform v2.0.\n")
 
         # Polyglot Composer & Artisan Initialization for PHP / Laravel 13
-        p_info = None
-        try:
-            from app.storage import project_storage
-            p_info = project_storage.get_project(project_id)
-        except Exception:
-            pass
-        st = ((p_info or {}).get("tech_stack") or "").lower()
+        if not tech_stack:
+            try:
+                from app.storage import project_storage
+                p_info = project_storage.get_project(project_id)
+                tech_stack = (p_info or {}).get("tech_stack") or ""
+            except Exception:
+                tech_stack = ""
+        st = (tech_stack or "").lower()
 
         composer_file = os.path.join(ws_path, "composer.json")
         if "php" in st and not os.path.exists(composer_file):

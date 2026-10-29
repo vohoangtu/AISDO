@@ -148,7 +148,7 @@ class SDCOrchestrator:
             real_runner.set_custom_workspace_path(project_id, "")
 
         # Initialize real Git workspace on creation (or import Brownfield repo if path provided)
-        ws_info = real_runner.init_workspace(project_id, name)
+        ws_info = real_runner.init_workspace(project_id, name, tech_stack=tech_stack)
         brownfield_info = None
         if clean_repo and not use_in_place:
             brownfield_info = real_runner.import_existing_repo(project_id, name, clean_repo)
