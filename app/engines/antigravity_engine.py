@@ -71,10 +71,16 @@ class AntigravityEngine(BaseComputeEngine):
         else:
             full_prompt = input_data.prompt_or_command.strip()
 
-        cmd = [resolved_bin, "-p", full_prompt, "--output-format", "stream-json", "--dangerously-skip-permissions"]
+        cmd = [
+            resolved_bin,
+            "-p", full_prompt,
+            "--output-format", "text",
+            "--dangerously-skip-permissions",
+            "--disable-slash-commands"
+        ]
         target_model = (input_data.model or self.default_model or "").strip()
         if not target_model or target_model == "auto":
-            target_model = "gemini-3.8-flash-high"
+            target_model = "gemini-3.8-flash-low"
         cmd.extend(["--model", target_model])
 
         cwd = input_data.working_dir if input_data.working_dir and os.path.isdir(input_data.working_dir) else None
@@ -88,51 +94,15 @@ class AntigravityEngine(BaseComputeEngine):
                 stderr=asyncio.subprocess.PIPE
             )
 
-            accumulated_text = ""
-            final_response = ""
-            stderr_text = ""
-
-            async def read_stream():
-                nonlocal accumulated_text, final_response
-                while True:
-                    line = await proc.stdout.readline()
-                    if not line:
-                        break
-                    line_str = line.decode("utf-8", errors="replace").strip()
-                    if not line_str:
-                        continue
-                    try:
-                        event = json.loads(line_str)
-                        evt = event.get("event")
-                        if evt == "step_update":
-                            step = event.get("step_update", {})
-                            delta = step.get("text_delta", "")
-                            if delta:
-                                accumulated_text += delta
-                        elif evt == "result":
-                            res = event.get("result", {})
-                            if res.get("response"):
-                                final_response = res.get("response")
-                    except Exception:
-                        accumulated_text += line_str + "\n"
-
-            async def read_stderr():
-                nonlocal stderr_text
-                while True:
-                    line = await proc.stderr.readline()
-                    if not line:
-                        break
-                    stderr_text += line.decode("utf-8", errors="replace")
-
-            await asyncio.wait_for(
-                asyncio.gather(read_stream(), read_stderr()),
+            stdout_bytes, stderr_bytes = await asyncio.wait_for(
+                proc.communicate(),
                 timeout=float(input_data.timeout_seconds)
             )
-            await proc.wait()
 
             duration_ms = round((time.time() - start_time) * 1000, 1)
-            output_text = final_response.strip() or accumulated_text.strip()
-            err_msg = stderr_text.strip() if proc.returncode != 0 and not output_text else None
+            output_text = stdout_bytes.decode("utf-8", errors="replace").strip()
+            stderr_text = stderr_bytes.decode("utf-8", errors="replace").strip()
+            err_msg = stderr_text if proc.returncode != 0 and not output_text else None
 
             return EngineOutput(
                 stdout_content=output_text,

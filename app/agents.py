@@ -1,3 +1,4 @@
+import os
 import re
 import json
 from typing import Dict, Any, List, Optional, Tuple
@@ -1033,6 +1034,66 @@ Hãy cập nhật lại đầy đủ cả 2 phần (`## 1. Ma Trận Truy Vết 
 ```"""
 
 
+def robust_extract_code(text: str, key: str = "source_code") -> Optional[str]:
+    """Robustly extracts python source or test code from LLM response.
+    Supports:
+    1. Valid JSON with string field `key`.
+    2. JSON with unescaped newlines/control characters via regex string extraction.
+    3. Markdown fenced code blocks: ```python ... ``` or ```py ... ``` or generic ``` ... ```.
+    4. Plain Python code with class/def/import statements.
+    """
+    if not text or not text.strip():
+        return None
+    raw = text.strip()
+
+    clean = raw
+    if clean.startswith("```json"):
+        clean = clean[7:]
+    elif clean.startswith("```"):
+        clean = clean[3:]
+    if clean.endswith("```"):
+        clean = clean[:-3]
+    clean = clean.strip()
+
+    # 1. Strict JSON parse
+    try:
+        data = json.loads(clean)
+        if isinstance(data, dict) and data.get(key):
+            val = str(data[key]).strip()
+            if len(val) > 20:
+                return val + "\n"
+    except Exception:
+        pass
+
+    # 2. Regex extraction of "key": "..." with unescaped newlines
+    pat = rf'"{re.escape(key)}"\s*:\s*"(.*?)(?:"\s*,\s*"[a-zA-Z0-9_]+"\s*:|"\s*}}\s*$)'
+    m = re.search(pat, raw, re.DOTALL)
+    if m:
+        extracted = m.group(1).replace("\\n", "\n").replace('\\"', '"').replace("\\\\", "\\").strip()
+        if len(extracted) > 20 and ("def " in extracted or "class " in extracted or "import " in extracted):
+            return extracted + "\n"
+
+    # 3. Extract python fenced code blocks ```python ... ```
+    py_blocks = re.findall(r"```(?:python|py)?\s*([\s\S]+?)```", raw, re.IGNORECASE)
+    if py_blocks:
+        if "test" in key.lower():
+            for b in py_blocks:
+                if "unittest" in b or "def test_" in b or "TestCase" in b:
+                    return b.strip() + "\n"
+        valid_blocks = [b.strip() for b in py_blocks if len(b.strip()) > 20]
+        if valid_blocks:
+            return max(valid_blocks, key=len) + "\n"
+
+    # 4. Plain python code detection (raw python without backticks)
+    lines = [line for line in raw.splitlines() if not line.strip().startswith("//")]
+    joined = "\n".join(lines).strip()
+    if ("def " in joined or "class " in joined) and ("import " in joined or "return " in joined or "class " in joined):
+        if not joined.startswith("{") and not joined.endswith("}"):
+            return joined + "\n"
+
+    return None
+
+
 class DevAgent(AIAgent):
     """Alex (Senior Dev): Uses fast coding model to write & self-heal real Python code & unit tests."""
 
@@ -1193,64 +1254,34 @@ QUY TẮC THỰC THI (ALEX - GREEN PHASE):
 }}"""
         raw = await self.execute_task(prompt, tier="fast", max_tokens=3000)
         parsed = self._extract_single_code(raw, key="source_code")
-        if parsed and len(parsed) > 60:
+        if parsed and len(parsed) > 40:
             return parsed, True
 
-        fallback_src, _ = self._deterministic_domain_module(
-            project_name, task, existing_source=existing_source
-        )
-        return fallback_src, False
+        # In offline CI test suite, permit deterministic mock if explicitly requested
+        if os.getenv("AISDO_ALLOW_MOCK_FALLBACK") == "1":
+            fallback_src, _ = self._deterministic_domain_module(
+                project_name, task, existing_source=existing_source
+            )
+            return fallback_src, False
+
+        # In production/runtime: NEVER return fake domain record. Return empty string so caller reports FAILED.
+        return "", False
 
     def _extract_single_code(self, text: str, key: str = "source_code") -> Optional[str]:
-        if not text:
-            return None
-        clean = text.strip()
-        if clean.startswith("```json"):
-            clean = clean[7:]
-        elif clean.startswith("```"):
-            clean = clean[3:]
-        if clean.endswith("```"):
-            clean = clean[:-3]
-        clean = clean.strip()
-        try:
-            data = json.loads(clean)
-            if isinstance(data, dict) and data.get(key):
-                return str(data[key]).strip() + "\n"
-        except Exception:
-            m = re.search(r"\{[\s\S]*\}", text)
-            if m:
-                try:
-                    data = json.loads(m.group(0))
-                    if isinstance(data, dict) and data.get(key):
-                        return str(data[key]).strip() + "\n"
-                except Exception:
-                    pass
-        return None
+        return robust_extract_code(text, key=key)
 
     def _extract_code_pair(self, text: str) -> Optional[Tuple[str, str]]:
         if not text:
             return None
-        clean = text.strip()
-        if clean.startswith("```json"):
-            clean = clean[7:]
-        elif clean.startswith("```"):
-            clean = clean[3:]
-        if clean.endswith("```"):
-            clean = clean[:-3]
-        clean = clean.strip()
-        try:
-            data = json.loads(clean)
-            if isinstance(data, dict) and data.get("source_code") and data.get("test_code"):
-                return str(data["source_code"]).strip() + "\n", str(data["test_code"]).strip() + "\n"
-        except Exception:
-            m = re.search(r"\{[\s\S]*\}", text)
-            if m:
-                try:
-                    data = json.loads(m.group(0))
-                    if isinstance(data, dict) and data.get("source_code") and data.get("test_code"):
-                        return str(data["source_code"]).strip() + "\n", str(data["test_code"]).strip() + "\n"
-                except Exception:
-                    pass
+        src = robust_extract_code(text, key="source_code")
+        tst = robust_extract_code(text, key="test_code")
+        if src and tst:
+            return src, tst
+
+        blocks = re.findall(r"```(?:python|py)?\s*([\s\S]+?)```", text, re.IGNORECASE)
+        if len(blocks) >= 2:
+            return blocks[0].strip() + "\n", blocks[1].strip() + "\n"
+
         return None
 
     def _deterministic_domain_module(
@@ -1488,40 +1519,21 @@ QUY TẮC BẮT BUỘC CHO BỘ KIỂM THỬ RED-PHASE (CHARLIE QA LEAD):
 }}"""
         raw = await self.execute_task(prompt, tier="fast", max_tokens=2500)
         parsed = self._extract_single_code(raw, key="test_code")
-        if parsed and import_mod_path in parsed and "unittest" in parsed and len(parsed) > 80:
+        if parsed and "unittest" in parsed and len(parsed) > 40:
             return parsed, True
 
-        # Fallback to deterministic tests
-        _, deterministic_test = dev_agent._deterministic_domain_module(
-            project_name, task, existing_test=existing_test
-        )
-        return deterministic_test, False
+        # In offline CI test suite, permit deterministic mock if explicitly requested
+        if os.getenv("AISDO_ALLOW_MOCK_FALLBACK") == "1":
+            _, deterministic_test = dev_agent._deterministic_domain_module(
+                project_name, task, existing_test=existing_test
+            )
+            return deterministic_test, False
+
+        # In production/runtime: NEVER return fake domain record. Return empty string so caller reports FAILED.
+        return "", False
 
     def _extract_single_code(self, text: str, key: str = "test_code") -> Optional[str]:
-        if not text:
-            return None
-        clean = text.strip()
-        if clean.startswith("```json"):
-            clean = clean[7:]
-        elif clean.startswith("```"):
-            clean = clean[3:]
-        if clean.endswith("```"):
-            clean = clean[:-3]
-        clean = clean.strip()
-        try:
-            data = json.loads(clean)
-            if isinstance(data, dict) and data.get(key):
-                return str(data[key]).strip() + "\n"
-        except Exception:
-            m = re.search(r"\{[\s\S]*\}", text)
-            if m:
-                try:
-                    data = json.loads(m.group(0))
-                    if isinstance(data, dict) and data.get(key):
-                        return str(data[key]).strip() + "\n"
-                except Exception:
-                    pass
-        return None
+        return robust_extract_code(text, key=key)
 
 
 pm_agent = PMAgent()

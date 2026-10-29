@@ -806,8 +806,9 @@ Các phân hệ chỉ giao tiếp qua các tệp hợp đồng tại thư mục 
                 workspace_api_context=api_context
             )
 
-        if strict_production_mode and not llm_generated:
-            # In Strict Production Mode, do NOT silently write fake DomainRecord template if LLM was unreachable
+        allow_mock = os.getenv("AISDO_ALLOW_MOCK_FALLBACK") == "1"
+        if not llm_generated and not allow_mock:
+            # Transparently fail if LLM was unreachable or did not generate code (NEVER secretly write fake DomainRecord)
             return {
                 "status": "FAILED",
                 "developer": "Alex (Senior Dev)",
@@ -821,9 +822,9 @@ Các phân hệ chỉ giao tiếp qua các tệp hợp đồng tại thư mục 
                 "llm_generated": False,
                 "self_healed": False,
                 "test_passed": False,
-                "test_output": "STRICT_PRODUCTION_MODE: AI Gateway không trả về mã nguồn hợp lệ (Không dùng code giả lập DomainRecord). Vui lòng kiểm tra kết nối LLM hoặc code trực tiếp trên Live Task IDE.",
+                "test_output": f"AI Engine ('{getattr(dev_agent, 'engine_kind', 'antigravity')}') không sinh được mã nguồn hợp lệ cho task `{task['task_id']}` (`{mod_name}`). Hệ thống từ chối sinh mã giả DomainRecord.",
                 "git_commit": "NONE",
-                "evidence": f"Task `{task['task_id']}` (`{mod_name}`) tạm dừng do chế độ Strict Production yêu cầu mã nguồn thực từ LLM/Dev."
+                "evidence": f"Task `{task['task_id']}` (`{mod_name}`) tạm dừng do AI Engine không sinh được mã nguồn thực tế."
             }
 
         with open(src_file, "w", encoding="utf-8") as f:
@@ -847,8 +848,8 @@ Các phân hệ chỉ giao tiếp qua các tệp hợp đồng tại thư mục 
             with open(test_file, "w", encoding="utf-8") as f:
                 f.write(fixed_tst)
             single_test = self.run_single_test_file(project_id, test_filename, custom_ws_path=active_ws)
-            if not single_test["passed"] and not strict_production_mode:
-                # Only use fallback template when strict_production_mode is False
+            if not single_test["passed"] and allow_mock:
+                # Only use fallback template when specifically running offline test suite with mock enabled
                 fb_src, fb_tst = dev_agent._deterministic_domain_module(
                     project_name, task, existing_source=existing_source, existing_test=existing_test
                 )

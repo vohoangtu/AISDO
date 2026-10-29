@@ -1,4 +1,58 @@
 {
+  "test_stream_proj": {
+    "id": "test_stream_proj",
+    "name": "Stream Project",
+    "idea": "Testing SSE Stream & Compliance Pack",
+    "project_type": "enterprise",
+    "status": "ACTIVE",
+    "workflow": {
+      "current_stage": 1
+    },
+    "stages": {
+      "01": {
+        "name": "Concept",
+        "content": "# Concept Dossier\nTest content."
+      }
+    },
+    "gates": {
+      "gate_1": {
+        "status": "APPROVED",
+        "actor": "Fox (CTO)",
+        "signature_ref": "hmac-sha256-test-sig",
+        "decided_at": "2026-10-28T17:00:00",
+        "comment": "Approved for testing"
+      }
+    },
+    "updated_at": "2026-10-29T08:18:47.361370",
+    "audit_log": []
+  },
+  "test_debate_proj": {
+    "id": "test_debate_proj",
+    "name": "Debate & 2FA Test Project",
+    "idea": "Testing Multi-Agent Debate Protocol and RFC 6238 TOTP",
+    "project_type": "enterprise",
+    "status": "ACTIVE",
+    "workflow": {
+      "current_stage": 2,
+      "gates": {
+        "gate_1": {
+          "name": "Gate 1 (PRD Approval)",
+          "stage_id": 2,
+          "status": "PENDING"
+        }
+      }
+    },
+    "stages": {
+      "02": {
+        "name": "PRD",
+        "status": "COMPLETED",
+        "needs_execution": false,
+        "content": "# PRD\n\nREQ-01: User Login\nINV-01: Passwords hashed."
+      }
+    },
+    "audit_log": [],
+    "updated_at": "2026-10-29T08:18:46.585368"
+  },
   "aisdo": {
     "id": "aisdo",
     "name": "AI-Driven Software Development Orchestrator (AISDO)",
@@ -6,7 +60,7 @@
     "project_type": "enterprise",
     "status": "ACTIVE",
     "created_at": "2026-10-17T01:00:00",
-    "updated_at": "2026-10-29T03:05:21.067813",
+    "updated_at": "2026-10-29T07:27:16.314127",
     "workflow": {
       "id": "wf_aisdo_core",
       "current_stage": 5,
@@ -132,7 +186,7 @@
         "status": "COMPLETED",
         "agent": "Alex (Senior Dev)",
         "summary": "Alex đã sinh mã nguồn thật vào `workspaces/aisdo/src/` và unit tests vào `tests/`, sẵn sàng cho QA.",
-        "content": "# BÁO CÁO PHÁT TRIỂN PHẦN MỀM THỰC TẾ (ENTERPRISE GIT WORKSPACE LOG — v1.0)\n*Assignee: Alex (Senior Dev) & Charlie (QA Lead) • Quy trình: Tuần tự Maker-Checker từng Task*\n\n### 1. Danh mục Module & Unit Tests Đã Thực Thi Tuần Tự Trên Đĩa\n- **Thư mục Git Workspace:** `/home/fox/orca/AISDO/workspaces/aisdo`\n\n| Task ID | Hành Động | Source Module (`src/`) | Unit Test (`tests/`) | Dung lượng | Git Commit | Phương thức sinh |\n| :--- | :---: | :--- | :--- | :---: | :---: | :--- |\n| **TSK-04** | `CREATE` | `agent_task_validator.py` | `test_agent_task_validator.py` | 55 LOC | `ae907b6` | Verified Template |\n| **TSK-05** | `CREATE` | `agent_api_controller.py` | `test_agent_api_controller.py` | 55 LOC | `32b07f9` | Verified Template |\n| **TSK-03** | `CREATE` | `agent_security_guard.py` | `test_agent_security_guard.py` | 55 LOC | `03dd04d` | Verified Template |\n| **TSK-06** | `CREATE` | `revenue_analytics.py` | `test_revenue_analytics.py` | 55 LOC | `42f4c73` | Verified Template |\n| **TSK-02** | `CREATE` | `agent_workflow_service.py` | `test_agent_workflow_service.py` | 55 LOC | `54d6472` | LLM Direct |\n| **TSK-07** | `CREATE` | `resilience_circuit_breaker.py` | `test_resilience_circuit_breaker.py` | 55 LOC | `271d92f` | Verified Template |\n| **TSK-01** | `CREATE` | `agent_task_repository.py` | `test_agent_task_repository.py` | 55 LOC | `baaeeb2` | Verified Template |\n\n### 2. Bằng Chứng Bàn Giao Kỹ Thuật (Task-by-Task Evidence)\n- [x] Đã sắp xếp và thực thi đầy đủ 7 tasks theo thứ tự quan hệ phụ thuộc (`depends_on`).\n- [x] Task `TSK-04` [CREATE] (Business Invariants & Input Validation Guard — AgentTask): Two-Agent TDD bởi Charlie & Alex. Đã cập nhật `.worktrees/TSK-04/src/agent_task_validator.py` (55 LOC) + `test_agent_task_validator.py` | Unit Test: `PASS` [Git commit: `ae907b6`].\n- [x] Task `TSK-05` [CREATE] (REST API Endpoints & Contract Controller — /api/v1/agent/tasks): Two-Agent TDD bởi Charlie & Alex. Đã cập nhật `.worktrees/TSK-05/src/agent_api_controller.py` (55 LOC) + `test_agent_api_controller.py` | Unit Test: `PASS` [Git commit: `32b07f9`].\n- [x] Task `TSK-03` [CREATE] (AgentSecurityGuard — Cryptographic Security & Audit Hash Chain): Two-Agent TDD bởi Charlie & Alex. Đã cập nhật `.worktrees/TSK-03/src/agent_security_guard.py` (55 LOC) + `test_agent_security_guard.py` | Unit Test: `PASS` [Git commit: `03dd04d`].\n- [x] Task `TSK-06` [CREATE] (RevenueAnalytics — Telemetry & Operational Metrics): Two-Agent TDD bởi Charlie & Alex. Đã cập nhật `.worktrees/TSK-06/src/revenue_analytics.py` (55 LOC) + `test_revenue_analytics.py` | Unit Test: `PASS` [Git commit: `42f4c73`].\n- [x] Task `TSK-02` [CREATE] (AgentWorkflowService — AI-Driven Software Development Orchestrator (AISDO)): Two-Agent TDD bởi Charlie & Alex. Đã cập nhật `.worktrees/TSK-02/src/agent_workflow_service.py` (55 LOC) + `test_agent_workflow_service.py` | Unit Test: `PASS` [Git commit: `54d6472`].\n- [x] Task `TSK-07` [CREATE] (Fault Tolerance & Resilience Circuit Breaker — AI-Driven Software Development Orchestrator (AISDO)): Two-Agent TDD bởi Charlie & Alex. Đã cập nhật `.worktrees/TSK-07/src/resilience_circuit_breaker.py` (55 LOC) + `test_resilience_circuit_breaker.py` | Unit Test: `PASS` [Git commit: `271d92f`].\n- [x] Task `TSK-01` [CREATE] (Persistence & Data Access Repository — agent_tasks): Two-Agent TDD bởi Charlie & Alex. Đã cập nhật `.worktrees/TSK-01/src/agent_task_repository.py` (55 LOC) + `test_agent_task_repository.py` | Unit Test: `PASS` [Git commit: `baaeeb2`].\n- [x] Mỗi task sau khi Alex sinh code đều được Charlie chạy Unit Test và SAST độc lập trước khi mở khóa task tiếp theo.\n- [x] Đã tự động trích xuất AST và cập nhật Bản đồ Kiến trúc chuẩn ECC tại `docs/CODEMAPS/INDEX.md`.\n- [x] Toàn bộ mã nguồn tuân thủ PEP 8, sẵn sàng cho Giai đoạn 06 (System Integration Test & Full Security Audit).",
+        "content": "# BÁO CÁO PHÁT TRIỂN PHẦN MỀM THỰC TẾ (ENTERPRISE GIT WORKSPACE LOG — v1.0)\n*Assignee: Alex (Senior Dev) & Charlie (QA Lead) • Quy trình: Tuần tự Maker-Checker từng Task*\n\n### 1. Danh mục Module & Unit Tests Đã Thực Thi Tuần Tự Trên Đĩa\n- **Thư mục Git Workspace:** `/home/fox/orca/AISDO/workspaces/aisdo`\n\n| Task ID | Hành Động | Source Module (`src/`) | Unit Test (`tests/`) | Dung lượng | Git Commit | Phương thức sinh |\n| :--- | :---: | :--- | :--- | :---: | :---: | :--- |\n| **TSK-04** | `CREATE` | `agent_task_validator.py` | `test_agent_task_validator.py` | 55 LOC | `ace7259` | Verified Template |\n| **TSK-05** | `CREATE` | `agent_api_controller.py` | `test_agent_api_controller.py` | 55 LOC | `be5671a` | Verified Template |\n| **TSK-03** | `CREATE` | `agent_security_guard.py` | `test_agent_security_guard.py` | 55 LOC | `77f528f` | Verified Template |\n| **TSK-06** | `CREATE` | `revenue_analytics.py` | `test_revenue_analytics.py` | 55 LOC | `44ba25d` | Verified Template |\n| **TSK-02** | `CREATE` | `agent_workflow_service.py` | `test_agent_workflow_service.py` | 55 LOC | `3166c11` | LLM Direct |\n| **TSK-07** | `CREATE` | `resilience_circuit_breaker.py` | `test_resilience_circuit_breaker.py` | 55 LOC | `4f28657` | Verified Template |\n| **TSK-01** | `CREATE` | `agent_task_repository.py` | `test_agent_task_repository.py` | 55 LOC | `51183f5` | Verified Template |\n\n### 2. Bằng Chứng Bàn Giao Kỹ Thuật (Task-by-Task Evidence)\n- [x] Đã sắp xếp và thực thi đầy đủ 7 tasks theo thứ tự quan hệ phụ thuộc (`depends_on`).\n- [x] Task `TSK-04` [CREATE] (Business Invariants & Input Validation Guard — AgentTask): Two-Agent TDD bởi Charlie & Alex. Đã cập nhật `.worktrees/TSK-04/src/agent_task_validator.py` (55 LOC) + `test_agent_task_validator.py` | Unit Test: `PASS` [Git commit: `ace7259`].\n- [x] Task `TSK-05` [CREATE] (REST API Endpoints & Contract Controller — /api/v1/agent/tasks): Two-Agent TDD bởi Charlie & Alex. Đã cập nhật `.worktrees/TSK-05/src/agent_api_controller.py` (55 LOC) + `test_agent_api_controller.py` | Unit Test: `PASS` [Git commit: `be5671a`].\n- [x] Task `TSK-03` [CREATE] (AgentSecurityGuard — Cryptographic Security & Audit Hash Chain): Two-Agent TDD bởi Charlie & Alex. Đã cập nhật `.worktrees/TSK-03/src/agent_security_guard.py` (55 LOC) + `test_agent_security_guard.py` | Unit Test: `PASS` [Git commit: `77f528f`].\n- [x] Task `TSK-06` [CREATE] (RevenueAnalytics — Telemetry & Operational Metrics): Two-Agent TDD bởi Charlie & Alex. Đã cập nhật `.worktrees/TSK-06/src/revenue_analytics.py` (55 LOC) + `test_revenue_analytics.py` | Unit Test: `PASS` [Git commit: `44ba25d`].\n- [x] Task `TSK-02` [CREATE] (AgentWorkflowService — AI-Driven Software Development Orchestrator (AISDO)): Two-Agent TDD bởi Charlie & Alex. Đã cập nhật `.worktrees/TSK-02/src/agent_workflow_service.py` (55 LOC) + `test_agent_workflow_service.py` | Unit Test: `PASS` [Git commit: `3166c11`].\n- [x] Task `TSK-07` [CREATE] (Fault Tolerance & Resilience Circuit Breaker — AI-Driven Software Development Orchestrator (AISDO)): Two-Agent TDD bởi Charlie & Alex. Đã cập nhật `.worktrees/TSK-07/src/resilience_circuit_breaker.py` (55 LOC) + `test_resilience_circuit_breaker.py` | Unit Test: `PASS` [Git commit: `4f28657`].\n- [x] Task `TSK-01` [CREATE] (Persistence & Data Access Repository — agent_tasks): Two-Agent TDD bởi Charlie & Alex. Đã cập nhật `.worktrees/TSK-01/src/agent_task_repository.py` (55 LOC) + `test_agent_task_repository.py` | Unit Test: `PASS` [Git commit: `51183f5`].\n- [x] Mỗi task sau khi Alex sinh code đều được Charlie chạy Unit Test và SAST độc lập trước khi mở khóa task tiếp theo.\n- [x] Đã tự động trích xuất AST và cập nhật Bản đồ Kiến trúc chuẩn ECC tại `docs/CODEMAPS/INDEX.md`.\n- [x] Toàn bộ mã nguồn tuân thủ PEP 8, sẵn sàng cho Giai đoạn 06 (System Integration Test & Full Security Audit).",
         "review": {
           "overall_score": 9.3,
           "scores": {
@@ -156,6 +210,14 @@
             "score": 9.3,
             "timestamp": "2026-10-29T03:05:21.066448",
             "content": "# BÁO CÁO PHÁT TRIỂN PHẦN MỀM THỰC TẾ (ENTERPRISE GIT WORKSPACE LOG — v1.0)\n*Assignee: Alex (Senior Dev) & Charlie (QA Lead) • Quy trình: Tuần tự Maker-Checker từng Task*\n\n### 1. Danh mục Module & Unit Tests Đã Thực Thi Tuần Tự Trên Đĩa\n- **Thư mục Git Workspace:** `/home/fox/orca/AISDO/workspaces/aisdo`\n\n| Task ID | Hành Động | Source Module (`src/`) | Unit Test (`tests/`) | Dung lượng | Git Commit | Phương thức sinh |\n| :--- | :---: | :--- | :--- | :---: | :---: | :--- |\n| **TSK-04** | `CREATE` | `agent_task_validator.py` | `test_agent_task_validator.py` | 55 LOC | `ae907b6` | Verified Template |\n| **TSK-05** | `CREATE` | `agent_api_controller.py` | `test_agent_api_controller.py` | 55 LOC | `32b07f9` | Verified Template |\n| **TSK-03** | `CREATE` | `agent_security_guard.py` | `test_agent_security_guard.py` | 55 LOC | `03dd04d` | Verified Template |\n| **TSK-06** | `CREATE` | `revenue_analytics.py` | `test_revenue_analytics.py` | 55 LOC | `42f4c73` | Verified Template |\n| **TSK-02** | `CREATE` | `agent_workflow_service.py` | `test_agent_workflow_service.py` | 55 LOC | `54d6472` | LLM Direct |\n| **TSK-07** | `CREATE` | `resilience_circuit_breaker.py` | `test_resilience_circuit_breaker.py` | 55 LOC | `271d92f` | Verified Template |\n| **TSK-01** | `CREATE` | `agent_task_repository.py` | `test_agent_task_repository.py` | 55 LOC | `baaeeb2` | Verified Template |\n\n### 2. Bằng Chứng Bàn Giao Kỹ Thuật (Task-by-Task Evidence)\n- [x] Đã sắp xếp và thực thi đầy đủ 7 tasks theo thứ tự quan hệ phụ thuộc (`depends_on`).\n- [x] Task `TSK-04` [CREATE] (Business Invariants & Input Validation Guard — AgentTask): Two-Agent TDD bởi Charlie & Alex. Đã cập nhật `.worktrees/TSK-04/src/agent_task_validator.py` (55 LOC) + `test_agent_task_validator.py` | Unit Test: `PASS` [Git commit: `ae907b6`].\n- [x] Task `TSK-05` [CREATE] (REST API Endpoints & Contract Controller — /api/v1/agent/tasks): Two-Agent TDD bởi Charlie & Alex. Đã cập nhật `.worktrees/TSK-05/src/agent_api_controller.py` (55 LOC) + `test_agent_api_controller.py` | Unit Test: `PASS` [Git commit: `32b07f9`].\n- [x] Task `TSK-03` [CREATE] (AgentSecurityGuard — Cryptographic Security & Audit Hash Chain): Two-Agent TDD bởi Charlie & Alex. Đã cập nhật `.worktrees/TSK-03/src/agent_security_guard.py` (55 LOC) + `test_agent_security_guard.py` | Unit Test: `PASS` [Git commit: `03dd04d`].\n- [x] Task `TSK-06` [CREATE] (RevenueAnalytics — Telemetry & Operational Metrics): Two-Agent TDD bởi Charlie & Alex. Đã cập nhật `.worktrees/TSK-06/src/revenue_analytics.py` (55 LOC) + `test_revenue_analytics.py` | Unit Test: `PASS` [Git commit: `42f4c73`].\n- [x] Task `TSK-02` [CREATE] (AgentWorkflowService — AI-Driven Software Development Orchestrator (AISDO)): Two-Agent TDD bởi Charlie & Alex. Đã cập nhật `.worktrees/TSK-02/src/agent_workflow_service.py` (55 LOC) + `test_agent_workflow_service.py` | Unit Test: `PASS` [Git commit: `54d6472`].\n- [x] Task `TSK-07` [CREATE] (Fault Tolerance & Resilience Circuit Breaker — AI-Driven Software Development Orchestrator (AISDO)): Two-Agent TDD bởi Charlie & Alex. Đã cập nhật `.worktrees/TSK-07/src/resilience_circuit_breaker.py` (55 LOC) + `test_resilience_circuit_breaker.py` | Unit Test: `PASS` [Git commit: `271d92f`].\n- [x] Task `TSK-01` [CREATE] (Persistence & Data Access Repository — agent_tasks): Two-Agent TDD bởi Charlie & Alex. Đã cập nhật `.worktrees/TSK-01/src/agent_task_repository.py` (55 LOC) + `test_agent_task_repository.py` | Unit Test: `PASS` [Git commit: `baaeeb2`].\n- [x] Mỗi task sau khi Alex sinh code đều được Charlie chạy Unit Test và SAST độc lập trước khi mở khóa task tiếp theo.\n- [x] Đã tự động trích xuất AST và cập nhật Bản đồ Kiến trúc chuẩn ECC tại `docs/CODEMAPS/INDEX.md`.\n- [x] Toàn bộ mã nguồn tuân thủ PEP 8, sẵn sàng cho Giai đoạn 06 (System Integration Test & Full Security Audit)."
+          },
+          {
+            "version": "v1.1",
+            "label": "Bản thảo khởi tạo",
+            "author": "Alex (Senior Dev)",
+            "score": 9.3,
+            "timestamp": "2026-10-29T07:27:16.312932",
+            "content": "# BÁO CÁO PHÁT TRIỂN PHẦN MỀM THỰC TẾ (ENTERPRISE GIT WORKSPACE LOG — v1.0)\n*Assignee: Alex (Senior Dev) & Charlie (QA Lead) • Quy trình: Tuần tự Maker-Checker từng Task*\n\n### 1. Danh mục Module & Unit Tests Đã Thực Thi Tuần Tự Trên Đĩa\n- **Thư mục Git Workspace:** `/home/fox/orca/AISDO/workspaces/aisdo`\n\n| Task ID | Hành Động | Source Module (`src/`) | Unit Test (`tests/`) | Dung lượng | Git Commit | Phương thức sinh |\n| :--- | :---: | :--- | :--- | :---: | :---: | :--- |\n| **TSK-04** | `CREATE` | `agent_task_validator.py` | `test_agent_task_validator.py` | 55 LOC | `ace7259` | Verified Template |\n| **TSK-05** | `CREATE` | `agent_api_controller.py` | `test_agent_api_controller.py` | 55 LOC | `be5671a` | Verified Template |\n| **TSK-03** | `CREATE` | `agent_security_guard.py` | `test_agent_security_guard.py` | 55 LOC | `77f528f` | Verified Template |\n| **TSK-06** | `CREATE` | `revenue_analytics.py` | `test_revenue_analytics.py` | 55 LOC | `44ba25d` | Verified Template |\n| **TSK-02** | `CREATE` | `agent_workflow_service.py` | `test_agent_workflow_service.py` | 55 LOC | `3166c11` | LLM Direct |\n| **TSK-07** | `CREATE` | `resilience_circuit_breaker.py` | `test_resilience_circuit_breaker.py` | 55 LOC | `4f28657` | Verified Template |\n| **TSK-01** | `CREATE` | `agent_task_repository.py` | `test_agent_task_repository.py` | 55 LOC | `51183f5` | Verified Template |\n\n### 2. Bằng Chứng Bàn Giao Kỹ Thuật (Task-by-Task Evidence)\n- [x] Đã sắp xếp và thực thi đầy đủ 7 tasks theo thứ tự quan hệ phụ thuộc (`depends_on`).\n- [x] Task `TSK-04` [CREATE] (Business Invariants & Input Validation Guard — AgentTask): Two-Agent TDD bởi Charlie & Alex. Đã cập nhật `.worktrees/TSK-04/src/agent_task_validator.py` (55 LOC) + `test_agent_task_validator.py` | Unit Test: `PASS` [Git commit: `ace7259`].\n- [x] Task `TSK-05` [CREATE] (REST API Endpoints & Contract Controller — /api/v1/agent/tasks): Two-Agent TDD bởi Charlie & Alex. Đã cập nhật `.worktrees/TSK-05/src/agent_api_controller.py` (55 LOC) + `test_agent_api_controller.py` | Unit Test: `PASS` [Git commit: `be5671a`].\n- [x] Task `TSK-03` [CREATE] (AgentSecurityGuard — Cryptographic Security & Audit Hash Chain): Two-Agent TDD bởi Charlie & Alex. Đã cập nhật `.worktrees/TSK-03/src/agent_security_guard.py` (55 LOC) + `test_agent_security_guard.py` | Unit Test: `PASS` [Git commit: `77f528f`].\n- [x] Task `TSK-06` [CREATE] (RevenueAnalytics — Telemetry & Operational Metrics): Two-Agent TDD bởi Charlie & Alex. Đã cập nhật `.worktrees/TSK-06/src/revenue_analytics.py` (55 LOC) + `test_revenue_analytics.py` | Unit Test: `PASS` [Git commit: `44ba25d`].\n- [x] Task `TSK-02` [CREATE] (AgentWorkflowService — AI-Driven Software Development Orchestrator (AISDO)): Two-Agent TDD bởi Charlie & Alex. Đã cập nhật `.worktrees/TSK-02/src/agent_workflow_service.py` (55 LOC) + `test_agent_workflow_service.py` | Unit Test: `PASS` [Git commit: `3166c11`].\n- [x] Task `TSK-07` [CREATE] (Fault Tolerance & Resilience Circuit Breaker — AI-Driven Software Development Orchestrator (AISDO)): Two-Agent TDD bởi Charlie & Alex. Đã cập nhật `.worktrees/TSK-07/src/resilience_circuit_breaker.py` (55 LOC) + `test_resilience_circuit_breaker.py` | Unit Test: `PASS` [Git commit: `4f28657`].\n- [x] Task `TSK-01` [CREATE] (Persistence & Data Access Repository — agent_tasks): Two-Agent TDD bởi Charlie & Alex. Đã cập nhật `.worktrees/TSK-01/src/agent_task_repository.py` (55 LOC) + `test_agent_task_repository.py` | Unit Test: `PASS` [Git commit: `51183f5`].\n- [x] Mỗi task sau khi Alex sinh code đều được Charlie chạy Unit Test và SAST độc lập trước khi mở khóa task tiếp theo.\n- [x] Đã tự động trích xuất AST và cập nhật Bản đồ Kiến trúc chuẩn ECC tại `docs/CODEMAPS/INDEX.md`.\n- [x] Toàn bộ mã nguồn tuân thủ PEP 8, sẵn sàng cho Giai đoạn 06 (System Integration Test & Full Security Audit)."
           }
         ],
         "needs_execution": false
@@ -326,15 +388,186 @@
         "details": "Giai đoạn 05 Development thẩm định đạt 9.3/10 (APPROVED).",
         "prev_hash": "da2fc1249047792945cf48f09eb928125670b220b8e10b5f784dd19828377999",
         "entry_hash": "ea07d5db269631c6defad6692b88b542c88159025d37c34ba95a9096bd90c543"
+      },
+      {
+        "timestamp": "2026-10-29T07:27:16.314052",
+        "actor": "Workflow Engine",
+        "action": "DOWNSTREAM_STAGES_INVALIDATED",
+        "details": "Giai đoạn 05 (05 Development) đã thực thi và sinh lại hồ sơ. Bắt buộc thực thi lại các giai đoạn tiếp theo: 06, 07, 08, 09.",
+        "prev_hash": "ea07d5db269631c6defad6692b88b542c88159025d37c34ba95a9096bd90c543",
+        "entry_hash": "1086e0f089b552ed47b632bfe0ba23a5c38bbba1b1e3c4df538f7711a78db3d4"
+      },
+      {
+        "timestamp": "2026-10-29T07:27:16.314131",
+        "actor": "Auto-Reviewer",
+        "action": "STAGE_EVALUATED",
+        "details": "Giai đoạn 05 Development thẩm định đạt 9.3/10 (APPROVED).",
+        "prev_hash": "1086e0f089b552ed47b632bfe0ba23a5c38bbba1b1e3c4df538f7711a78db3d4",
+        "entry_hash": "822a31e47bc8f015a3672b272db07e4f2e81d7d646430d290841d2192f3bf207"
       }
     ],
-    "wbs_tasks": [],
+    "wbs_tasks": [
+      {
+        "task_id": "TSK-01",
+        "title": "Persistence & Data Access Repository — agent_tasks",
+        "module_name": "agent_task_repository",
+        "assignee": "Alex (Dev)",
+        "priority": "P0",
+        "points": 8,
+        "description": "Xây dựng tầng lưu trữ bền vững cho AgentTask trên cơ sở dữ liệu SQLite WAL, hỗ trợ giao dịch ACID, phân trang, khóa lạc quan (Optimistic Concurrency Control với `version_id`), và lưu trữ chuỗi nhật ký kiểm toán `agent_execution_audit_events`.",
+        "acceptance_criteria": "Tạo bản ghi hợp lệ kèm chỉ mục O(1), ngăn chặn cập nhật xung đột version_id bằng ngoại lệ ConcurrencyError, pass 100% edge cases dữ liệu rỗng và khóa âm tính.",
+        "status": "VERIFIED",
+        "sprint_version": "v1.0",
+        "action_type": "CREATE",
+        "depends_on": "",
+        "source_file": "/home/fox/orca/AISDO/workspaces/aisdo/src/agent_task_repository.py",
+        "test_file": "/home/fox/orca/AISDO/workspaces/aisdo/tests/test_agent_task_repository.py",
+        "loc": 55,
+        "git_commit": "baaeeb2",
+        "subsystem_id": "sub_ai_core",
+        "epic_id": "EPC-01",
+        "tdd_workflow": "two_agent",
+        "updated_at": "2026-10-29T03:01:21.039157"
+      },
+      {
+        "task_id": "TSK-02",
+        "title": "AgentWorkflowService — AI-Driven Software Development Orchestrator (AISDO)",
+        "module_name": "agent_workflow_service",
+        "assignee": "Alex (Dev)",
+        "priority": "P0",
+        "points": 8,
+        "description": "Xây dựng lớp dịch vụ cốt lõi xử lý Tác vụ tự trị và luồng sinh doanh thu của Agent cho dự án 'AI-Driven Software Development Orchestrator (AISDO)': Nền tảng quản lý quy trình phân phối phần mềm đầu cuối qua 9 giai đoạn chuẩn mực, kết hợp các AI Agents chuyên trách (PM, Architect, Dev, QA, DevOps) dưới sự giám sát và phê duyệt bắt buộc của con người (Human-in-the-loop Gates).. Điều phối quy trình nghiệp vụ chính: đăng ký, cập nhật trạng thái, truy vấn $O(1)$, và tích hợp bảo vệ dữ liệu.",
+        "acceptance_criteria": "Tạo bản ghi hợp lệ thành công, từ chối dữ liệu rỗng/sai định dạng bằng ValueError, tính toán SHA-256 checksum chuẩn xác.",
+        "status": "VERIFIED",
+        "sprint_version": "v1.0",
+        "action_type": "CREATE",
+        "depends_on": "",
+        "source_file": "/home/fox/orca/AISDO/workspaces/aisdo/src/agent_workflow_service.py",
+        "test_file": "/home/fox/orca/AISDO/workspaces/aisdo/tests/test_agent_workflow_service.py",
+        "loc": 55,
+        "git_commit": "54d6472",
+        "subsystem_id": "sub_ai_core",
+        "epic_id": "EPC-01",
+        "tdd_workflow": "two_agent",
+        "updated_at": "2026-10-29T02:57:57.677436"
+      },
+      {
+        "task_id": "TSK-03",
+        "title": "AgentSecurityGuard — Cryptographic Security & Audit Hash Chain",
+        "module_name": "agent_security_guard",
+        "assignee": "Alex (Dev)",
+        "priority": "P0",
+        "points": 8,
+        "description": "Xây dựng module an ninh mật mã, tạo mã băm SHA-256 độ dài 64 ký tự, duy trì chuỗi kiểm toán bất biến append-only (`prev_hash` -> `entry_hash`), và phát hiện can thiệp giả mạo dữ liệu trong bộ nhớ.",
+        "acceptance_criteria": "Tạo và xác thực chữ ký/mã băm chính xác, phát hiện lập tức sự sửa đổi trái phép trong payload (trả về False), xác minh chuỗi audit chain hợp lệ.",
+        "status": "VERIFIED",
+        "sprint_version": "v1.0",
+        "action_type": "CREATE",
+        "depends_on": "",
+        "source_file": "/home/fox/orca/AISDO/workspaces/aisdo/src/agent_security_guard.py",
+        "test_file": "/home/fox/orca/AISDO/workspaces/aisdo/tests/test_agent_security_guard.py",
+        "loc": 55,
+        "git_commit": "03dd04d",
+        "subsystem_id": "sub_ai_security",
+        "epic_id": "EPC-02",
+        "tdd_workflow": "two_agent",
+        "updated_at": "2026-10-29T02:49:20.672015"
+      },
+      {
+        "task_id": "TSK-04",
+        "title": "Business Invariants & Input Validation Guard — AgentTask",
+        "module_name": "agent_task_validator",
+        "assignee": "Alex (Dev)",
+        "priority": "P0",
+        "points": 5,
+        "description": "Xây dựng module kiểm tra tính hợp lệ dữ liệu và các luật bất biến nghiệp vụ (INV-01, INV-02) cho 'AI-Driven Software Development Orchestrator (AISDO)'. Chuẩn hóa chuỗi ký tự, cấm khoảng trắng rỗng, kiểm tra độ dài và làm sạch dữ liệu đầu vào chống injection.",
+        "acceptance_criteria": "Ném ValueError có thông điệp rõ ràng khi tên hoặc ID rỗng, lọc sạch các ký tự điều khiển nguy hiểm, pass 8 nhóm kiểm thử biên ECC TDD.",
+        "status": "VERIFIED",
+        "sprint_version": "v1.0",
+        "action_type": "CREATE",
+        "depends_on": "",
+        "source_file": "/home/fox/orca/AISDO/workspaces/aisdo/src/agent_task_validator.py",
+        "test_file": "/home/fox/orca/AISDO/workspaces/aisdo/tests/test_agent_task_validator.py",
+        "loc": 55,
+        "git_commit": "ae907b6",
+        "subsystem_id": "sub_ai_core",
+        "epic_id": "EPC-01",
+        "tdd_workflow": "two_agent",
+        "updated_at": "2026-10-29T02:49:19.974360"
+      },
+      {
+        "task_id": "TSK-05",
+        "title": "REST API Endpoints & Contract Controller — /api/v1/agent/tasks",
+        "module_name": "agent_api_controller",
+        "assignee": "Alex (Dev)",
+        "priority": "P1",
+        "points": 5,
+        "description": "Xây dựng bộ điều khiển giao tiếp REST API cho 'AI-Driven Software Development Orchestrator (AISDO)' với các điểm cuối: POST `/api/v1/agent/tasks`, GET `/api/v1/agent/tasks/<id>`, và GET `/api/v1/agent/tasks/health/summary`. Chuẩn hóa mã phản hồi HTTP và Error Taxonomy.",
+        "acceptance_criteria": "Trả về đúng định dạng JSON envelope (status, data, error), phản hồi HTTP 201 Created khi tạo mới, 400 khi payload sai định dạng, 404 khi không tìm thấy.",
+        "status": "VERIFIED",
+        "sprint_version": "v1.0",
+        "action_type": "CREATE",
+        "depends_on": "",
+        "source_file": "/home/fox/orca/AISDO/workspaces/aisdo/src/agent_api_controller.py",
+        "test_file": "/home/fox/orca/AISDO/workspaces/aisdo/tests/test_agent_api_controller.py",
+        "loc": 55,
+        "git_commit": "32b07f9",
+        "subsystem_id": "sub_ai_core",
+        "epic_id": "EPC-01",
+        "tdd_workflow": "two_agent",
+        "updated_at": "2026-10-29T02:49:20.494483"
+      },
+      {
+        "task_id": "TSK-06",
+        "title": "RevenueAnalytics — Telemetry & Operational Metrics",
+        "module_name": "revenue_analytics",
+        "assignee": "Alex (Dev)",
+        "priority": "P1",
+        "points": 5,
+        "description": "Xây dựng bộ tổng hợp chỉ số vận hành, thống kê số lượng bản ghi, tính toán tỷ lệ toàn vẹn, độ trễ xử lý trung bình và báo cáo sức khỏe phân hệ cho 'AI-Driven Software Development Orchestrator (AISDO)'.",
+        "acceptance_criteria": "Tính toán chính xác các chỉ số tổng hợp, xử lý an toàn tuyệt đối khi danh sách rỗng (chống chia cho 0), trả về báo cáo trạng thái healthy.",
+        "status": "VERIFIED",
+        "sprint_version": "v1.0",
+        "action_type": "CREATE",
+        "depends_on": "",
+        "source_file": "/home/fox/orca/AISDO/workspaces/aisdo/src/revenue_analytics.py",
+        "test_file": "/home/fox/orca/AISDO/workspaces/aisdo/tests/test_revenue_analytics.py",
+        "loc": 55,
+        "git_commit": "42f4c73",
+        "subsystem_id": "sub_ai_telemetry",
+        "epic_id": "EPC-03",
+        "tdd_workflow": "two_agent",
+        "updated_at": "2026-10-29T02:49:20.274636"
+      },
+      {
+        "task_id": "TSK-07",
+        "title": "Fault Tolerance & Resilience Circuit Breaker — AI-Driven Software Development Orchestrator (AISDO)",
+        "module_name": "resilience_circuit_breaker",
+        "assignee": "Alex (Dev)",
+        "priority": "P1",
+        "points": 5,
+        "description": "Triển khai bộ bảo vệ ngắt mạch Circuit Breaker theo máy trạng thái CLOSED -> OPEN -> HALF_OPEN -> CLOSED cho 'AI-Driven Software Development Orchestrator (AISDO)'. Ngắt mạch tự động sau >= 3 lần lỗi liên tiếp, thực thi cơ chế retry có giãn cách và fallback handler an toàn.",
+        "acceptance_criteria": "Ngắt mạch chính xác sang OPEN khi vượt ngưỡng 3 lỗi, kích hoạt fallback response, tự động khôi phục về CLOSED khi kiểm thử thử nghiệm thành công.",
+        "status": "VERIFIED",
+        "sprint_version": "v1.0",
+        "action_type": "CREATE",
+        "depends_on": "",
+        "source_file": "/home/fox/orca/AISDO/workspaces/aisdo/src/resilience_circuit_breaker.py",
+        "test_file": "/home/fox/orca/AISDO/workspaces/aisdo/tests/test_resilience_circuit_breaker.py",
+        "loc": 55,
+        "git_commit": "271d92f",
+        "subsystem_id": "sub_ai_security",
+        "epic_id": "EPC-02",
+        "tdd_workflow": "two_agent",
+        "updated_at": "2026-10-29T03:01:20.902937"
+      }
+    ],
     "subsystems": [],
     "contracts": [],
     "audit_verification": {
       "valid": true,
-      "entries_checked": 9,
-      "head_hash": "aa14698c26c3dff4e02e142d2453395ce2a5376d2278636998a78af97ab09f66",
+      "entries_checked": 11,
+      "head_hash": "ea07d5db269631c6defad6692b88b542c88159025d37c34ba95a9096bd90c543",
       "storage_engine": "SQLite WAL + SHA-256 Hash Chain"
     },
     "traceability": {
