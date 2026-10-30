@@ -731,6 +731,13 @@ Hãy viết **Hồ sơ Nghiệm thu & Tổng kết Dự án (Enterprise Close & 
                 project.get("stages", {}).get("4", {}).get("content", "")
             )
 
+            if stage_id == 2:
+                try:
+                    from app.ui_prototyper import ui_prototyper
+                    ui_prototyper.generate_prototype(project)
+                except Exception as _e:
+                    logger.warning(f"Failed to auto-generate UI prototype: {_e}")
+
             # Invalidate downstream stages because stage_id document has been generated/regenerated
             self._invalidate_downstream_stages(
                 project,
@@ -980,6 +987,13 @@ Hãy viết **Hồ sơ Nghiệm thu & Tổng kết Dự án (Enterprise Close & 
             project.get("stages", {}).get("4", {}).get("content", "")
         )
 
+        if stage_id == 2:
+            try:
+                from app.ui_prototyper import ui_prototyper
+                ui_prototyper.generate_prototype(project)
+            except Exception as _e:
+                logger.warning(f"Failed to auto-generate UI prototype on section regenerate: {_e}")
+
         self._invalidate_downstream_stages(
             project,
             from_stage=stage_id,
@@ -1060,6 +1074,13 @@ Hãy viết **Hồ sơ Nghiệm thu & Tổng kết Dự án (Enterprise Close & 
             project.get("stages", {}).get("3", {}).get("content", ""),
             project.get("stages", {}).get("4", {}).get("content", "")
         )
+
+        if stage_id == 2:
+            try:
+                from app.ui_prototyper import ui_prototyper
+                ui_prototyper.generate_prototype(project)
+            except Exception as _e:
+                logger.warning(f"Failed to auto-generate UI prototype on section regenerate: {_e}")
 
         self._invalidate_downstream_stages(
             project,
@@ -1436,6 +1457,13 @@ Hãy viết **Hồ sơ Nghiệm thu & Tổng kết Dự án (Enterprise Close & 
             project.get("stages", {}).get("3", {}).get("content", ""),
             project.get("stages", {}).get("4", {}).get("content", "")
         )
+
+        if stage_id == 2:
+            try:
+                from app.ui_prototyper import ui_prototyper
+                ui_prototyper.generate_prototype(project)
+            except Exception as _e:
+                logger.warning(f"Failed to auto-generate UI prototype on section regenerate: {_e}")
 
         self._invalidate_downstream_stages(
             project,

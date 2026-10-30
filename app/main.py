@@ -565,6 +565,36 @@ async def get_all_stage_sections():
     return STAGE_SECTIONS
 
 
+@app.get("/api/projects/{project_id}/prototype")
+async def get_project_prototype(project_id: str):
+    from app.ui_prototyper import ui_prototyper
+    proto_path = ui_prototyper.get_prototype_file_path(project_id)
+    if os.path.exists(proto_path):
+        with open(proto_path, "r", encoding="utf-8") as f:
+            html_content = f.read()
+    else:
+        project = project_storage.get_project(project_id)
+        if not project:
+            raise HTTPException(status_code=404, detail="Project not found")
+        html_content = ui_prototyper.generate_prototype(project)
+    return Response(content=html_content, media_type="text/html; charset=utf-8")
+
+
+@app.post("/api/projects/{project_id}/prototype/generate")
+async def generate_project_prototype(project_id: str):
+    from app.ui_prototyper import ui_prototyper
+    project = project_storage.get_project(project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    html_content = ui_prototyper.generate_prototype(project)
+    return {
+        "status": "SUCCESS",
+        "project_id": project_id,
+        "prototype_url": f"/api/projects/{project_id}/prototype",
+        "file_size": len(html_content)
+    }
+
+
 @app.post("/api/projects/{project_id}/stages/advance")
 async def advance_stage(project_id: str):
     try:

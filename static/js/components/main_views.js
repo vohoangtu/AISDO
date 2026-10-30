@@ -164,6 +164,16 @@ function renderArtifactAndReview() {
       vPills.appendChild(revBtn);
     }
 
+    if (selectedPhase === 2) {
+      const protoBtn = document.createElement('button');
+      protoBtn.className = 'btn btn-secondary';
+      protoBtn.style.cssText = 'padding: 5px 12px; font-size: 0.78rem; border-color: #3b82f6; color: #60a5fa; font-weight:600; background: #1e3a8a25;';
+      protoBtn.innerHTML = `<i class="fa-solid fa-desktop"></i> 👁️ Demo Giao Diện (UI Prototype)`;
+      protoBtn.title = "Mở bản mẫu giao diện tương tác mô phỏng 4 trạng thái theo BDD User Stories";
+      protoBtn.onclick = () => openPrototypeModal();
+      vPills.appendChild(protoBtn);
+    }
+
     const directEditBtn = document.createElement('button');
     directEditBtn.className = 'btn btn-secondary';
     directEditBtn.style.cssText = 'padding: 5px 11px; font-size: 0.78rem; border-color: var(--primary); color: var(--primary);';
@@ -543,17 +553,20 @@ function renderGateFooter() {
     gateLabel.innerHTML = `<i class="fa-solid fa-stamp" style="color:var(--primary); font-size:1.1rem; margin-right:8px;"></i> <span><b>Gate 1 (PRD Approval):</b> Trạng thái: <span class="badge ${g1.status === 'APPROVED' ? 'badge-success' : 'badge-warning'}">${g1.status}</span> | Hồ sơ: ${statusBadge}</span>`;
     if (g1.status === 'APPROVED') {
       gateActions.innerHTML = `
+        <button class="btn btn-secondary" style="border:1px solid #3b82f6; color:#60a5fa; font-weight:600;" onclick="openPrototypeModal()"><i class="fa-solid fa-desktop"></i> 👁️ Xem Demo Giao Diện (UI Prototype)</button>
         <button class="btn btn-primary" onclick="triggerRunStage(this)"><i class="fa-solid fa-wand-magic-sparkles"></i> ⚡ Sinh Lại PRD Bằng AI</button>
         <button class="btn btn-success" onclick="selectPhase(3)"><i class="fa-solid fa-arrow-right"></i> Chuyển Sang Giai Đoạn 03 (Kiến Trúc)</button>
       `;
     } else {
       if (!isCompleted) {
         gateActions.innerHTML = `
+          <button class="btn btn-secondary" style="border:1px solid #3b82f6; color:#60a5fa; font-weight:600;" onclick="openPrototypeModal()"><i class="fa-solid fa-desktop"></i> 👁️ Xem Demo Giao Diện (UI Prototype)</button>
           <button class="btn btn-primary" onclick="triggerRunStage(this)"><i class="fa-solid fa-wand-magic-sparkles"></i> ⚡ ${isNeedsRerun ? 'Sinh Lại' : 'Sinh'} PRD Bằng AI</button>
           <button class="btn btn-secondary" disabled style="opacity:0.6; cursor:not-allowed;" title="Bạn cần thực thi sinh PRD trước khi ký duyệt Gate 1"><i class="fa-solid fa-lock"></i> Ký Duyệt Gate 1 (Cần Thực Thi Trước)</button>
         `;
       } else {
         gateActions.innerHTML = `
+          <button class="btn btn-secondary" style="border:1px solid #3b82f6; color:#60a5fa; font-weight:600;" onclick="openPrototypeModal()"><i class="fa-solid fa-desktop"></i> 👁️ Xem Demo Giao Diện (UI Prototype)</button>
           <button class="btn btn-primary" onclick="triggerRunStage(this)"><i class="fa-solid fa-wand-magic-sparkles"></i> ⚡ Sinh Lại PRD Bằng AI</button>
           <button class="btn btn-danger" style="background:#d13438; color:white; border:none;" onclick="submitGateDecision('gate_1', 'REJECTED', this)"><i class="fa-solid fa-xmark"></i> Từ Chối</button>
           <button class="btn btn-secondary" onclick="submitGateDecision('gate_1', 'CHANGES_REQUESTED', this)"><i class="fa-solid fa-pen"></i> Yêu Cầu Sửa</button>
