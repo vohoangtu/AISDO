@@ -14,3 +14,6 @@ workspaces/*__monorepo/
 
 *.db.corrupt.*
 data/backups/
+releases/*.tar.gz
+releases/*.zip
+
