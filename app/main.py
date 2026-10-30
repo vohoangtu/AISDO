@@ -121,6 +121,9 @@ class EngineConfigPayload(BaseModel):
     openai_api_key: Optional[str] = None
     openai_model: Optional[str] = None
     claude_bin: Optional[str] = None
+    codex_bin: Optional[str] = None
+    codex_model: Optional[str] = None
+    orca_bin: Optional[str] = None
 
 
 class EngineTestPayload(BaseModel):
@@ -203,6 +206,19 @@ async def update_engine_settings(payload: EngineConfigPayload):
         cl = engine_router.config.get("claude_code", {}).copy()
         cl["binary_path"] = payload.claude_bin
         new_cfg["claude_code"] = cl
+
+    if payload.codex_bin is not None or payload.codex_model is not None:
+        cdx = engine_router.config.get("codex", {}).copy()
+        if payload.codex_bin is not None:
+            cdx["binary_path"] = payload.codex_bin
+        if payload.codex_model is not None:
+            cdx["model"] = payload.codex_model
+        new_cfg["codex"] = cdx
+
+    if payload.orca_bin is not None:
+        orc = engine_router.config.get("orca", {}).copy()
+        orc["binary_path"] = payload.orca_bin
+        new_cfg["orca"] = orc
 
     engine_router.save_config(new_cfg)
     return {"status": "ok", "settings": engine_router.get_status()}

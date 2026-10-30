@@ -232,6 +232,54 @@ class TmuxAgentHarness:
             "timestamp": datetime.now().isoformat()
         }
 
+    def delegate_mission_to_seat(
+        self,
+        seat_id: str,
+        mission: Any,
+        project_id: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """Ensures the persistent agent seat is initialized in the target workspace/worktree,
+        and broadcasts/logs the autonomous CLI mission into the seat pane buffer.
+        """
+        session_name = self.build_session_name(seat_id, project_id)
+        ws = getattr(mission, "workspace_path", "")
+        self.ensure_session(session_name, cwd=ws if ws and os.path.isdir(ws) else None)
+        task_id = getattr(mission, "task_id", "TSK")
+        task_title = getattr(mission, "task_title", "")
+        mod_name = getattr(mission, "module_name", "")
+        role = AGENT_SEAT_ROLES.get(seat_id, {}).get("name", seat_id)
+
+        self.send_keys(session_name, "echo '=========================================================='", enter=True)
+        self.send_keys(session_name, f"echo '[Agent Seat {role}] DELEGATED AUTONOMOUS MISSION: {task_id} ({mod_name})'", enter=True)
+        self.send_keys(session_name, f"echo '[Workspace Path] {ws}'", enter=True)
+        self.send_keys(session_name, f"echo '[Mission] {task_title}'", enter=True)
+        self.send_keys(session_name, "echo '[Tool Execution] Autonomous Agent CLI operating directly on disk with self-healing...'", enter=True)
+        self.send_keys(session_name, "echo '=========================================================='", enter=True)
+
+        return {
+            "session_name": session_name,
+            "seat_id": seat_id,
+            "workspace_path": ws,
+            "dispatched": True,
+            "attach_command": f"tmux attach -t {session_name}",
+            "timestamp": datetime.now().isoformat()
+        }
+
+    def record_seat_completion(
+        self,
+        seat_id: str,
+        task_id: str,
+        success: bool,
+        duration_ms: float = 0.0,
+        project_id: Optional[str] = None
+    ) -> None:
+        session_name = self.build_session_name(seat_id, project_id)
+        if self.session_exists(session_name):
+            status_text = "PASSED & VERIFIED 100%" if success else "ATTENTION NEEDED"
+            icon = "✅" if success else "⚠️"
+            self.send_keys(session_name, f"echo '{icon} [{seat_id}] Task {task_id}: {status_text} ({duration_ms}ms)'", enter=True)
+
+
     def generate_openrig_spec(self, project_id: str, project_name: str = "", workspace_path: str = "") -> str:
         """Generates a declarative RigSpec (rig.yaml) compatible with OpenRig."""
         proj = project_id or "aisdo_project"

@@ -3,10 +3,13 @@ import os
 import time
 from typing import Dict, Any, Optional, List
 
-from app.engines.base import BaseComputeEngine, EngineInput, EngineOutput, EngineKind
+from app.engines.base import BaseComputeEngine, EngineInput, EngineOutput, EngineKind, WorkspaceAgentMission, WorkspaceAgentResult
 from app.engines.antigravity_engine import AntigravityEngine
 from app.engines.openai_compat_engine import OpenAiCompatibleEngine
 from app.engines.claude_code_engine import ClaudeCodeEngine
+from app.engines.codex_engine import CodexEngine
+from app.engines.orca_engine import OrcaEngine
+from app.engines.mock_engine import MockComputeEngine
 
 CONFIG_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), "data", "engine_config.json")
 
@@ -37,6 +40,13 @@ class EngineRouter:
                 "model": os.getenv("OPENAI_MODEL", "qwen2.5-coder:latest")
             },
             "claude_code": {
+                "binary_path": ""
+            },
+            "codex": {
+                "binary_path": "",
+                "model": "o3-mini"
+            },
+            "orca": {
                 "binary_path": ""
             }
         }
@@ -82,6 +92,22 @@ class EngineRouter:
             binary_path=claude_cfg.get("binary_path") or None
         )
 
+        # 4. Codex CLI Engine
+        codex_cfg = self.config.get("codex", {})
+        self.engines[EngineKind.CODEX] = CodexEngine(
+            binary_path=codex_cfg.get("binary_path") or None,
+            default_model=codex_cfg.get("model") or "o3-mini"
+        )
+
+        # 5. Orca CLI Engine
+        orca_cfg = self.config.get("orca", {})
+        self.engines[EngineKind.ORCA] = OrcaEngine(
+            binary_path=orca_cfg.get("binary_path") or None
+        )
+
+        # 6. Deterministic Mock Engine
+        self.engines[EngineKind.MOCK] = MockComputeEngine()
+
         # Auto fallback: If selected engine is not available, try Antigravity, then OpenAI
         active_key = self.config.get("active_engine", EngineKind.ANTIGRAVITY.value)
         try:
@@ -107,6 +133,75 @@ class EngineRouter:
             }
         result["config"] = self.config
         return result
+
+    async def dispatch_workspace_agent(
+        self,
+        mission: WorkspaceAgentMission,
+        preferred: Optional[EngineKind] = None
+    ) -> WorkspaceAgentResult:
+        """Dispatches an autonomous coding & testing mission directly to the active Agent CLI."""
+        force_mock = os.getenv("AISDO_FORCE_MOCK_AGENT") == "1"
+        if force_mock and preferred is None:
+            preferred = EngineKind.MOCK
+
+        target_kind_val = preferred.value if preferred else self.config.get("active_engine")
+        try:
+            target_kind = EngineKind(target_kind_val)
+        except Exception:
+            target_kind = EngineKind.ANTIGRAVITY
+
+        primary_engine = self.engines.get(target_kind)
+        # Priority order for autonomous tool-using agent execution: Antigravity, Claude Code, Codex, Orca
+        cli_priority = [EngineKind.ANTIGRAVITY, EngineKind.CLAUDE_CODE, EngineKind.CODEX, EngineKind.ORCA]
+        allow_mock = (os.getenv("AISDO_ALLOW_MOCK_FALLBACK") == "1") or (os.getenv("AISDO_TEST_MODE") == "1") or force_mock
+        if allow_mock:
+            cli_priority.append(EngineKind.MOCK)
+
+        candidate_kinds = []
+        if primary_engine and primary_engine.is_available():
+            candidate_kinds.append(target_kind)
+        for k in cli_priority:
+            if k not in candidate_kinds and self.engines.get(k) and self.engines[k].is_available():
+                candidate_kinds.append(k)
+
+        if not candidate_kinds:
+            return WorkspaceAgentResult(
+                success=False,
+                task_id=mission.task_id,
+                workspace_path=mission.workspace_path,
+                engine_used="none",
+                seat_role=mission.seat_role,
+                error="No autonomous Agent CLI (agy, claude, codex, orca) is available on the system path."
+            )
+
+        last_result = None
+        for cand_kind in candidate_kinds:
+            eng = self.engines[cand_kind]
+            try:
+                res = await eng.execute_workspace_agent(mission)
+                if res.success:
+                    return res
+                last_result = res
+            except NotImplementedError:
+                continue
+            except Exception as e:
+                last_result = WorkspaceAgentResult(
+                    success=False,
+                    task_id=mission.task_id,
+                    workspace_path=mission.workspace_path,
+                    engine_used=cand_kind.value,
+                    seat_role=mission.seat_role,
+                    error=f"Agent CLI '{cand_kind.value}' failed: {repr(e)}"
+                )
+
+        return last_result or WorkspaceAgentResult(
+            success=False,
+            task_id=mission.task_id,
+            workspace_path=mission.workspace_path,
+            engine_used="none",
+            seat_role=mission.seat_role,
+            error="All autonomous agent CLIs failed to complete workspace mission."
+        )
 
     async def dispatch(
         self,

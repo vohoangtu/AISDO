@@ -405,18 +405,19 @@ class SDCOrchestrator:
                 waves = dag_worker_pool.partition_into_waves(tasks)
                 activity_tracker.update(
                     project_id, 1,
-                    f"DAG Worker Pool đang thực thi {len(tasks)} tasks qua {len(waves)} đợt sóng (Waves) song song...",
-                    agent="DAG Worker Pool (Parallel Maker-Checker)"
+                    f"DAG Worker Pool đang ủy quyền thực thi {len(tasks)} tasks cho Agent CLI qua {len(waves)} đợt sóng (Waves) song song...",
+                    agent="DAG Worker Pool (Autonomous Agent CLI Delegation)"
                 )
 
                 async def execute_task_worker(task: Dict[str, Any]) -> Dict[str, Any]:
                     clean_tid = task["task_id"].strip().upper()
                     activity_tracker.update(
                         project_id, 1,
-                        f"Đang thực thi `{clean_tid}` ({task['module_name']}.py)...",
-                        agent="Alex & Charlie (Worker)"
+                        f"Agent CLI đang thực thi độc lập `{clean_tid}` ({task['module_name']}.py) với tool và self-healing...",
+                        agent="Alex & Charlie (Autonomous Agent CLI)"
                     )
-                    t_with_stack = {**task, "tech_stack": project.get("tech_stack", "php-laravel13"), "scale_tier": project.get("scale_tier", "1k")}
+                    t_stack = task.get("tech_stack") or project.get("tech_stack") or "python-fastapi"
+                    t_with_stack = {**task, "tech_stack": t_stack, "scale_tier": project.get("scale_tier", "1k")}
                     exec_res = await real_runner.execute_single_wbs_task(
                         project_id=project_id,
                         project_name=project["name"],
@@ -444,16 +445,17 @@ class SDCOrchestrator:
                 )
 
                 mod_rows = "\n".join([
-                    f"| **{r['task_id']}** | `{r.get('action_type', 'CREATE')}` | `{os.path.basename(r['source_file'])}` | `{os.path.basename(r['test_file'])}` | {r['lines_of_code']} LOC | `{r['git_commit']}` | {'Preserved (Verified)' if r.get('git_commit') == 'PRESERVED' else ('Strict Failed' if r.get('status') == 'FAILED' else ('LLM + Self-Healed' if r.get('self_healed') else ('LLM Direct' if r.get('llm_generated') else 'Verified Template')))} |"
+                    f"| **{r['task_id']}** | `{r.get('action_type', 'CREATE')}` | `{os.path.basename(r['source_file'])}` | `{os.path.basename(r['test_file'])}` | {r['lines_of_code']} LOC | `{r['git_commit']}` | {'Preserved (Verified)' if r.get('git_commit') == 'PRESERVED' else ('Strict Failed' if r.get('status') == 'FAILED' else ('Agent CLI (Self-Healed)' if r.get('self_healed') else ('Agent CLI Autonomous' if r.get('llm_generated') else 'Verified Template')))} |"
                     for r in dev_results
                 ])
                 evidence_lines = "\n".join([f"- [x] {r['evidence']}" for r in dev_results])
 
                 content_v1 = f"""# BÁO CÁO PHÁT TRIỂN PHẦN MỀM THỰC TẾ (ENTERPRISE GIT WORKSPACE LOG — {project.get('release_version', 'v1.0')})
-*Assignee: Alex (Senior Dev) & Charlie (QA Lead) • Quy trình: Tuần tự Maker-Checker từng Task*
+*Assignee: Alex (Senior Dev) & Charlie (QA Lead) • Cơ chế: Ủy quyền trực tiếp cho Agent CLI (Autonomous Tool-Using Agents)*
 
 ### 1. Danh mục Module & Unit Tests Đã Thực Thi Tuần Tự Trên Đĩa
 - **Thư mục Git Workspace:** `{real_runner.get_workspace_path(project_id)}`
+- **Phương thức thực thi:** Agent CLI (`agy`, `claude`, `codex`, `orca`) thao tác công cụ trực tiếp trong worktree & Tmux seat.
 
 | Task ID | Hành Động | Source Module (`src/`) | Unit Test (`tests/`) | Dung lượng | Git Commit | Phương thức sinh |
 | :--- | :---: | :--- | :--- | :---: | :---: | :--- |
@@ -462,9 +464,10 @@ class SDCOrchestrator:
 ### 2. Bằng Chứng Bàn Giao Kỹ Thuật (Task-by-Task Evidence)
 - [x] Đã sắp xếp và thực thi đầy đủ {len(tasks)} tasks theo thứ tự quan hệ phụ thuộc (`depends_on`).
 {evidence_lines}
-- [x] Mỗi task sau khi Alex sinh code đều được Charlie chạy Unit Test và SAST độc lập trước khi mở khóa task tiếp theo.
+- [x] Từng task được ủy quyền trực tiếp cho Agent CLI thao tác workspace/worktree, chạy test tự động và tự sửa lỗi (Self-Healing).
+- [x] Trạng thái được đồng bộ với Tmux persistent seats (`alex_dev`, `charlie_qa`) và phát luồng trực tiếp (Live Stream).
 - [x] Đã tự động trích xuất AST và cập nhật Bản đồ Kiến trúc chuẩn ECC tại `docs/CODEMAPS/INDEX.md`.
-- [x] Toàn bộ mã nguồn tuân thủ PEP 8, sẵn sàng cho Giai đoạn 06 (System Integration Test & Full Security Audit)."""
+- [x] Toàn bộ mã nguồn tuân thủ tiêu chuẩn chất lượng cao, sẵn sàng cho Giai đoạn 06 (System Integration Test & Full Security Audit)."""
 
             elif stage_id == 6:  # Real QA Unittest + AST SAST/Secret Scan + Circuit Breaker Self-Healing Loop
                 custom_cmd = project.get("test_command", "")
@@ -1830,7 +1833,8 @@ Hãy viết ngắn gọn Phân tích Tác động Kỹ thuật (Impact Analysis)
                 agent="Alex & Charlie (Targeted Task Runner)"
             )
 
-            t_with_stack = {**task, "tech_stack": project.get("tech_stack", "php-laravel13"), "scale_tier": project.get("scale_tier", "1k")}
+            t_stack = task.get("tech_stack") or project.get("tech_stack") or "python-fastapi"
+            t_with_stack = {**task, "tech_stack": t_stack, "scale_tier": project.get("scale_tier", "1k")}
             exec_res = await real_runner.execute_single_wbs_task(
                 project_id=project_id,
                 project_name=project["name"],

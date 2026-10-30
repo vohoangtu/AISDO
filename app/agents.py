@@ -1052,61 +1052,128 @@ Hãy cập nhật lại đầy đủ cả 2 phần (`## 1. Ma Trận Truy Vết 
 ```"""
 
 
-def robust_extract_code(text: str, key: str = "source_code") -> Optional[str]:
-    """Robustly extracts python source or test code from LLM response.
-    Supports:
-    1. Valid JSON with string field `key`.
-    2. JSON with unescaped newlines/control characters via regex string extraction.
-    3. Markdown fenced code blocks: ```python ... ``` or ```py ... ``` or generic ``` ... ```.
-    4. Plain Python code with class/def/import statements.
-    """
-    if not text or not text.strip():
-        return None
-    raw = text.strip()
-
-    clean = raw
-    if clean.startswith("```json"):
-        clean = clean[7:]
-    elif clean.startswith("```"):
-        clean = clean[3:]
-    if clean.endswith("```"):
-        clean = clean[:-3]
-    clean = clean.strip()
-
-    # 1. Strict JSON parse
+def extract_test_contract_symbols(test_code: str, module_name: str) -> List[str]:
+    """Extracts expected imported symbols (classes, functions, exceptions) from test code to form a Contract."""
+    if not test_code or not str(test_code).strip():
+        return []
+    symbols = []
+    leaf = module_name.split("/")[-1]
+    # 1. Try AST parsing
     try:
-        data = json.loads(clean)
-        if isinstance(data, dict) and data.get(key):
-            val = str(data[key]).strip()
-            if len(val) > 20:
-                return val + "\n"
+        import ast
+        tree = ast.parse(test_code)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom):
+                if node.module and (leaf in node.module or module_name in node.module):
+                    for alias in node.names:
+                        if alias.name != "*":
+                            symbols.append(alias.name)
     except Exception:
         pass
 
-    # 2. Regex extraction of "key": "..." with unescaped newlines
-    pat = rf'"{re.escape(key)}"\s*:\s*"(.*?)(?:"\s*,\s*"[a-zA-Z0-9_]+"\s*:|"\s*}}\s*$)'
-    m = re.search(pat, raw, re.DOTALL)
-    if m:
-        extracted = m.group(1).replace("\\n", "\n").replace('\\"', '"').replace("\\\\", "\\").strip()
-        if len(extracted) > 20 and ("def " in extracted or "class " in extracted or "import " in extracted):
-            return extracted + "\n"
+    # 2. Regex fallback if test code has minor syntax issues
+    if not symbols:
+        pat = rf"from\s+(?:src\.)?[\w\.]*{re.escape(leaf)}\s+import\s*(?:\(([\s\S]*?)\)|([^\n]+))"
+        m = re.search(pat, test_code)
+        if m:
+            raw_syms = m.group(1) or m.group(2) or ""
+            for sym in re.split(r"[, \n\t]+", raw_syms):
+                sym = sym.strip()
+                if sym and sym not in ("*", "(", ")", "as"):
+                    symbols.append(sym)
+    return list(dict.fromkeys(symbols))
 
-    # 3. Extract python fenced code blocks ```python ... ```
-    py_blocks = re.findall(r"```(?:python|py)?\s*([\s\S]+?)```", raw, re.IGNORECASE)
-    if py_blocks:
-        if "test" in key.lower():
-            for b in py_blocks:
-                if "unittest" in b or "def test_" in b or "TestCase" in b:
-                    return b.strip() + "\n"
-        valid_blocks = [b.strip() for b in py_blocks if len(b.strip()) > 20]
-        if valid_blocks:
-            return max(valid_blocks, key=len) + "\n"
 
-    # 4. Plain python code detection (raw python without backticks)
-    lines = [line for line in raw.splitlines() if not line.strip().startswith("//")]
-    joined = "\n".join(lines).strip()
-    if ("def " in joined or "class " in joined) and ("import " in joined or "return " in joined or "class " in joined):
-        if not joined.startswith("{") and not joined.endswith("}"):
+def robust_extract_code(text: str, key: str = "source_code") -> Optional[str]:
+    """Robustly extracts source or test code from LLM response.
+    Supports:
+    1. Direct Markdown fenced code blocks (```python ... ```, ```php ... ```, ```go ... ```)
+       with smart role/semantic detection (test vs source) and filename tag matching.
+    2. JSON object with string field `key` (both strict JSON and dirty JSON with unescaped newlines/quotes).
+    3. Plain code without fences.
+    Guarantees:
+    - Never returns raw JSON strings, JSON-wrapped objects, or code with JSON syntax errors.
+    - Sanitizes leading/trailing markdown artifacts and invalid file markers.
+    """
+    if not text or not str(text).strip():
+        return None
+    raw = str(text).strip()
+
+    # 1. Check for labeled or role-based markdown code blocks
+    py_blocks = re.findall(r"```(?:python|py|php|go)?\s*\n([\s\S]+?)```", raw, re.IGNORECASE)
+    if not py_blocks:
+        py_blocks = re.findall(r"```(?:python|py|php|go)?\s*([\s\S]+?)```", raw, re.IGNORECASE)
+
+    # Filter out blocks that are clearly JSON envelopes
+    valid_blocks = []
+    for b in py_blocks:
+        s = b.strip()
+        if s.startswith("{") and ("\"source_code\":" in s or "\"test_code\":" in s):
+            continue
+        if s.startswith("json\n{") or s.startswith("json\r\n{"):
+            continue
+        valid_blocks.append(s)
+
+    # 1a. Check by target tag (e.g. # src/ or # tests/)
+    target_tag = "src/" if key == "source_code" else "test"
+    for b in valid_blocks:
+        first_lines = "\n".join(b.splitlines()[:3]).lower()
+        if target_tag in first_lines:
+            return b + "\n"
+
+    # 1b. Check by semantic content
+    if key == "test_code":
+        for b in valid_blocks:
+            if any(marker in b for marker in ["unittest", "TestCase", "def test_", "func Test", "use PHPUnit", "TestCore", "TestDomain"]):
+                return b + "\n"
+    elif key == "source_code":
+        for b in valid_blocks:
+            is_test = any(marker in b for marker in ["unittest.TestCase", "class Test", "TestCase", "func Test"])
+            if not is_test and any(marker in b for marker in ["class ", "def ", "package ", "namespace ", "declare(strict_types", "import "]):
+                return b + "\n"
+
+    # 2. Strict or Dirty JSON parse
+    start = raw.find("{")
+    end = raw.rfind("}")
+    if start != -1 and end != -1 and end > start:
+        candidate = raw[start:end+1]
+        try:
+            data = json.loads(candidate)
+            if isinstance(data, dict) and data.get(key):
+                val = str(data[key]).strip()
+                if not (val.startswith("{") and ("\"source_code\":" in val or "\"test_code\":" in val)):
+                    if len(val) > 20:
+                        return val + "\n"
+        except Exception:
+            pass
+
+        pat = rf'"{re.escape(key)}"\s*:\s*"(.*?)(?:"\s*,\s*"[a-zA-Z0-9_]+"|"\s*}}\s*$|\Z)'
+        m = re.search(pat, candidate, re.DOTALL)
+        if m:
+            extracted = m.group(1).replace("\\n", "\n").replace('\\"', '"').replace("\\\\", "\\").strip()
+            if not (extracted.startswith("{") and ("\"source_code\":" in extracted or "\"test_code\":" in extracted)):
+                if len(extracted) > 20 and any(kw in extracted for kw in ["def ", "class ", "import ", "<?php", "package "]):
+                    return extracted + "\n"
+
+    # 3. Single markdown code block fallback
+    if len(valid_blocks) == 1:
+        b = valid_blocks[0]
+        is_test = any(marker in b for marker in ["unittest", "TestCase", "def test_"])
+        if key == "test_code" and is_test:
+            return b + "\n"
+        elif key == "source_code" and not is_test:
+            return b + "\n"
+        elif len(b) > 40:
+            return b + "\n"
+
+    # 4. Raw code detection (no markdown fences, no JSON)
+    clean_lines = [l for l in raw.splitlines() if not l.strip().startswith("//")]
+    joined = "\n".join(clean_lines).strip()
+    if not joined.startswith("{") and not joined.startswith("json\n{") and not "\"source_code\":" in joined:
+        is_test = any(marker in joined for marker in ["unittest", "TestCase", "def test_"])
+        if key == "test_code" and is_test:
+            return joined + "\n"
+        elif key == "source_code" and not is_test and any(marker in joined for marker in ["class ", "def ", "import ", "package ", "namespace "]):
             return joined + "\n"
 
     return None
@@ -1127,6 +1194,11 @@ class DevAgent(AIAgent):
             ),
             default_tier="fast"
         )
+
+    async def delegate_autonomous_task(self, mission: Any) -> Any:
+        """Delegates coding, testing, and self-healing to an autonomous Agent CLI inside the workspace."""
+        from app.engines.router import engine_router
+        return await engine_router.dispatch_workspace_agent(mission)
 
     async def generate_module_and_tests(
         self,
@@ -1214,10 +1286,13 @@ Tiêu chí nghiệm thu (AC): {task['acceptance_criteria']}
             if valid_tst and len(src_code) > 60:
                 return src_code, tst_code, True
 
-        src_fallback, tst_fallback = self._deterministic_domain_module(
-            project_name, task, existing_source=existing_source, existing_test=existing_test
-        )
-        return src_fallback, tst_fallback, False
+        allow_mock = os.getenv("AISDO_ALLOW_MOCK_FALLBACK") == "1"
+        if allow_mock or not raw.strip():
+            src_fallback, tst_fallback = self._deterministic_domain_module(
+                project_name, task, existing_source=existing_source, existing_test=existing_test
+            )
+            return src_fallback, tst_fallback, False
+        return "", "", False
 
     async def fix_module_with_traceback(
         self,
@@ -1225,32 +1300,46 @@ Tiêu chí nghiệm thu (AC): {task['acceptance_criteria']}
         task: Dict[str, Any],
         broken_source: str,
         broken_test: str,
-        error_log: str
+        error_log: str,
+        attempt: int = 1
     ) -> Tuple[str, str]:
         module_name = task["module_name"]
+        leaf_mod = module_name.split("/")[-1]
         prompt = f"""Dự án: {project_name}
-Module `src/{module_name}.py` hoặc `tests/test_{module_name}.py` bị lỗi khi chạy `python3 -m unittest`:
+Module `src/{module_name}.py` hoặc `tests/test_{leaf_mod}.py` bị lỗi khi chạy unit tests (Lần thử {attempt}):
 
 --- TRACEBACK / ERROR LOG ---
-{error_log[:1800]}
+{error_log[:2200]}
 
 --- CURRENT src/{module_name}.py ---
-{broken_source[:2000]}
+{broken_source[:2500]}
 
---- CURRENT tests/test_{module_name}.py ---
-{broken_test[:2000]}
+--- CURRENT tests/test_{leaf_mod}.py ---
+{broken_test[:2500]}
 
-Hãy sửa triệt để lỗi trên để toàn bộ unit tests chạy PASS 100% và không vi phạm bảo mật SAST.
-Trả về đúng 1 JSON object:
-{{
-  "source_code": "# mã nguồn đã sửa của src/{module_name}.py",
-  "test_code": "# mã nguồn đã sửa của tests/test_{module_name}.py"
-}}"""
+YÊU CẦU:
+1. Phân tích chính xác nguyên nhân lỗi từ traceback ở trên.
+2. Sửa triệt để mã nguồn `src/{module_name}.py` sao cho thỏa mãn toàn bộ assertions của test và không vi phạm bảo mật SAST.
+3. Nếu file test có lỗi cú pháp hoặc assertion phi thực tế, điều chỉnh file test cho đúng chuẩn nghiệp vụ.
+4. Trả về cả 2 file bằng markdown code blocks (hoặc JSON object {{"source_code": "...", "test_code": "..."}}):
+
+```python
+# src/{module_name}.py
+...
+```
+
+```python
+# tests/test_{leaf_mod}.py
+...
+```"""
         raw = await self.execute_task(prompt, tier="fast", max_tokens=3000)
         parsed = self._extract_code_pair(raw)
         if parsed:
             return parsed
-        return self._deterministic_domain_module(project_name, task)
+        allow_mock = os.getenv("AISDO_ALLOW_MOCK_FALLBACK") == "1"
+        if allow_mock or not raw.strip():
+            return self._deterministic_domain_module(project_name, task)
+        return broken_source, broken_test
 
     async def implement_code_for_test(
         self,
@@ -1293,27 +1382,52 @@ YÊU CẦU: Duy trì tương thích ngược cho các method cũ, đồng thời
         except Exception:
             pass
 
+        # Contract-First: Extract mandatory symbols from Charlie's Red-Phase test
+        contract_symbols = extract_test_contract_symbols(test_code, module_name)
+        contract_context = ""
+        if contract_symbols:
+            contract_context = f"""
+--- BẢN ĐẶC TẢ GIAO DIỆN BẮT BUỘC (CONTRACT-FIRST SYMBOLS) ---
+Bộ kiểm thử của Charlie import và yêu cầu các symbols sau từ `src/{module_name}.py`:
+{', '.join(contract_symbols)}
+BẮT BUỘC:
+1. Bạn phải định nghĩa ĐẦY ĐỦ các class, exception, hàm có tên chính xác như danh sách trên.
+2. Hiện thực hóa đầy đủ các methods, attributes và signatures mà file test kiểm tra.
+3. Tuyệt đối không được đổi tên hay bỏ sót bất kỳ symbol nào!
+"""
+
         st = str(task.get("tech_stack") or "").lower()
         if "php" in st:
             impl_rules = f"""QUY TẮC THỰC THI PHP 8.5 / LARAVEL 13 (ALEX - GREEN PHASE):
 1. Bạn phải viết mã nguồn PHP 8.5+ sao cho TẤT CẢ các assertions trong file test của Charlie chạy PASS 100%.
 2. Cú pháp bắt buộc: `<?php\ndeclare(strict_types=1);\nnamespace App\\Services;` (hoặc namespace phù hợp).
 3. KHÔNG sử dụng `eval()`, `exec()`, `passthru()`, `system()`, `unserialize()`. Bắn ngoại lệ `InvalidArgumentException` khi dữ liệu không hợp lệ.
-4. Trả về đúng 1 JSON object:
-{{\n  \"source_code\": \"<?php\\ndeclare(strict_types=1);\\nnamespace App\\\\Services;\\n...\"\n}}"""
+4. Trả về mã nguồn hoàn chỉnh trong code block markdown (hoặc JSON object {{\"source_code\": \"...\"}}):
+```php
+<?php
+declare(strict_types=1);
+namespace App\\Services;
+...
+```"""
         elif "go" in st:
             impl_rules = f"""QUY TẮC THỰC THI GOLANG (ALEX - GREEN PHASE):
 1. Viết mã nguồn Go package `service` thỏa mãn toàn bộ unit test.
-2. Trả về đúng 1 JSON object:
-{{\n  \"source_code\": \"package service\\n...\"\n}}"""
+2. Trả về mã nguồn hoàn chỉnh trong code block markdown (hoặc JSON object {{\"source_code\": \"...\"}}):
+```go
+package service
+...
+```"""
         else:
             impl_rules = f"""QUY TẮC THỰC THI PYTHON (ALEX - GREEN PHASE):
 1. Bạn phải viết mã nguồn `src/{module_name}.py` sao cho TẤT CẢ các assertions và test cases trong file test trên chạy PASS 100%.
 2. Chỉ sử dụng thư viện chuẩn của Python 3.12+ (dataclasses, typing, hashlib, datetime, json, re, asyncio...).
 3. Tuyệt đối KHÔNG sử dụng `eval`, `exec`, `os.system`, hay `subprocess` với `shell=True`.
 4. Chỉ import các module cùng phân hệ `{task.get('subsystem_id') or 'core'}`. Giao tiếp liên phân hệ chỉ qua dữ liệu thuần (dict/JSON).
-5. Trả về đúng 1 JSON object:
-{{\n  \"source_code\": \"# mã nguồn hoàn chỉnh của src/{module_name}.py\"\n}}"""
+5. Trả về mã nguồn hoàn chỉnh trong code block markdown (hoặc JSON object {{\"source_code\": \"...\"}}):
+```python
+# src/{module_name}.py
+...
+```"""
 
         prompt = f"""Dự án: {project_name}
 Mục tiêu: {project_idea}
@@ -1323,6 +1437,7 @@ Mô tả yêu cầu: {task['description']}
 Phân hệ (Bounded Context): {task.get('subsystem_id') or 'core'}
 Tiêu chí nghiệm thu (AC): {task['acceptance_criteria']}
 {existing_context}
+{contract_context}
 --- BỘ KIỂM THỬ CHARLIE (QA LEAD) ĐÃ THIẾT KẾ (RED-PHASE SPECIFICATION) ---
 {test_code[:3000]}
 
@@ -1332,10 +1447,13 @@ Tiêu chí nghiệm thu (AC): {task['acceptance_criteria']}
         if parsed and len(parsed) > 40:
             return parsed, True
 
-        fallback_src, _ = self._deterministic_domain_module(
-            project_name, task, existing_source=existing_source
-        )
-        return fallback_src, False
+        allow_mock = os.getenv("AISDO_ALLOW_MOCK_FALLBACK") == "1"
+        if allow_mock or not raw.strip():
+            fallback_src, _ = self._deterministic_domain_module(
+                project_name, task, existing_source=existing_source
+            )
+            return fallback_src, False
+        return "", False
 
     def _extract_single_code(self, text: str, key: str = "source_code") -> Optional[str]:
         return robust_extract_code(text, key=key)
@@ -1348,9 +1466,18 @@ Tiêu chí nghiệm thu (AC): {task['acceptance_criteria']}
         if src and tst:
             return src, tst
 
-        blocks = re.findall(r"```(?:python|py)?\s*([\s\S]+?)```", text, re.IGNORECASE)
-        if len(blocks) >= 2:
-            return blocks[0].strip() + "\n", blocks[1].strip() + "\n"
+        blocks = re.findall(r"```(?:python|py|php|go)?\s*\n([\s\S]+?)```", text, re.IGNORECASE)
+        if not blocks:
+            blocks = re.findall(r"```(?:python|py|php|go)?\s*([\s\S]+?)```", text, re.IGNORECASE)
+        valid = [b.strip() for b in blocks if not b.strip().startswith("{") and not b.strip().startswith("json\n{") and len(b.strip()) > 30]
+        if len(valid) >= 2:
+            b0_is_test = any(m in valid[0] for m in ["unittest", "TestCase", "def test_", "func Test", "use PHPUnit"])
+            b1_is_test = any(m in valid[1] for m in ["unittest", "TestCase", "def test_", "func Test", "use PHPUnit"])
+            if not b0_is_test and b1_is_test:
+                return valid[0] + "\n", valid[1] + "\n"
+            elif b0_is_test and not b1_is_test:
+                return valid[1] + "\n", valid[0] + "\n"
+            return valid[0] + "\n", valid[1] + "\n"
 
         return None
 
@@ -1653,6 +1780,11 @@ class QAAgent(AIAgent):
             default_tier="fast"
         )
 
+    async def delegate_autonomous_task(self, mission: Any) -> Any:
+        """Delegates red-phase testing to an autonomous Agent CLI inside the workspace."""
+        from app.engines.router import engine_router
+        return await engine_router.dispatch_workspace_agent(mission)
+
     async def generate_red_phase_tests(
         self,
         project_name: str,
@@ -1700,16 +1832,24 @@ YÊU CẦU: Giữ nguyên các test cases cũ để đảm bảo không bị h�
             qa_rules = f"""QUY TẮC BẮT BUỘC CHO BỘ KIỂM THỬ PHP 8.5 / LARAVEL 13 (CHARLIE QA LEAD):
 1. Ngôn ngữ: PHP 8.5+. Viết test class trong namespace `Tests\\Unit` kế thừa `PHPUnit\\Framework\\TestCase`.
 2. Viết ít nhất 4 ca kiểm thử: Happy Path, ngoại lệ (`expectException(InvalidArgumentException::class)`), xác thực mã băm SHA-256 integrity, và summary metrics.
-3. Trả về đúng 1 JSON object:
-{{\n  \"test_code\": \"<?php\\ndeclare(strict_types=1);\\nnamespace Tests\\\\Unit;\\n\\nuse PHPUnit\\\\Framework\\\\TestCase;\\n...\"\n}}"""
+3. Trả về mã nguồn kiểm thử trong markdown code block (hoặc JSON object {{\"test_code\": \"...\"}}):
+```php
+<?php
+declare(strict_types=1);
+namespace Tests\\Unit;
+...
+```"""
         elif "go" in st:
             qa_rules = f"""QUY TẮC BẮT BUỘC CHO BỘ KIỂM THỬ GOLANG (CHARLIE QA LEAD):
 1. Dùng standard package `testing` với các hàm `func Test...(t *testing.T)`.
-2. Trả về đúng 1 JSON object:
-{{\n  \"test_code\": \"package service\\n\\nimport \\\"testing\\\"\\n...\"\n}}"""
+2. Trả về mã nguồn kiểm thử trong markdown code block (hoặc JSON object {{\"test_code\": \"...\"}}):
+```go
+package service
+...
+```"""
         else:
             qa_rules = f"""QUY TẮC BẮT BUỘC CHO BỘ KIỂM THỬ RED-PHASE PYTHON (CHARLIE QA LEAD):
-1. Import module từ `{import_mod_path}`.
+1. Import module từ `{import_mod_path}` với danh sách các class/functions/exceptions rõ ràng.
 2. Sử dụng thư viện chuẩn `unittest.TestCase`.
 3. Viết ít nhất 4 hàm kiểm thử rõ ràng bao phủ:
    - Happy Path: Luồng xử lý nghiệp vụ chính theo đúng Tiêu chí Nghiệm thu (AC).
@@ -1717,8 +1857,12 @@ YÊU CẦU: Giữ nguyên các test cases cũ để đảm bảo không bị h�
    - ECC Edge Cases: Xử lý chuỗi Unicode tiếng Việt/ký tự đặc biệt, và phát hiện thay đổi dữ liệu trái phép (integrity tampering).
    - Metrics/Summary: Kiểm tra trạng thái báo cáo tổng hợp của module.
 4. KHÔNG dùng thư viện bên ngoài; chỉ dùng standard library (unittest, typing, dataclasses...).
-5. Trả về đúng 1 JSON object:
-{{\n  \"test_code\": \"# mã nguồn hoàn chỉnh của tests/test_{leaf_mod}.py...\"\n}}"""
+5. Trả về mã nguồn kiểm thử hoàn chỉnh trong markdown code block (hoặc JSON object {{\"test_code\": \"...\"}}):
+```python
+# tests/test_{leaf_mod}.py
+import unittest
+...
+```"""
 
         prompt = f"""Dự án: {project_name}
 Mục tiêu dự án: {project_idea}
@@ -1734,11 +1878,13 @@ Tiêu chí nghiệm thu (AC): {task['acceptance_criteria']}
         if parsed and ("unittest" in parsed or "TestCase" in parsed or "test(" in parsed or "func Test" in parsed) and len(parsed) > 40:
             return parsed, True
 
-        # Fallback to deterministic tests
-        _, deterministic_test = dev_agent._deterministic_domain_module(
-            project_name, task, existing_test=existing_test
-        )
-        return deterministic_test, False
+        allow_mock = os.getenv("AISDO_ALLOW_MOCK_FALLBACK") == "1"
+        if allow_mock or not raw.strip():
+            _, deterministic_test = dev_agent._deterministic_domain_module(
+                project_name, task, existing_test=existing_test
+            )
+            return deterministic_test, False
+        return "", False
 
     def _extract_single_code(self, text: str, key: str = "test_code") -> Optional[str]:
         return robust_extract_code(text, key=key)
