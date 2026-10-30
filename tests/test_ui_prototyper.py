@@ -8,13 +8,15 @@ from app.main import app
 from app.ui_prototyper import UIPrototyper
 
 
-class TestUIPrototyper(unittest.TestCase):
-    def setUp(self):
+class TestUIPrototyper(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        os.environ["AISDO_SKIP_AI_PROTOTYPE"] = "1"
         self.test_dir = tempfile.mkdtemp(prefix="aisdo_test_proto_")
         self.prototyper = UIPrototyper(workspaces_dir=self.test_dir)
         self.client = TestClient(app)
 
-    def tearDown(self):
+    async def asyncTearDown(self):
+        os.environ.pop("AISDO_SKIP_AI_PROTOTYPE", None)
         shutil.rmtree(self.test_dir, ignore_errors=True)
 
     def test_01_extract_prd_structure(self):
@@ -45,7 +47,7 @@ class TestUIPrototyper(unittest.TestCase):
         self.assertEqual(spec["invariants"][0]["id"], "INV-01")
         self.assertIn("Số dư tài khoản không được âm", spec["invariants"][0]["rule"])
 
-    def test_02_generate_prototype_html(self):
+    async def test_02_generate_prototype_html(self):
         project = {
             "id": "test_proj_ui",
             "name": "Hệ Thống Bán Lẻ",
@@ -56,7 +58,7 @@ class TestUIPrototyper(unittest.TestCase):
                 }
             }
         }
-        html_code = self.prototyper.generate_prototype(project)
+        html_code = await self.prototyper.generate_prototype(project)
         self.assertIn("<!DOCTYPE html>", html_code)
         self.assertIn("Hệ Thống Bán Lẻ", html_code)
         self.assertIn("US01", html_code)
@@ -70,14 +72,14 @@ class TestUIPrototyper(unittest.TestCase):
         expected_path = os.path.join(self.test_dir, "test_proj_ui", "docs", "prototype", "index.html")
         self.assertTrue(os.path.exists(expected_path))
 
-    def test_03_fallback_when_prd_empty(self):
+    async def test_03_fallback_when_prd_empty(self):
         project = {
             "id": "empty_proj",
             "name": "Dự án mới",
             "idea": "Mô tả ngắn gọn",
             "stages": {}
         }
-        html_code = self.prototyper.generate_prototype(project)
+        html_code = await self.prototyper.generate_prototype(project)
         self.assertIn("Dự án mới", html_code)
         self.assertIn("US01", html_code)
         self.assertIn("INV-01", html_code)
@@ -87,7 +89,7 @@ class TestUIPrototyper(unittest.TestCase):
         res_get = self.client.get("/api/projects/aisdo/prototype")
         self.assertEqual(res_get.status_code, 200)
         self.assertIn("text/html", res_get.headers.get("content-type", ""))
-        self.assertIn("Interactive UI Prototype", res_get.text)
+        self.assertIn("Standalone Web Application", res_get.text)
 
         # 2. Test POST /prototype/generate
         res_post = self.client.post("/api/projects/aisdo/prototype/generate")
@@ -96,6 +98,40 @@ class TestUIPrototyper(unittest.TestCase):
         self.assertEqual(json_data["status"], "SUCCESS")
         self.assertEqual(json_data["project_id"], "aisdo")
         self.assertGreater(json_data["file_size"], 1000)
+
+        # 3. Test POST /prototype/scaffold-react
+        res_scaffold = self.client.post("/api/projects/aisdo/prototype/scaffold-react")
+        self.assertEqual(res_scaffold.status_code, 200)
+        scaffold_data = res_scaffold.json()
+        self.assertEqual(scaffold_data["status"], "SUCCESS")
+        self.assertIn("frontend", scaffold_data["frontend_dir"])
+
+    def test_05_domain_detection(self):
+        d_bank = self.prototyper.detect_domain("Core Banking", "Cổng thanh toán liên ngân hàng", "")
+        self.assertEqual(d_bank, "banking_fintech")
+
+        d_ecom = self.prototyper.detect_domain("Cửa hàng Tuzy", "Bán lẻ điện thoại di động", "")
+        self.assertEqual(d_ecom, "ecommerce")
+
+        d_health = self.prototyper.detect_domain("Bệnh Viện E", "Hệ thống quản lý khám bệnh", "")
+        self.assertEqual(d_health, "healthcare")
+
+    def test_06_scaffold_react_project(self):
+        project = {
+            "id": "sample_react_proj",
+            "name": "Fintech Platform",
+            "idea": "Ví thanh toán trực tuyến",
+            "stages": {
+                "2": {"content": "### US01: Chuyển tiền\n- **INV-01**: Số dư >= 0\n"}
+            }
+        }
+        res = self.prototyper.scaffold_react_project(project)
+        self.assertEqual(res["status"], "SUCCESS")
+        fe_dir = res["frontend_dir"]
+        self.assertTrue(os.path.exists(os.path.join(fe_dir, "package.json")))
+        self.assertTrue(os.path.exists(os.path.join(fe_dir, "src", "App.tsx")))
+        self.assertTrue(os.path.exists(os.path.join(fe_dir, "src", "mock", "data.ts")))
+        self.assertTrue(os.path.exists(os.path.join(fe_dir, "README.md")))
 
 
 if __name__ == "__main__":

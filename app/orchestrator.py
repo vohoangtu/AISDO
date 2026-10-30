@@ -734,7 +734,7 @@ Hãy viết **Hồ sơ Nghiệm thu & Tổng kết Dự án (Enterprise Close & 
             if stage_id == 2:
                 try:
                     from app.ui_prototyper import ui_prototyper
-                    ui_prototyper.generate_prototype(project)
+                    await ui_prototyper.generate_prototype(project)
                 except Exception as _e:
                     logger.warning(f"Failed to auto-generate UI prototype: {_e}")
 
@@ -990,7 +990,7 @@ Hãy viết **Hồ sơ Nghiệm thu & Tổng kết Dự án (Enterprise Close & 
         if stage_id == 2:
             try:
                 from app.ui_prototyper import ui_prototyper
-                ui_prototyper.generate_prototype(project)
+                await ui_prototyper.generate_prototype(project)
             except Exception as _e:
                 logger.warning(f"Failed to auto-generate UI prototype on section regenerate: {_e}")
 
@@ -1078,7 +1078,7 @@ Hãy viết **Hồ sơ Nghiệm thu & Tổng kết Dự án (Enterprise Close & 
         if stage_id == 2:
             try:
                 from app.ui_prototyper import ui_prototyper
-                ui_prototyper.generate_prototype(project)
+                await ui_prototyper.generate_prototype(project)
             except Exception as _e:
                 logger.warning(f"Failed to auto-generate UI prototype on section regenerate: {_e}")
 
@@ -1461,7 +1461,7 @@ Hãy viết **Hồ sơ Nghiệm thu & Tổng kết Dự án (Enterprise Close & 
         if stage_id == 2:
             try:
                 from app.ui_prototyper import ui_prototyper
-                ui_prototyper.generate_prototype(project)
+                await ui_prototyper.generate_prototype(project)
             except Exception as _e:
                 logger.warning(f"Failed to auto-generate UI prototype on section regenerate: {_e}")
 

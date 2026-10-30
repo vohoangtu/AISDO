@@ -576,7 +576,7 @@ async def get_project_prototype(project_id: str):
         project = project_storage.get_project(project_id)
         if not project:
             raise HTTPException(status_code=404, detail="Project not found")
-        html_content = ui_prototyper.generate_prototype(project)
+        html_content = await ui_prototyper.generate_prototype(project)
     return Response(content=html_content, media_type="text/html; charset=utf-8")
 
 
@@ -586,13 +586,23 @@ async def generate_project_prototype(project_id: str):
     project = project_storage.get_project(project_id)
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
-    html_content = ui_prototyper.generate_prototype(project)
+    html_content = await ui_prototyper.generate_prototype(project)
     return {
         "status": "SUCCESS",
         "project_id": project_id,
         "prototype_url": f"/api/projects/{project_id}/prototype",
         "file_size": len(html_content)
     }
+
+
+@app.post("/api/projects/{project_id}/prototype/scaffold-react")
+async def scaffold_project_react(project_id: str):
+    from app.ui_prototyper import ui_prototyper
+    project = project_storage.get_project(project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    res = ui_prototyper.scaffold_react_project(project)
+    return res
 
 
 @app.post("/api/projects/{project_id}/stages/advance")

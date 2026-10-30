@@ -529,6 +529,27 @@ function renderGateFooter() {
   const gateActions = document.querySelector('.gate-actions');
   if (!currentProject) return;
 
+  const cb = currentProject.circuit_breaker || {};
+  if (cb.is_tripped || cb.state === 'OPEN') {
+    gateLabel.innerHTML = `
+      <i class="fa-solid fa-triangle-exclamation" style="color:#ef4444; font-size:1.2rem; margin-right:8px;"></i>
+      <span>
+        <b style="color:#ef4444;">Circuit Breaker Đang NGẮT MẠCH (OPEN):</b>
+        Hệ thống an toàn tự động dừng sau ${cb.failure_count || 3} lần thất bại liên tiếp.
+        ${cb.last_failure_reason ? `<span style="font-size:0.8rem; color:var(--text-secondary); margin-left:6px;">(${cb.last_failure_reason.slice(0, 80)}...)</span>` : ''}
+      </span>
+    `;
+    gateActions.innerHTML = `
+      <button class="btn btn-warning" style="background:#f59e0b; color:white; font-weight:700; border:none;" onclick="resetCircuitBreaker(this)">
+        <i class="fa-solid fa-rotate-left"></i> Khôi Phục (Reset) Circuit Breaker
+      </button>
+      <button class="btn btn-secondary" onclick="openWorkspaceModal()">
+        <i class="fa-solid fa-code"></i> Can Thiệp Mã Nguồn Workspace
+      </button>
+    `;
+    return;
+  }
+
   const stageId = selectedPhase;
   const wf = currentProject.workflow || { current_stage: 1, status: 'RUNNING', gates: {} };
   const gates = wf.gates || {};

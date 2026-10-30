@@ -13,6 +13,8 @@ workspaces/*__repos/
 workspaces/*__monorepo/
 
 *.db.corrupt.*
+data/aisdo.db
+data/orchestrator.db
 data/backups/
 releases/*.tar.gz
 releases/*.zip
