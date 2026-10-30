@@ -159,6 +159,26 @@ class TestTwoAgentTDDAndPolyglot(unittest.TestCase):
         self.assertEqual(rust_cfg["runtime"], "rust")
         self.assertEqual(rust_cfg["cmd"], ["cargo", "test"])
 
+    def test_06_qa_run_tests_empty_workspace_self_healing(self):
+        """Verifies Charlie gracefully handles and self-heals empty workspace without raising FileNotFoundError."""
+        proj_id = "proj_empty_test"
+        ws_empty = os.path.join(self.test_dir, proj_id)
+        os.makedirs(ws_empty, exist_ok=True)
+        # Call qa_run_tests on completely empty folder
+        qa_res = real_runner.qa_run_tests(proj_id)
+        self.assertIn(qa_res["status"], ("PASSED", "FAILED"))
+        self.assertTrue(os.path.exists(os.path.join(ws_empty, "src")))
+        self.assertTrue(os.path.exists(os.path.join(ws_empty, "tests")))
+        self.assertIsInstance(qa_res["coverage_percent"], (int, float))
+
+    def test_07_qa_run_tests_missing_workspace_dir_self_healing(self):
+        """Verifies Charlie auto-initializes workspace if directory does not exist at all."""
+        proj_id = "proj_nonexistent_test"
+        qa_res = real_runner.qa_run_tests(proj_id)
+        ws_created = os.path.join(self.test_dir, proj_id)
+        self.assertTrue(os.path.exists(ws_created))
+        self.assertIn(qa_res["status"], ("PASSED", "FAILED"))
+
 
 if __name__ == "__main__":
     unittest.main()
