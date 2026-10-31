@@ -207,8 +207,29 @@ class UIPrototyper:
             return top_domain
         return "general_enterprise"
 
-    def extract_prd_structure(self, prd_content: str, project_name: str, project_idea: str) -> Dict[str, Any]:
-        """Extracts User Stories, Domain Invariants, Screen Flows, Personas and Entities from ANY PRD."""
+    def extract_prd_structure(self, prd_content: str, project_name: str, project_idea: str, project_id: str = "") -> Dict[str, Any]:
+        """Extracts User Stories, Domain Invariants, Screen Flows, Personas and Entities from ANY PRD or SQLite DB."""
+        if project_id:
+            try:
+                from app.storage import project_storage
+                db_items = project_storage.get_spec_items(project_id)
+                if db_items:
+                    from app.spec_registry import items_to_prototype_spec
+                    proto = items_to_prototype_spec(db_items)
+                    domain = self.detect_domain(project_name, project_idea, prd_content)
+                    return {
+                        "domain": domain,
+                        "project_name": project_name,
+                        "project_idea": project_idea,
+                        "stories": proto["stories"],
+                        "invariants": proto["invariants"],
+                        "screens": proto["screens"],
+                        "entities": ["Product", "Variant", "Lead", "AuditLog"],
+                        "design_tokens": {}
+                    }
+            except Exception as _e:
+                logger.warning(f"[UIPrototyper] Failed reading DB spec items: {_e}")
+
         content = prd_content or ""
         domain = self.detect_domain(project_name, project_idea, content)
 
@@ -2498,7 +2519,7 @@ npm run build
                 except Exception as e:
                     logger.warning(f"[UIPrototyper] Could not read PRD file: {e}")
 
-        spec = self.extract_prd_structure(prd_content, project_name, project_idea)
+        spec = self.extract_prd_structure(prd_content, project_name, project_idea, project_id=project_id)
         design_tokens = self.get_or_create_design_system(project_id, project_name, project_idea, spec["domain"])
         spec["design_tokens"] = design_tokens
 

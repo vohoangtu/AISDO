@@ -375,10 +375,32 @@ class SDCOrchestrator:
                     project.get("privacy_mode", True),
                     intake_content=intake_c
                 )
+                try:
+                    from app.spec_registry import extract_spec_items
+                    extracted_items = extract_spec_items(content_v1)
+                    if extracted_items:
+                        project_storage.save_spec_items(project_id, extracted_items, version=1)
+                except Exception as _e:
+                    logger.warning(f"[Orchestrator] Failed extracting spec items for Stage 2: {_e}")
             elif stage_id == 3:  # System Architecture + ADR + SQL DDL + STRIDE (Reasoning Model)
                 prd_content = project.get("stages", {}).get("2", {}).get("content", "")
+                spec_items = project_storage.get_spec_items(project_id)
+                if not spec_items and prd_content:
+                    try:
+                        from app.spec_registry import extract_spec_items
+                        spec_items = extract_spec_items(prd_content)
+                        if spec_items:
+                            project_storage.save_spec_items(project_id, spec_items, version=1)
+                    except Exception:
+                        spec_items = []
+
+                prompt_text = "Thiết kế kiến trúc đầy đủ 6 phần theo chuẩn Enterprise"
+                if spec_items:
+                    from app.spec_registry import build_prompt_context
+                    prompt_text += "\n\n" + build_prompt_context(spec_items, stage_id=3)
+
                 content_v1 = await architect_agent.generate_section(
-                    {"title": "Kiến Trúc Giải Pháp Doanh Nghiệp", "prompt": "Thiết kế kiến trúc đầy đủ 6 phần"},
+                    {"title": "Kiến Trúc Giải Pháp Doanh Nghiệp", "prompt": prompt_text},
                     project["name"],
                     prd_content,
                     idea=project.get("idea", "")
@@ -392,7 +414,22 @@ class SDCOrchestrator:
                     # Continuous Evolution Mode: preserve existing multi-sprint backlog & sync into Stage 4
                     content_v1 = self._build_synced_stage4_markdown(curr_content, existing_tasks)
                 else:
-                    content_v1 = await planner_agent.draft_tasks(prd_c, arch_c, project["name"], idea=project.get("idea", ""))
+                    spec_items = project_storage.get_spec_items(project_id)
+                    if not spec_items and prd_c:
+                        try:
+                            from app.spec_registry import extract_spec_items
+                            spec_items = extract_spec_items(prd_c)
+                            if spec_items:
+                                project_storage.save_spec_items(project_id, spec_items, version=1)
+                        except Exception:
+                            spec_items = []
+
+                    extra_prompt = ""
+                    if spec_items:
+                        from app.spec_registry import build_prompt_context
+                        extra_prompt = "\n\n" + build_prompt_context(spec_items, stage_id=4)
+
+                    content_v1 = await planner_agent.draft_tasks(prd_c, arch_c, project["name"], idea=project.get("idea", "") + extra_prompt)
                     structured_tasks = planner_agent.extract_structured_tasks(content_v1, project["name"], project.get("idea", ""))
                     project_storage.save_wbs_tasks(project_id, structured_tasks, sprint_version=rel_ver)
             elif stage_id == 5:  # Real LLM Code & Unit Test Generation into Git Workspace (Task-by-Task Topological Execution)
@@ -738,6 +775,31 @@ Hãy viết **Hồ sơ Nghiệm thu & Tổng kết Dự án (Enterprise Close & 
                 except Exception as _e:
                     logger.warning(f"Failed to auto-generate UI prototype: {_e}")
 
+            if stage_id in (2, 3, 4):
+                try:
+                    spec_items = project_storage.get_spec_items(project_id)
+                    if not spec_items and stage_id == 2:
+                        from app.spec_registry import extract_spec_items
+                        spec_items = extract_spec_items(final_content)
+                        if spec_items:
+                            project_storage.save_spec_items(project_id, spec_items, version=1)
+
+                    if spec_items:
+                        from app.spec_registry import validate_document, extract_links
+                        val_res = validate_document(final_content, spec_items, stage_id)
+                        doc_names = {2: "02_PRD_SPECIFICATION.md", 3: "03_SOLUTION_ARCHITECTURE.md", 4: "04_RTM_WBS_AND_UAT_PLAN.md"}
+                        project_storage.save_spec_references(
+                            project_id,
+                            stage_id,
+                            f"docs/{doc_names.get(stage_id, '')}",
+                            val_res.get("references", [])
+                        )
+                        links = extract_links(final_content, spec_items, stage_id)
+                        if links:
+                            project_storage.save_spec_links(project_id, links)
+                except Exception as _e:
+                    logger.warning(f"[Orchestrator] Spec registry sync warning for Stage {stage_id}: {_e}")
+
             # Invalidate downstream stages because stage_id document has been generated/regenerated
             self._invalidate_downstream_stages(
                 project,
@@ -870,6 +932,15 @@ Hãy viết **Hồ sơ Nghiệm thu & Tổng kết Dự án (Enterprise Close & 
                 "action": "GATE_APPROVED",
                 "details": f"{approver_display} ký duyệt mật mã {gate['name']} [{gate['signature_ref']}]. Mở khóa Giai đoạn 0{next_st}."
             })
+            if gate_key == "gate_1":
+                try:
+                    from app.spec_registry import extract_spec_items
+                    prd_txt = stage_content or project.get("stages", {}).get("2", {}).get("content", "")
+                    items = extract_spec_items(prd_txt)
+                    if items:
+                        project_storage.save_spec_items(project_id, items, version=1)
+                except Exception as _e:
+                    logger.warning(f"[Gate 1] Could not sync spec items to DB: {_e}")
             send_desktop_notification("AISDO: Gate Đã Ký Duyệt", f"{gate['name']} đã được ký duyệt [{gate['signature_ref']}]!")
         elif decision == "CHANGES_REQUESTED":
             project["workflow"]["status"] = "CHANGES_REQUESTED"
@@ -1321,9 +1392,16 @@ Hãy viết **Hồ sơ Nghiệm thu & Tổng kết Dự án (Enterprise Close & 
         arch_c = project.get("stages", {}).get("3", {}).get("content", "")
         wbs_c = project.get("stages", {}).get("4", {}).get("content", "")
         ws_path = project.get("workspace_path") or real_runner.get_workspace_path(project_id)
-        return auto_reviewer.verify_cross_stage_traceability(
+        res = auto_reviewer.verify_cross_stage_traceability(
             prd_c, arch_c, wbs_c, wbs_tasks=project.get("wbs_tasks", []), workspace_path=ws_path
         )
+        try:
+            db_matrix = project_storage.get_spec_traceability_matrix(project_id)
+            if db_matrix.get("total_items", 0) > 0:
+                res["database_traceability"] = db_matrix
+        except Exception:
+            pass
+        return res
 
     def get_stage_version_diff(self, project_id: str, stage_id: int, from_ver: str = "", to_ver: str = "") -> Dict[str, Any]:
         """Computes a unified diff between two versions of a stage document."""

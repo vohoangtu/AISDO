@@ -143,6 +143,53 @@ class ProjectStorage:
                 CREATE INDEX IF NOT EXISTS idx_subsystems_proj ON subsystems(project_id);
                 CREATE INDEX IF NOT EXISTS idx_contracts_proj ON contracts(project_id);
 
+                CREATE TABLE IF NOT EXISTS spec_items (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    project_id TEXT NOT NULL,
+                    item_id TEXT NOT NULL,
+                    item_type TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    body TEXT NOT NULL DEFAULT '',
+                    attrs_json TEXT NOT NULL DEFAULT '{}',
+                    source_stage INTEGER NOT NULL DEFAULT 2,
+                    version INTEGER NOT NULL DEFAULT 1,
+                    status TEXT NOT NULL DEFAULT 'APPROVED',
+                    content_hash TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    UNIQUE(project_id, item_id, version)
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_spec_items_proj ON spec_items(project_id, item_id);
+                CREATE INDEX IF NOT EXISTS idx_spec_items_type ON spec_items(project_id, item_type);
+
+                CREATE TABLE IF NOT EXISTS spec_links (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    project_id TEXT NOT NULL,
+                    from_id TEXT NOT NULL,
+                    to_id TEXT NOT NULL,
+                    relation TEXT NOT NULL,
+                    stage INTEGER NOT NULL DEFAULT 0,
+                    line_no INTEGER NOT NULL DEFAULT 0,
+                    updated_at TEXT NOT NULL,
+                    UNIQUE(project_id, from_id, to_id, relation)
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_spec_links_from ON spec_links(project_id, from_id);
+                CREATE INDEX IF NOT EXISTS idx_spec_links_to ON spec_links(project_id, to_id);
+
+                CREATE TABLE IF NOT EXISTS spec_references (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    project_id TEXT NOT NULL,
+                    stage INTEGER NOT NULL,
+                    doc_path TEXT NOT NULL,
+                    item_id TEXT NOT NULL,
+                    line_no INTEGER NOT NULL DEFAULT 0,
+                    valid INTEGER NOT NULL DEFAULT 1,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_spec_refs_proj ON spec_references(project_id, stage);
+
                 CREATE TABLE IF NOT EXISTS agent_memories (
                     id TEXT PRIMARY KEY,
                     bank_id TEXT NOT NULL DEFAULT 'global',
@@ -535,6 +582,234 @@ class ProjectStorage:
                     item["schema"] = {}
                 res.append(item)
             return res
+
+    # =========================================================================
+    # CANONICAL SPECIFICATION REGISTRY & TRACEABILITY
+    # =========================================================================
+
+    def save_spec_items(self, project_id: str, items: List[Dict[str, Any]], version: int = 1) -> int:
+        """Persists canonical specification items extracted from Stage 02 PRD."""
+        now_iso = datetime.now().isoformat()
+        count = 0
+        with self._get_conn() as conn:
+            for it in items:
+                attrs = it.get("attrs") or {}
+                attrs_json = json.dumps(attrs, ensure_ascii=False)
+                c_hash = it.get("content_hash") or ""
+                if not c_hash:
+                    from app.spec_registry import content_hash
+                    c_hash = content_hash(it)
+
+                conn.execute(
+                    """
+                    INSERT INTO spec_items (
+                        project_id, item_id, item_type, title, body, attrs_json,
+                        source_stage, version, status, content_hash, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(project_id, item_id, version) DO UPDATE SET
+                        title = excluded.title,
+                        body = excluded.body,
+                        attrs_json = excluded.attrs_json,
+                        source_stage = excluded.source_stage,
+                        status = excluded.status,
+                        content_hash = excluded.content_hash,
+                        updated_at = excluded.updated_at
+                    """,
+                    (
+                        project_id,
+                        it["item_id"],
+                        it["item_type"],
+                        it.get("title", ""),
+                        it.get("body", ""),
+                        attrs_json,
+                        it.get("source_stage", 2),
+                        version,
+                        it.get("status", "APPROVED"),
+                        c_hash,
+                        now_iso
+                    )
+                )
+                count += 1
+        return count
+
+    def get_spec_items(
+        self,
+        project_id: str,
+        version: Optional[int] = None,
+        item_type: Optional[str] = None
+    ) -> List[Dict[str, Any]]:
+        """Retrieves canonical specification items for a project."""
+        query = "SELECT item_id, item_type, title, body, attrs_json, source_stage, version, status, content_hash, updated_at FROM spec_items WHERE project_id = ?"
+        params: List[Any] = [project_id]
+
+        if version is not None:
+            query += " AND version = ?"
+            params.append(version)
+        else:
+            # By default fetch latest version for each item_id
+            query += " AND version = (SELECT MAX(version) FROM spec_items s2 WHERE s2.project_id = spec_items.project_id AND s2.item_id = spec_items.item_id)"
+
+        if item_type:
+            query += " AND item_type = ?"
+            params.append(item_type)
+
+        query += " ORDER BY id ASC"
+
+        with self._get_conn() as conn:
+            rows = conn.execute(query, params).fetchall()
+            result: List[Dict[str, Any]] = []
+            for r in rows:
+                item = dict(r)
+                try:
+                    item["attrs"] = json.loads(item.get("attrs_json", "{}"))
+                except Exception:
+                    item["attrs"] = {}
+                result.append(item)
+            return result
+
+    def save_spec_links(self, project_id: str, links: List[Dict[str, Any]]) -> int:
+        """Persists cross-specification traceability links."""
+        now_iso = datetime.now().isoformat()
+        count = 0
+        with self._get_conn() as conn:
+            for l in links:
+                conn.execute(
+                    """
+                    INSERT INTO spec_links (
+                        project_id, from_id, to_id, relation, stage, line_no, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(project_id, from_id, to_id, relation) DO UPDATE SET
+                        stage = excluded.stage,
+                        line_no = excluded.line_no,
+                        updated_at = excluded.updated_at
+                    """,
+                    (
+                        project_id,
+                        l["from_id"],
+                        l["to_id"],
+                        l.get("relation", "traces"),
+                        l.get("stage", 0),
+                        l.get("line_no", 0),
+                        now_iso
+                    )
+                )
+                count += 1
+        return count
+
+    def get_spec_links(
+        self,
+        project_id: str,
+        from_id: Optional[str] = None,
+        to_id: Optional[str] = None
+    ) -> List[Dict[str, Any]]:
+        """Retrieves specification links for a project."""
+        query = "SELECT from_id, to_id, relation, stage, line_no, updated_at FROM spec_links WHERE project_id = ?"
+        params: List[Any] = [project_id]
+
+        if from_id:
+            query += " AND from_id = ?"
+            params.append(from_id)
+        if to_id:
+            query += " AND to_id = ?"
+            params.append(to_id)
+
+        query += " ORDER BY id ASC"
+
+        with self._get_conn() as conn:
+            rows = conn.execute(query, params).fetchall()
+            return [dict(r) for r in rows]
+
+    def save_spec_references(
+        self,
+        project_id: str,
+        stage_id: int,
+        doc_path: str,
+        references: List[Dict[str, Any]]
+    ) -> int:
+        """Records specification references found during document parsing/audits."""
+        now_iso = datetime.now().isoformat()
+        count = 0
+        with self._get_conn() as conn:
+            conn.execute("DELETE FROM spec_references WHERE project_id = ? AND stage = ?", (project_id, stage_id))
+            for ref in references:
+                conn.execute(
+                    """
+                    INSERT INTO spec_references (
+                        project_id, stage, doc_path, item_id, line_no, valid, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        project_id,
+                        stage_id,
+                        doc_path,
+                        ref["item_id"],
+                        ref.get("line_no", 0),
+                        1 if ref.get("valid", True) else 0,
+                        now_iso
+                    )
+                )
+                count += 1
+        return count
+
+    def get_spec_traceability_matrix(self, project_id: str) -> Dict[str, Any]:
+        """Calculates full bidirectional traceability matrix across REQ, INV, US, SCR, TSK, UAT."""
+        items = self.get_spec_items(project_id)
+        links = self.get_spec_links(project_id)
+        wbs_tasks = self.get_wbs_tasks(project_id)
+
+        forward_map: Dict[str, List[Dict[str, Any]]] = {}
+        backward_map: Dict[str, List[Dict[str, Any]]] = {}
+        for l in links:
+            f_id = l["from_id"]
+            t_id = l["to_id"]
+            forward_map.setdefault(f_id, []).append(l)
+            backward_map.setdefault(t_id, []).append(l)
+
+        matrix: List[Dict[str, Any]] = []
+        for it in items:
+            if it["item_type"] not in ("REQ", "INV"):
+                continue
+            item_id = it["item_id"]
+            f_links = forward_map.get(item_id, [])
+            b_links = backward_map.get(item_id, [])
+
+            connected_ids = set([l["to_id"] for l in f_links] + [l["from_id"] for l in b_links])
+            
+            stories = [cid for cid in connected_ids if cid.startswith("US")]
+            screens = [cid for cid in connected_ids if cid.startswith("SCR")]
+            tasks = [cid for cid in connected_ids if cid.startswith("TSK")]
+            tests = [cid for cid in connected_ids if cid.startswith("UAT") or cid.startswith("TC")]
+
+            for t in wbs_tasks:
+                desc_blob = f"{t.get('title', '')} {t.get('description', '')} {t.get('acceptance_criteria', '')}"
+                if item_id in desc_blob and t.get("task_id") not in tasks:
+                    tasks.append(t["task_id"])
+
+            covered = bool(stories or tasks or tests)
+
+            matrix.append({
+                "item_id": item_id,
+                "item_type": it["item_type"],
+                "title": it["title"],
+                "stories": sorted(stories),
+                "screens": sorted(screens),
+                "tasks": sorted(tasks),
+                "tests": sorted(tests),
+                "covered": covered
+            })
+
+        total_reqs = len(matrix)
+        covered_count = sum(1 for m in matrix if m["covered"])
+        coverage_pct = round((covered_count / total_reqs * 100), 1) if total_reqs > 0 else 100.0
+
+        return {
+            "project_id": project_id,
+            "total_items": len(items),
+            "traceability_matrix": matrix,
+            "coverage_percentage": coverage_pct,
+            "total_requirements": total_reqs,
+            "covered_requirements": covered_count
+        }
 
     def load_all(self) -> Dict[str, Any]:
         with self._get_conn() as conn:

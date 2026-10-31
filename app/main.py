@@ -937,6 +937,58 @@ async def get_project_traceability(project_id: str):
         raise HTTPException(status_code=404, detail=str(e))
 
 
+@app.get("/api/projects/{project_id}/spec/items")
+async def get_project_spec_items(project_id: str, item_type: Optional[str] = None):
+    try:
+        items = project_storage.get_spec_items(project_id, item_type=item_type)
+        return {
+            "project_id": project_id,
+            "total_items": len(items),
+            "items": items
+        }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/api/projects/{project_id}/spec/matrix")
+async def get_project_spec_matrix(project_id: str):
+    try:
+        matrix = project_storage.get_spec_traceability_matrix(project_id)
+        return matrix
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/api/projects/{project_id}/spec/sync")
+async def sync_project_spec_items(project_id: str):
+    try:
+        project = project_storage.get_project(project_id)
+        if not project:
+            raise HTTPException(status_code=404, detail="Project not found")
+        prd_content = project.get("stages", {}).get("2", {}).get("content", "")
+        if not prd_content:
+            from app.runner import real_runner
+            prd_path = os.path.join(real_runner.get_workspace_path(project_id), "docs", "02_PRD_SPECIFICATION.md")
+            if os.path.exists(prd_path):
+                with open(prd_path, "r", encoding="utf-8") as f:
+                    prd_content = f.read()
+        if not prd_content:
+            raise HTTPException(status_code=400, detail="No PRD content found for Stage 02")
+        from app.spec_registry import extract_spec_items
+        items = extract_spec_items(prd_content)
+        saved = project_storage.save_spec_items(project_id, items, version=1)
+        return {
+            "status": "SUCCESS",
+            "project_id": project_id,
+            "saved_items": saved,
+            "breakdown": {t: sum(1 for it in items if it["item_type"] == t) for t in set(it["item_type"] for it in items)}
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
 @app.get("/api/projects/{project_id}/documents")
 async def get_project_documents(project_id: str):
     try:
