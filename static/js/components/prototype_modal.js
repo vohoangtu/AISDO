@@ -1,7 +1,9 @@
-// AISDO Universal UI Prototype Modal (Stage 02 PRD Verification)
+// AISDO Universal UI Prototype Modal (Stage 02 PRD Verification & Open-Design Bridge)
 
 let prototypeDeviceMode = 'desktop';
 let isInspectorOpen = false;
+let isVisualInspectActive = false;
+let selectedElementInfo = null;
 
 function escapeHtml(str) {
   if (!str) return '';
@@ -31,7 +33,7 @@ async function openPrototypeModal() {
   const isApproved = g1.status === 'APPROVED';
 
   modal.innerHTML = `
-    <div class="modal-card" style="width: 98vw; max-width: 1560px; height: 94vh; display: flex; flex-direction: column; gap: 10px; padding: 14px 18px;">
+    <div class="modal-card" style="width: 98vw; max-width: 1560px; height: 94vh; display: flex; flex-direction: column; gap: 10px; padding: 14px 18px; position: relative;">
       <!-- MODAL HEADER -->
       <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid var(--border-subtle); padding-bottom:8px;">
         <div style="display:flex; align-items:center; gap:10px;">
@@ -41,10 +43,10 @@ async function openPrototypeModal() {
           <div>
             <div style="font-size:1.05rem; font-weight:700; color:var(--text-primary); display:flex; align-items:center; gap:8px;">
               Bản Mẫu Giao Diện Tương Tác Độc Lập (Standalone UI Prototype)
-              <span class="badge" style="background:#f59e0b20; color:#d97706; border:1px solid #f59e0b40; font-size:0.7rem;">Bước 02: PRD Verification</span>
+              <span class="badge" style="background:#f59e0b20; color:#d97706; border:1px solid #f59e0b40; font-size:0.7rem;">Bước 02: PRD Verification & Open-Design</span>
             </div>
             <div style="font-size:0.76rem; color:var(--text-secondary);">
-              Dự án: <b>${escapeHtml(currentProject.name)}</b> &bull; Ứng dụng web độc lập, không gắn nhãn BDD vào giao diện sản phẩm.
+              Dự án: <b>${escapeHtml(currentProject.name)}</b> &bull; Tuân thủ quy chuẩn <code>DESIGN.md</code>, hỗ trợ Visual Inspect & tinh chỉnh phản hồi trực quan.
             </div>
           </div>
         </div>
@@ -58,6 +60,8 @@ async function openPrototypeModal() {
             <button id="proto-dev-mobile" onclick="setPrototypeDevice('mobile')" class="btn btn-sm" style="background:transparent; color:var(--text-secondary); border:none; padding:4px 8px; font-size:0.75rem;" title="Mobile (390px)"><i class="fa-solid fa-mobile-screen-button"></i> Mobile</button>
           </div>
 
+          <!-- Open-Design Visual Refine Feature -->
+          <button id="btnInspectVisual" class="btn btn-secondary btn-sm" onclick="toggleVisualInspect()" style="border-color:#38bdf850; color:#38bdf8;" title="Bật/Tắt chế độ Visual Inspect chọn phần tử để AI tinh chỉnh trực quan (Open-Design Pattern)"><i class="fa-solid fa-crosshairs"></i> Visual Inspect</button>
           <button class="btn btn-secondary btn-sm" onclick="scaffoldReactApp(this)" style="border-color:#3b82f640; color:#60a5fa;" title="Tạo trọn vẹn dự án mã nguồn React (Vite) trong workspace/frontend"><i class="fa-brands fa-react"></i> Xuất Mã Nguồn React</button>
           <button id="btnToggleInspector" class="btn btn-secondary btn-sm" onclick="toggleBddInspector()" title="Bật/Tắt khung đối soát PRD & Invariants"><i class="fa-solid fa-list-check"></i> Đối Soát PRD</button>
           <button class="btn btn-secondary btn-sm" onclick="regeneratePrototype(this)" title="Sinh lại bản mẫu từ PRD"><i class="fa-solid fa-arrows-rotate"></i> Sinh Lại</button>
@@ -67,11 +71,28 @@ async function openPrototypeModal() {
       </div>
 
       <!-- MAIN WORKSPACE: IFRAME + COLLAPSIBLE INSPECTOR -->
-      <div style="flex:1; display:flex; gap:10px; min-height:0; overflow:hidden;">
+      <div style="flex:1; display:flex; gap:10px; min-height:0; overflow:hidden; position:relative;">
         <!-- IFRAME CONTAINER (CLEAN PRODUCT UI) -->
         <div id="protoWrapper" style="flex:1; display:flex; justify-content:center; align-items:center; background:#070b14; border-radius:10px; overflow:hidden; position:relative; border:1px solid #1e293b;">
           <div id="protoDeviceFrame" style="width:100%; height:100%; transition:all 0.25s ease; display:flex;">
             <iframe id="prototypeIframe" src="/api/projects/${currentProject.id}/prototype?t=${Date.now()}" style="width:100%; height:100%; border:none; background:#070b14;" allow="fullscreen"></iframe>
+          </div>
+
+          <!-- FLOATING VISUAL REFINEMENT POPUP (OPEN-DESIGN CLICK-TO-REFINE) -->
+          <div id="visualFeedbackBox" style="display:none; position:absolute; bottom:16px; left:50%; transform:translateX(-50%); width:92%; max-width:620px; background:#0f172a; border:2px solid #38bdf8; border-radius:14px; box-shadow:0 16px 36px rgba(0,0,0,0.85); z-index:100; padding:14px 18px; color:white;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+              <div style="display:flex; align-items:center; gap:8px;">
+                <span class="badge" style="background:#0284c720; color:#38bdf8; border:1px solid #0284c750; font-size:0.75rem; font-family:monospace;" id="vfSelector">button.px-3</span>
+                <span style="font-size:0.75rem; color:#94a3b8; max-width:320px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" id="vfPreview">"Thêm Mới"</span>
+              </div>
+              <button onclick="closeVisualFeedbackBox()" class="btn btn-sm" style="background:transparent; border:none; color:#94a3b8; font-size:0.85rem;"><i class="fa-solid fa-xmark"></i></button>
+            </div>
+            <div style="display:flex; gap:8px;">
+              <input id="vfFeedbackInput" type="text" placeholder="Góp ý chỉnh sửa cho phần tử này (ví dụ: đổi màu cam, thêm cột, căn lề trái)..." style="flex:1; background:#020617; border:1px solid #334155; border-radius:8px; padding:8px 12px; font-size:0.8rem; color:white; outline:none;" onkeydown="if(event.key==='Enter') submitVisualRefinement()">
+              <button id="vfSubmitBtn" onclick="submitVisualRefinement()" class="btn btn-sm" style="background:#0284c7; color:white; font-weight:600; padding:8px 14px; border:none; border-radius:8px; font-size:0.8rem; white-space:nowrap;">
+                <i class="fa-solid fa-wand-magic-sparkles"></i> AI Tinh Chỉnh
+              </button>
+            </div>
           </div>
         </div>
 
@@ -127,11 +148,125 @@ async function openPrototypeModal() {
   modal.style.display = 'flex';
   setPrototypeDevice('desktop');
   loadInspectorData();
+  setupHostBridgeListener();
 }
 
 function closePrototypeModal() {
   const modal = document.getElementById('prototypeModal');
   if (modal) modal.style.display = 'none';
+  if (isVisualInspectActive) toggleVisualInspect();
+}
+
+// =========================================================================
+// OPEN-DESIGN HOST BRIDGE INTEGRATION
+// =========================================================================
+
+function setupHostBridgeListener() {
+  window.removeEventListener('message', handleHostBridgeMessage);
+  window.addEventListener('message', handleHostBridgeMessage);
+}
+
+function handleHostBridgeMessage(event) {
+  const data = event.data;
+  if (!data || typeof data !== 'object') return;
+
+  if (data.type === 'AISDO_ELEMENT_SELECTED') {
+    selectedElementInfo = data;
+    const box = document.getElementById('visualFeedbackBox');
+    const selEl = document.getElementById('vfSelector');
+    const prevEl = document.getElementById('vfPreview');
+    const inputEl = document.getElementById('vfFeedbackInput');
+
+    if (box && selEl && prevEl) {
+      selEl.innerText = data.selector || data.tag;
+      prevEl.innerText = data.preview ? `"${data.preview}"` : '';
+      box.style.display = 'block';
+      if (inputEl) {
+        inputEl.value = '';
+        inputEl.focus();
+      }
+    }
+  }
+}
+
+function toggleVisualInspect() {
+  isVisualInspectActive = !isVisualInspectActive;
+  const btn = document.getElementById('btnInspectVisual');
+  const iframe = document.getElementById('prototypeIframe');
+
+  if (btn) {
+    if (isVisualInspectActive) {
+      btn.style.background = '#0284c7';
+      btn.style.color = '#ffffff';
+      btn.innerHTML = '<i class="fa-solid fa-crosshairs fa-spin"></i> Đang Inspect (Click phần tử)';
+      if (typeof showToast === 'function') {
+        showToast("Chế độ Visual Inspect: Hãy click vào bất kỳ thành phần nào trên trang để góp ý sửa.");
+      }
+    } else {
+      btn.style.background = '';
+      btn.style.color = '#38bdf8';
+      btn.innerHTML = '<i class="fa-solid fa-crosshairs"></i> Visual Inspect';
+      closeVisualFeedbackBox();
+    }
+  }
+
+  if (iframe && iframe.contentWindow) {
+    iframe.contentWindow.postMessage({
+      type: 'AISDO_TOGGLE_INSPECT',
+      enabled: isVisualInspectActive
+    }, '*');
+  }
+}
+
+function closeVisualFeedbackBox() {
+  const box = document.getElementById('visualFeedbackBox');
+  if (box) box.style.display = 'none';
+}
+
+async function submitVisualRefinement() {
+  if (!currentProject || !selectedElementInfo) return;
+  const inputEl = document.getElementById('vfFeedbackInput');
+  const btn = document.getElementById('vfSubmitBtn');
+  const feedback = inputEl ? inputEl.value.trim() : '';
+
+  if (!feedback) {
+    alert("Vui lòng nhập góp ý chỉnh sửa cho phần tử này!");
+    return;
+  }
+
+  const promptText = `Chỉnh sửa phần tử [${selectedElementInfo.selector}] (Nội dung: "${selectedElementInfo.preview}"): ${feedback}`;
+  const oldText = btn ? btn.innerHTML : '';
+  if (btn) {
+    btn.disabled = true;
+    btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Đang chỉnh sửa...';
+  }
+
+  try {
+    const res = await fetch(`/api/projects/${currentProject.id}/prototype/generate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ custom_feedback: promptText })
+    });
+    if (!res.ok) throw new Error(await res.text());
+
+    const iframe = document.getElementById('prototypeIframe');
+    if (iframe) {
+      iframe.src = `/api/projects/${currentProject.id}/prototype?t=${Date.now()}`;
+    }
+    closeVisualFeedbackBox();
+    if (isVisualInspectActive) toggleVisualInspect();
+
+    if (typeof showToast === 'function') {
+      showToast("Đã tinh chỉnh thành công theo góp ý trực quan!");
+    }
+  } catch (err) {
+    alert("Lỗi khi AI tinh chỉnh: " + err.message);
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.innerHTML = oldText;
+    }
+  }
 }
 
 function toggleBddInspector() {
@@ -209,20 +344,15 @@ function renderInspectorPanel(spec) {
 
 function setIframeSimulationState(state) {
   const iframe = document.getElementById('prototypeIframe');
-  if (!iframe) return;
+  if (!iframe || !iframe.contentWindow) return;
 
-  try {
-    const doc = iframe.contentDocument || iframe.contentWindow.document;
-    doc.querySelectorAll('.state-loading').forEach(el => el.classList.toggle('hidden', state !== 'loading'));
-    doc.querySelectorAll('.state-empty').forEach(el => el.classList.toggle('hidden', state !== 'empty'));
-    doc.querySelectorAll('.state-error').forEach(el => el.classList.toggle('hidden', state !== 'error'));
-    doc.querySelectorAll('.state-success').forEach(el => el.classList.toggle('hidden', state !== 'success'));
+  iframe.contentWindow.postMessage({
+    type: 'AISDO_SET_STATE',
+    state: state
+  }, '*');
 
-    if (typeof showToast === 'function') {
-      showToast("Đang mô phỏng trạng thái giao diện: " + state.toUpperCase());
-    }
-  } catch (e) {
-    console.warn("Could not set simulation state inside iframe:", e);
+  if (typeof showToast === 'function') {
+    showToast("Đang mô phỏng trạng thái giao diện: " + state.toUpperCase());
   }
 }
 

@@ -11,12 +11,14 @@ logger = logging.getLogger("aisdo.prototyper")
 class UIPrototyper:
     """Universal Domain-Agnostic UI Prototype Engine for AISDO Enterprise (Stage 02 Discovery & PRD).
     
-    Provides:
+    Inspired by open-design (nexu-io/open-design) architecture:
     1. Multi-pattern Parser for PRD Specifications (Stories US01-USxx, Invariants INV-01-xx, Screens SCR-01-xx).
     2. Automatic Domain Classifier (FinTech, E-Commerce, SaaS/CRM, Healthcare, Logistics, DevOps, General Enterprise).
-    3. Standalone Zero-Build Web Application Generator (Clean HTML5 + Tailwind CSS v3 CDN + Vanilla Reactive JS).
-    4. Full Modern Framework Scaffold Generator (Complete Vite + React 18 + TypeScript + Tailwind project in workspace/frontend).
-    5. Pure Separation of Concerns: Application Under Test is 100% clean; BDD validation resides in an external inspector.
+    3. Design System Token Provider (workspaces/{project_id}/docs/DESIGN.md) preventing AI-slop.
+    4. Two-way Host <-> Iframe Bridge (window.__AISDO_BRIDGE__) for live state simulation & visual click-to-inspect feedback.
+    5. Standalone Zero-Build Web Application Generator (Clean HTML5 + Tailwind CSS v3 CDN + Vanilla Reactive JS).
+    6. Full Modern Framework Scaffold Generator (Complete Vite + React 18 + TypeScript + Tailwind project in workspace/frontend).
+    7. Pure Separation of Concerns: Application Under Test is 100% clean; BDD validation & Refinement reside in external inspector.
     """
 
     def __init__(self, workspaces_dir: str = "workspaces"):
@@ -36,7 +38,132 @@ class UIPrototyper:
         return fe_dir
 
     # =========================================================================
-    # 1. UNIVERSAL PRD EXTRACTION & DOMAIN CLASSIFIER
+    # 1. DESIGN.MD DESIGN SYSTEM SPECIFICATION (OPEN-DESIGN PATTERN)
+    # =========================================================================
+
+    def get_or_create_design_system(
+        self,
+        project_id: str,
+        project_name: str,
+        project_idea: str,
+        domain: str
+    ) -> Dict[str, Any]:
+        """Loads or auto-generates brand design tokens in workspaces/{project_id}/docs/DESIGN.md."""
+        docs_dir = os.path.join(self.workspaces_dir, project_id, "docs")
+        os.makedirs(docs_dir, exist_ok=True)
+        design_path = os.path.join(docs_dir, "DESIGN.md")
+
+        domain_defaults = {
+            "ecommerce": {
+                "brand_theme": "Modern Premium Retail (TopZone / Apple-inspired)",
+                "primary": "#2563eb",
+                "surface_dark": "#070b14",
+                "card_bg": "#0f172a",
+                "accent": "#f59e0b",
+                "font_family": "'Plus Jakarta Sans', sans-serif",
+                "border_radius": "1rem",
+                "anti_slop_guidelines": "Realistic SKU codes, VND currency prices, variant chips (Color/RAM/ROM), branch stock badges."
+            },
+            "banking_fintech": {
+                "brand_theme": "High-Trust Financial Gateway (Institutional Precision)",
+                "primary": "#0284c7",
+                "surface_dark": "#050811",
+                "card_bg": "#0e1526",
+                "accent": "#10b981",
+                "font_family": "'Inter', monospace, sans-serif",
+                "border_radius": "0.75rem",
+                "anti_slop_guidelines": "Tabular monospace currency, latency SLA < 200ms, HMAC hash verification, dual-entry approval."
+            },
+            "healthcare": {
+                "brand_theme": "Clinical Medical Care (Empathetic & Highly Accessible)",
+                "primary": "#0d9488",
+                "surface_dark": "#041416",
+                "card_bg": "#0b262a",
+                "accent": "#0284c7",
+                "font_family": "'Plus Jakarta Sans', sans-serif",
+                "border_radius": "1rem",
+                "anti_slop_guidelines": "Patient ID, triage status, doctor specialty badges, prescription digital signatures."
+            },
+            "logistics": {
+                "brand_theme": "Fleet & Supply Chain Fleet Operations",
+                "primary": "#d97706",
+                "surface_dark": "#0a0a0c",
+                "card_bg": "#18181b",
+                "accent": "#3b82f6",
+                "font_family": "'Plus Jakarta Sans', sans-serif",
+                "border_radius": "0.75rem",
+                "anti_slop_guidelines": "Waybill tracking, route coordinates, payload metric tons, on-time SLA."
+            },
+            "saas_crm": {
+                "brand_theme": "Enterprise Sales Pipeline & CRM Hub",
+                "primary": "#6366f1",
+                "surface_dark": "#08071a",
+                "card_bg": "#12102e",
+                "accent": "#10b981",
+                "font_family": "'Plus Jakarta Sans', sans-serif",
+                "border_radius": "0.875rem",
+                "anti_slop_guidelines": "Deal stage pipeline, lead source attribution, win-rate metrics, customer avatars."
+            },
+            "devops_tools": {
+                "brand_theme": "Cloud Infrastructure & Engineering Workspace",
+                "primary": "#3b82f6",
+                "surface_dark": "#070b14",
+                "card_bg": "#0f172a",
+                "accent": "#8b5cf6",
+                "font_family": "'JetBrains Mono', 'Plus Jakarta Sans', monospace",
+                "border_radius": "0.75rem",
+                "anti_slop_guidelines": "Pipeline health, AST syntax nodes, git sha-commit badges, circuit breaker state."
+            }
+        }
+        tokens = domain_defaults.get(domain, {
+            "brand_theme": "Enterprise Management Platform",
+            "primary": "#2563eb",
+            "surface_dark": "#070b14",
+            "card_bg": "#0f172a",
+            "accent": "#f59e0b",
+            "font_family": "'Plus Jakarta Sans', sans-serif",
+            "border_radius": "1rem",
+            "anti_slop_guidelines": "Semantic data fields, responsive layout, clear status badges, audit logs."
+        })
+
+        if not os.path.exists(design_path):
+            content = f"""# Design System Specification — {project_name}
+
+> Auto-generated by AISDO Open-Design Architecture for Domain: **{domain}**
+> Adheres to anti-AI-slop design system tokens and visual ergonomics.
+
+## 1. Brand Tokens & Color Palette
+- **Brand Theme**: {tokens['brand_theme']}
+- **Primary Accent**: `{tokens['primary']}`
+- **Surface Dark**: `{tokens['surface_dark']}`
+- **Card Background**: `{tokens['card_bg']}`
+- **Text Primary**: `#f8fafc` (Slate 50)
+- **Text Secondary**: `#94a3b8` (Slate 400)
+- **Border Default**: `#1e293b` (Slate 800)
+- **Accent Indicator**: `{tokens['accent']}`
+
+## 2. Typography & Spatial Density
+- **Font Family**: `{tokens['font_family']}`
+- **Header Weights**: `700 (Bold)` / `800 (ExtraBold)`
+- **Body Weight**: `400 (Regular)` / `500 (Medium)`
+- **Border Radius**: `{tokens['border_radius']}`
+
+## 3. Anti-AI-Slop Directives
+1. **Domain Fidelity**: {tokens['anti_slop_guidelines']}
+2. **Explicit Interaction Feedback**: Every clickable element must have hover, active, and focus states.
+3. **Four Semantic View States**: Must maintain explicit markup for `state-loading`, `state-empty`, `state-error`, and `state-success`.
+4. **Invariant Protection**: Direct CRUD actions must visually reflect business invariants and failure states.
+"""
+            try:
+                with open(design_path, "w", encoding="utf-8") as f:
+                    f.write(content)
+            except Exception as e:
+                logger.warning(f"Could not write DESIGN.md: {e}")
+
+        return tokens
+
+    # =========================================================================
+    # 2. UNIVERSAL PRD EXTRACTION & DOMAIN CLASSIFIER
     # =========================================================================
 
     def detect_domain(self, project_name: str, project_idea: str, prd_content: str) -> str:
@@ -205,7 +332,7 @@ class UIPrototyper:
         }
 
     # =========================================================================
-    # 2. UNIVERSAL DOMAIN MOCK GENERATOR
+    # 3. UNIVERSAL DOMAIN MOCK GENERATOR
     # =========================================================================
 
     def _get_domain_mock_profile(self, domain: str, project_name: str) -> Dict[str, Any]:
@@ -306,7 +433,7 @@ class UIPrototyper:
             }
 
     # =========================================================================
-    # 3. UNIVERSAL STANDALONE WEB APPLICATION GENERATOR
+    # 4. UNIVERSAL STANDALONE WEB APPLICATION GENERATOR (WITH HOST BRIDGE)
     # =========================================================================
 
     def _render_universal_prototype(self, project_id: str, spec: Dict[str, Any]) -> str:
@@ -315,6 +442,7 @@ class UIPrototyper:
         p_idea = html.escape(spec.get("project_idea", "") or "Hệ thống quản lý nghiệp vụ trực quan.")
         domain = spec.get("domain", "general_enterprise")
         profile = self._get_domain_mock_profile(domain, p_name)
+        tokens = spec.get("design_tokens", {}) or {}
 
         spec_json = json.dumps(spec, ensure_ascii=False)
         profile_json = json.dumps(profile, ensure_ascii=False)
@@ -341,15 +469,22 @@ class UIPrototyper:
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
     <style>
-        body {{ font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }}
+        body {{ font-family: {tokens.get('font_family', "'Plus Jakarta Sans', sans-serif")}, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }}
         ::-webkit-scrollbar {{ width: 6px; height: 6px; }}
         ::-webkit-scrollbar-track {{ background: #070b14; }}
         ::-webkit-scrollbar-thumb {{ background: #1e293b; border-radius: 3px; }}
         ::-webkit-scrollbar-thumb:hover {{ background: #334155; }}
         .nav-link.active {{ background: #2563eb; color: #ffffff; font-weight: 600; }}
         .state-loading, .state-empty, .state-error, .state-success {{ transition: all 0.2s ease-in-out; }}
+        /* AISDO Visual Inspect Mode (Inspired by open-design) */
+        .aisdo-inspect-hover {{
+            outline: 2px dashed #3b82f6 !important;
+            outline-offset: 2px !important;
+            cursor: crosshair !important;
+            background-color: rgba(59, 130, 246, 0.08) !important;
+        }}
     </style>
 </head>
 <body class="min-h-full flex flex-col bg-[#070b14] text-slate-100 antialiased selection:bg-blue-600 selection:text-white">
@@ -426,7 +561,7 @@ class UIPrototyper:
             <div class="flex-1">
                 <h4 class="text-sm font-bold text-red-300">Cảnh Báo Gián Đoạn Kết Nối Nghiệp Vụ</h4>
                 <p class="text-xs text-red-400/80 mt-1">Hệ thống đang chạy chế độ dự phòng độc lập. Vui lòng thử lại hoặc tải lại trang.</p>
-                <button onclick="retryActiveScreen()" class="mt-3 px-3 py-1 bg-red-800/40 hover:bg-red-800/60 border border-red-700/60 text-red-200 rounded text-xs transition">Tải Lại Màn Hình</button>
+                <button onclick="refreshData()" class="mt-3 px-3 py-1 bg-red-800/40 hover:bg-red-800/60 border border-red-700/60 text-red-200 rounded text-xs transition">Tải Lại Màn Hình</button>
             </div>
         </div>
 
@@ -542,7 +677,7 @@ class UIPrototyper:
         <div id="toastMsg" class="text-xs font-medium">Thao tác thành công.</div>
     </div>
 
-    <!-- CLIENT RUNTIME LOGIC -->
+    <!-- CLIENT RUNTIME LOGIC & TWO-WAY HOST BRIDGE -->
     <script>
         const spec = JSON.parse(document.getElementById('spec-data').textContent);
         const profile = JSON.parse(document.getElementById('profile-data').textContent);
@@ -764,6 +899,64 @@ class UIPrototyper:
             setTimeout(() => t.classList.add('hidden'), 3000);
         }}
 
+        // =========================================================================
+        // TWO-WAY HOST BRIDGE (OPEN-DESIGN ARCHITECTURE PATTERN)
+        // =========================================================================
+        window.__AISDO_BRIDGE__ = {{
+            inspectMode: false,
+            init() {{
+                window.addEventListener('message', (event) => {{
+                    const data = event.data;
+                    if (!data || typeof data !== 'object') return;
+                    if (data.type === 'AISDO_SET_STATE') {{
+                        const st = data.state;
+                        document.querySelectorAll('.state-loading').forEach(el => el.classList.toggle('hidden', st !== 'loading'));
+                        document.querySelectorAll('.state-empty').forEach(el => el.classList.toggle('hidden', st !== 'empty'));
+                        document.querySelectorAll('.state-error').forEach(el => el.classList.toggle('hidden', st !== 'error'));
+                        document.querySelectorAll('.state-success').forEach(el => el.classList.toggle('hidden', st !== 'success'));
+                    }} else if (data.type === 'AISDO_TOGGLE_INSPECT') {{
+                        this.inspectMode = !!data.enabled;
+                        if (!this.inspectMode) {{
+                            document.querySelectorAll('.aisdo-inspect-hover').forEach(el => el.classList.remove('aisdo-inspect-hover'));
+                        }}
+                    }}
+                }});
+
+                document.addEventListener('mouseover', (e) => {{
+                    if (!this.inspectMode) return;
+                    e.stopPropagation();
+                    e.target.classList.add('aisdo-inspect-hover');
+                }}, true);
+
+                document.addEventListener('mouseout', (e) => {{
+                    if (!this.inspectMode) return;
+                    e.target.classList.remove('aisdo-inspect-hover');
+                }}, true);
+
+                document.addEventListener('click', (e) => {{
+                    if (!this.inspectMode) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const el = e.target;
+                    el.classList.remove('aisdo-inspect-hover');
+                    const tag = el.tagName.toLowerCase();
+                    const id = el.id ? '#' + el.id : '';
+                    const cls = el.className ? '.' + String(el.className).trim().split(/\\s+/).slice(0, 3).join('.') : '';
+                    const preview = (el.innerText || el.textContent || '').trim().slice(0, 60);
+
+                    window.parent.postMessage({{
+                        type: 'AISDO_ELEMENT_SELECTED',
+                        selector: tag + id + cls,
+                        tag: tag,
+                        preview: preview
+                    }}, '*');
+                }}, true);
+
+                window.parent.postMessage({{ type: 'AISDO_BRIDGE_READY' }}, '*');
+            }}
+        }};
+        window.__AISDO_BRIDGE__.init();
+
         // Initialize App
         renderNav();
         renderKpis();
@@ -775,7 +968,7 @@ class UIPrototyper:
 </html>"""
 
     # =========================================================================
-    # 4. FULL REACT PROJECT SCAFFOLDER (VITE + REACT 18 + TAILWIND)
+    # 5. FULL REACT PROJECT SCAFFOLDER (VITE + REACT 18 + TAILWIND)
     # =========================================================================
 
     def scaffold_react_project(self, project: Dict[str, Any]) -> Dict[str, Any]:
@@ -789,6 +982,7 @@ class UIPrototyper:
         spec = self.extract_prd_structure(prd_content, project_name, project_idea)
         domain = spec.get("domain", "general_enterprise")
         profile = self._get_domain_mock_profile(domain, project_name)
+        tokens = self.get_or_create_design_system(project_id, project_name, project_idea, domain)
 
         fe_dir = self.get_frontend_project_dir(project_id)
         src_dir = os.path.join(fe_dir, "src")
@@ -852,11 +1046,20 @@ export default {
     "./src/**/*.{js,ts,jsx,tsx}",
   ],
   theme: {
-    extend: {},
+    extend: {
+      colors: {
+        brand: {
+          primary: "__PRIMARY__",
+          surface: "__SURFACE__",
+          card: "__CARD__",
+          accent: "__ACCENT__",
+        }
+      }
+    },
   },
   plugins: [],
 }
-"""
+""".replace("__PRIMARY__", tokens.get('primary', '#2563eb')).replace("__SURFACE__", tokens.get('surface_dark', '#070b14')).replace("__CARD__", tokens.get('card_bg', '#0f172a')).replace("__ACCENT__", tokens.get('accent', '#f59e0b'))
         with open(os.path.join(fe_dir, "tailwind.config.js"), "w", encoding="utf-8") as f:
             f.write(tailwind_config)
 
@@ -1100,7 +1303,7 @@ npm run build
         }
 
     # =========================================================================
-    # 5. PUBLIC DISPATCHER & LIFECYCLE
+    # 6. PUBLIC DISPATCHER & LIFECYCLE
     # =========================================================================
 
     async def generate_prototype(
@@ -1109,7 +1312,7 @@ npm run build
         custom_feedback: str = "",
         use_ai: bool = True
     ) -> str:
-        """Generates the interactive prototype for the given project."""
+        """Generates the interactive prototype for the given project using Open-Design patterns."""
         project_id = project["id"]
         project_name = project.get("name", project_id)
         project_idea = project.get("idea", "")
@@ -1117,6 +1320,11 @@ npm run build
         prd_content = stages.get("2", {}).get("content", "") or stages.get("02", {}).get("content", "") or stages.get(2, {}).get("content", "")
 
         spec = self.extract_prd_structure(prd_content, project_name, project_idea)
+        domain = spec.get("domain", "general_enterprise")
+
+        # Load or generate brand design tokens (DESIGN.md)
+        design_tokens = self.get_or_create_design_system(project_id, project_name, project_idea, domain)
+        spec["design_tokens"] = design_tokens
 
         # 1. Try AI-powered interactive generation first
         skip_ai = os.getenv("AISDO_SKIP_AI_PROTOTYPE") == "1" or project.get("skip_ai_prototype") or not use_ai
@@ -1124,7 +1332,7 @@ npm run build
 
         if not skip_ai:
             try:
-                ai_html = await self._generate_with_ai(project_name, project_idea, prd_content, spec, custom_feedback)
+                ai_html = await self._generate_with_ai(project_id, project_name, project_idea, prd_content, spec, custom_feedback)
             except Exception as e:
                 logger.warning(f"[UIPrototyper] AI generation exception: {e}")
 
@@ -1133,7 +1341,7 @@ npm run build
             logger.info(f"[UIPrototyper] Successfully generated prototype via AI Engine ({len(html_code)} bytes)")
         else:
             html_code = self._render_universal_prototype(project_id, spec)
-            logger.info(f"[UIPrototyper] Used Universal Domain-Tailored Template ({len(html_code)} bytes)")
+            logger.info(f"[UIPrototyper] Used Universal Domain-Tailored Template with Host Bridge ({len(html_code)} bytes)")
 
         target_path = self.get_prototype_file_path(project_id)
         with open(target_path, "w", encoding="utf-8") as f:
@@ -1143,6 +1351,7 @@ npm run build
 
     async def _generate_with_ai(
         self,
+        project_id: str,
         project_name: str,
         project_idea: str,
         prd_content: str,
@@ -1157,8 +1366,21 @@ npm run build
         inv_txt = "\n".join([f"- {inv['id']}: {inv['name']} ({inv['rule']})" for inv in spec["invariants"][:6]])
         scr_txt = "\n".join([f"- {sc['id']}: {sc['name']} ({sc['path']})" for sc in spec["screens"][:6]])
 
+        # Read active DESIGN.md if present
+        design_file_path = os.path.join(self.workspaces_dir, project_id, "docs", "DESIGN.md")
+        design_text = ""
+        if os.path.exists(design_file_path):
+            try:
+                with open(design_file_path, "r", encoding="utf-8") as f:
+                    design_text = f.read()[:2000]
+            except Exception:
+                pass
+
         prompt = f"""DỰ ÁN: {project_name}
 LĨNH VỰC / MÔ TẢ: {project_idea}
+
+QUY CHUẨN THIẾT KẾ (DESIGN SYSTEM TOKENS - THEO OPEN-DESIGN):
+{design_text or "Theme: Modern High-Density Web Application"}
 
 DANH SÁCH USER STORIES (BƯỚC 02 PRD):
 {stories_txt}
@@ -1172,7 +1394,7 @@ DANH SÁCH MÀN HÌNH (SCREENS):
 TRÍCH ĐOẠN ĐẶC TẢ PRD:
 {prd_summary}
 
-{f"GÓP Ý HIỆU CHỈNH: {custom_feedback}" if custom_feedback else ""}
+{f"GÓP Ý HIỆU CHỈNH TRỰC QUAN (VISUAL FEEDBACK TỪ INSPECTOR): {custom_feedback}" if custom_feedback else ""}
 
 HÃY SINH TOÀN BỘ 1 FILE HTML DUY NHẤT (Single-file Zero-build HTML) DÙNG TAILWIND CSS CDN ĐỂ LÀM ỨNG DỤNG WEB ĐỘC LẬP (STANDALONE WEB APPLICATION):
 1. PHẢN ÁNH CHÍNH XÁC VÀ ĐỘC LẬP THEO ĐÚNG DOMAIN CỦA DỰ ÁN NÀY (Không gán ghép sang cửa hàng điện thoại nếu dự án không phải là bán điện thoại):
@@ -1180,15 +1402,16 @@ HÃY SINH TOÀN BỘ 1 FILE HTML DUY NHẤT (Single-file Zero-build HTML) DÙNG 
    - Thanh điều hướng trên cùng (Navbar) phản ánh các màn hình trong PRD.
    - Bảng dữ liệu / Danh mục với tìm kiếm unaccent, bộ lọc trạng thái, form thêm mới có validate theo luật bất biến (Invariants).
    - Tuyệt đối KHÔNG nhúng các nhãn debug kỹ thuật AISDO vào giao diện web của sản phẩm.
-2. CÁC CLASS MÔ PHỎNG TRẠNG THÁI:
+2. CÁC CLASS MÔ PHỎNG TRẠNG THÁI & CẦU NỐI BRIDGE:
    - Bao gồm các khối có class state-loading, state-empty, state-error, state-success.
+   - Hỗ trợ script bridge xử lý postMessage (AISDO_SET_STATE, AISDO_TOGGLE_INSPECT).
 3. YÊU CẦU KỸ THUẬT:
    - Dùng Tailwind CSS v3: <script src="https://cdn.tailwindcss.com"></script>
    - Dùng FontAwesome 6: <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
    - Bắt đầu bằng <!DOCTYPE html> và kết thúc bằng </html>.
 """
         system_msg = (
-            "Bạn là Chuyên gia Thiết kế UI/UX và Lead Frontend Architect của hệ thống AISDO Enterprise. "
+            "Bạn là Chuyên gia Thiết kế UI/UX và Lead Frontend Architect của hệ thống AISDO Enterprise theo chuẩn Open-Design. "
             "Hãy sinh mã HTML Tailwind CSS độc lập, hoàn chỉnh 100%, sống động và tương tác mượt mà. "
             "Chỉ trả về mã HTML hợp lệ bắt đầu bằng <!DOCTYPE html>."
         )

@@ -133,6 +133,34 @@ class TestUIPrototyper(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(os.path.exists(os.path.join(fe_dir, "src", "mock", "data.ts")))
         self.assertTrue(os.path.exists(os.path.join(fe_dir, "README.md")))
 
+    async def test_07_open_design_features(self):
+        # 1. Test DESIGN.md auto-generation
+        tokens = self.prototyper.get_or_create_design_system("od_proj", "OD Ecom", "Ban hang", "ecommerce")
+        self.assertIn("primary", tokens)
+        design_file = os.path.join(self.test_dir, "od_proj", "docs", "DESIGN.md")
+        self.assertTrue(os.path.exists(design_file))
+
+        # 2. Test Bridge script presence in prototype
+        project = {
+            "id": "od_proj",
+            "name": "OD Ecom",
+            "idea": "Ban hang",
+            "stages": {
+                "2": {"content": "### US01: Xem hàng\n- **INV-01**: Gia > 0\n"}
+            }
+        }
+        html_code = await self.prototyper.generate_prototype(project)
+        self.assertIn("__AISDO_BRIDGE__", html_code)
+        self.assertIn("aisdo-inspect-hover", html_code)
+
+        # 3. Test API POST /prototype/generate with custom visual feedback
+        res_feedback = self.client.post(
+            "/api/projects/aisdo/prototype/generate",
+            json={"custom_feedback": "Đổi nút sang màu xanh ngọc"}
+        )
+        self.assertEqual(res_feedback.status_code, 200)
+        self.assertEqual(res_feedback.json().get("custom_feedback"), "Đổi nút sang màu xanh ngọc")
+
 
 if __name__ == "__main__":
     unittest.main()

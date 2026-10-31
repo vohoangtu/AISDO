@@ -581,17 +581,27 @@ async def get_project_prototype(project_id: str):
 
 
 @app.post("/api/projects/{project_id}/prototype/generate")
-async def generate_project_prototype(project_id: str):
+async def generate_project_prototype(project_id: str, request: Request = None):
     from app.ui_prototyper import ui_prototyper
     project = project_storage.get_project(project_id)
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
-    html_content = await ui_prototyper.generate_prototype(project)
+
+    custom_feedback = ""
+    if request:
+        try:
+            body = await request.json()
+            custom_feedback = body.get("custom_feedback", "")
+        except Exception:
+            pass
+
+    html_content = await ui_prototyper.generate_prototype(project, custom_feedback=custom_feedback)
     return {
         "status": "SUCCESS",
         "project_id": project_id,
         "prototype_url": f"/api/projects/{project_id}/prototype",
-        "file_size": len(html_content)
+        "file_size": len(html_content),
+        "custom_feedback": custom_feedback
     }
 
 
