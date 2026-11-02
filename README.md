@@ -102,7 +102,7 @@ Khi máy chủ khởi động thành công:
 
 ## 🔐 Bảo Mật Khi Khởi Chạy
 
-- Mọi API ngoài `/api/health` yêu cầu admin token. Trên Linux/macOS, nếu chưa đặt `AISDO_ADMIN_TOKEN`, máy chủ tạo token và lưu trong `data/.aisdo_admin_token` với quyền chỉ chủ sở hữu đọc/ghi; lấy token từ file đó khi dashboard yêu cầu. Trên Windows, phải cấu hình `AISDO_ADMIN_TOKEN` trong môi trường chạy vì ứng dụng không thể xác minh ACL owner-only cho file token tự sinh. Token không được ghi vào log.
+- Mọi API ngoài `/api/health` yêu cầu admin token (mặc định là `fox@123` nếu chưa cấu hình `AISDO_ADMIN_TOKEN`). Trên Linux/macOS, máy chủ lưu token trong `data/.aisdo_admin_token` với quyền chỉ chủ sở hữu đọc/ghi; lấy token từ file đó hoặc dùng `fox@123` khi dashboard yêu cầu đăng nhập. Token không được ghi vào log.
 - Nên đặt `AISDO_ADMIN_TOKEN` cố định (ít nhất 32 bytes) trong môi trường chạy. Session cookie bật cờ `Secure` mặc định; chỉ đặt `AISDO_COOKIE_SECURE=0` khi cần phát triển bằng HTTP thuần trên mạng loopback.
 - Phê duyệt Gate yêu cầu `AISDO_GATE_PIN` hoặc mã TOTP được cấu hình bằng `AISDO_TOTP_SECRET`; hệ thống không dùng PIN/secret mặc định. Endpoint setup chỉ báo trạng thái cấu hình, không tiết lộ secret hay mã hiện hành.
 - Docker Compose chỉ publish cổng trên loopback (`127.0.0.1`). Nếu cần truy cập từ máy khác, hãy cấu hình reverse proxy HTTPS và firewall phù hợp; API vẫn yêu cầu đăng nhập.

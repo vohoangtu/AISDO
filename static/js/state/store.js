@@ -20,6 +20,10 @@ async function fetchProjects() {
   try {
     const res = await fetch('/api/projects');
     const list = await res.json();
+    if (!Array.isArray(list)) {
+      console.warn("fetchProjects received non-array response:", list);
+      return;
+    }
     const sel = document.getElementById('projectSelector');
     if (!sel) return;
     sel.innerHTML = '';
@@ -44,7 +48,16 @@ async function fetchProjects() {
 async function loadProject(id) {
   try {
     const res = await fetch(`/api/projects/${id}`);
-    currentProject = await res.json();
+    if (!res.ok) {
+      console.warn(`Failed to load project ${id}: HTTP ${res.status}`);
+      return;
+    }
+    const data = await res.json();
+    if (!data || data.detail) {
+      console.warn(`Invalid project data for ${id}:`, data);
+      return;
+    }
+    currentProject = data;
     const sel = document.getElementById('projectSelector');
     if (sel) sel.value = id;
     selectedPhase = (currentProject.workflow && currentProject.workflow.current_stage) || 1;
@@ -401,7 +414,7 @@ function updateActivityHud(act) {
 }
 
 function pollActivity() {
-  if (!currentProject) return;
+  if (!currentProject || !currentProject.id) return;
   fetch(`/api/projects/${currentProject.id}/activity`)
     .then(r => r.json())
     .then(act => {

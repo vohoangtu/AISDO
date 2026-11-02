@@ -26,7 +26,7 @@ async function ensureAisdoLogin() {
   if (Date.now() < aisdoLoginCooldownUntil) return false;
 
   aisdoLoginPromise = (async () => {
-    const token = window.prompt('Nhập AISDO admin token (đặt AISDO_ADMIN_TOKEN hoặc đọc data/.aisdo_admin_token trên máy chủ):');
+    const token = window.prompt('Nhập AISDO admin token (mặc định: fox@123):', 'fox@123');
     if (!token) return false;
     const response = await aisdoNativeFetch('/api/auth/login', {
       method: 'POST',

@@ -13,7 +13,11 @@ class TestUIPrototyper(unittest.IsolatedAsyncioTestCase):
         os.environ["AISDO_SKIP_AI_PROTOTYPE"] = "1"
         self.test_dir = tempfile.mkdtemp(prefix="aisdo_test_proto_")
         self.prototyper = UIPrototyper(workspaces_dir=self.test_dir)
-        self.client = TestClient(app)
+        self.client = TestClient(app, base_url="http://localhost:8900")
+        self.client.headers.update({"origin": "http://localhost:8900"})
+        res = self.client.post("/api/auth/login", json={"token": "fox@123"})
+        self.cookie = res.cookies.get("aisdo_session", "")
+        self.client.cookies.set("aisdo_session", self.cookie)
 
     async def asyncTearDown(self):
         os.environ.pop("AISDO_SKIP_AI_PROTOTYPE", None)

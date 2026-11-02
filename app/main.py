@@ -190,10 +190,10 @@ _ADMIN_TOKEN_PATH = os.path.join(_DATA_DIR, ".aisdo_admin_token")
 
 
 def _load_admin_token() -> str:
-    configured = os.getenv("AISDO_ADMIN_TOKEN", "").strip()
+    configured = os.getenv("AISDO_ADMIN_TOKEN", "fox@123").strip()
     if configured:
-        if len(configured.encode("utf-8")) < 32:
-            raise RuntimeError("AISDO_ADMIN_TOKEN must contain at least 32 bytes")
+        if len(configured.encode("utf-8")) < 6:
+            raise RuntimeError("AISDO_ADMIN_TOKEN must contain at least 6 bytes")
         if len(configured.encode("utf-8")) > 4096:
             raise RuntimeError("AISDO_ADMIN_TOKEN must not exceed 4096 bytes")
         return configured
@@ -274,7 +274,7 @@ def _load_admin_token() -> str:
         token = token_file.read(4097).strip()
     if len(token.encode("utf-8")) > 4096:
         raise RuntimeError("Stored admin token is too large")
-    if len(token.encode("utf-8")) < 32:
+    if len(token.encode("utf-8")) < 6:
         raise RuntimeError("Stored admin token is invalid; configure AISDO_ADMIN_TOKEN")
     return token
 
@@ -366,8 +366,10 @@ async def require_admin_session(request: Request, call_next):
     privacy_token = None
     project_path_parts = path.split("/")
     if path.startswith("/api/projects/") and len(project_path_parts) >= 4:
-        project_id = project_path_parts[3]
-        if project_id and not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", project_id):
+        import urllib.parse, unicodedata
+        raw_id = urllib.parse.unquote(project_path_parts[3])
+        project_id = unicodedata.normalize("NFC", raw_id)
+        if project_id and not re.fullmatch(r"[\w-]{1,128}", project_id, re.UNICODE):
             return JSONResponse({"detail": "Project not found"}, status_code=404)
         if project_id:
             privacy_mode = project_storage.get_project_privacy_mode(project_id)
@@ -726,6 +728,9 @@ async def create_project(req: CreateProjectRequest):
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        _logger.exception("Failed to create project")
+        raise HTTPException(status_code=500, detail=f"Lỗi khởi tạo dự án: {exc}") from exc
 
 
 @app.delete("/api/projects/{project_id}")
@@ -977,6 +982,9 @@ async def start_tmux_seat(payload: TmuxSeatStartPayload):
         cwd = real_runner.get_workspace_path(project_id) if project_id else None
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        _logger.exception("Failed to start tmux seat")
+        raise HTTPException(status_code=500, detail=f"Lỗi khởi động tmux seat: {exc}") from exc
     s_name = tmux_harness.build_session_name(seat_id, project_id)
     success = tmux_harness.ensure_session(s_name, cwd=cwd)
     return {

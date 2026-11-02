@@ -1341,6 +1341,7 @@ Hệ thống quản lý Monorepo hợp nhất cho dự án đa phân hệ (Bound
 
     def init_workspace(self, project_id: str, project_name: str, tech_stack: str = "") -> Dict[str, Any]:
         ws_path = self.get_workspace_path(project_id)
+        os.makedirs(ws_path, mode=0o700, exist_ok=True)
         src_path = self._safe_workspace_target(ws_path, "src")
         tests_path = self._safe_workspace_target(ws_path, "tests")
         self._ensure_workspace_parent(ws_path, "src/__init__.py")

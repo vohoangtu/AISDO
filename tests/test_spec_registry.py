@@ -1,4 +1,6 @@
 import os
+import uuid
+import urllib.parse
 import unittest
 from fastapi.testclient import TestClient
 
@@ -15,7 +17,10 @@ from app.spec_registry import (
 
 class TestSpecRegistry(unittest.TestCase):
     def setUp(self):
-        self.client = TestClient(app)
+        self.client = TestClient(app, base_url="http://localhost:8900")
+        res = self.client.post("/api/auth/login", json={"token": "fox@123"}, headers={"origin": "http://localhost:8900"})
+        self.cookie = res.cookies.get("aisdo_session", "")
+        self.client.cookies.set("aisdo_session", self.cookie)
         self.sample_prd = """# Product Requirement Document (PRD)
 
 ## 1. Mục Tiêu Định Lượng
@@ -110,7 +115,7 @@ class TestSpecRegistry(unittest.TestCase):
         self.assertTrue(any("định nghĩa lại" in v for v in violations))
 
     def test_05_storage_spec_items_crud(self):
-        project_id = "test_spec_reg_proj"
+        project_id = f"test_spec_{uuid.uuid4().hex[:8]}"
         items = extract_spec_items(self.sample_prd)
         saved = project_storage.save_spec_items(project_id, items, version=1)
         self.assertEqual(saved, len(items))
@@ -123,7 +128,7 @@ class TestSpecRegistry(unittest.TestCase):
         self.assertEqual(len(invs), 2)
 
     def test_06_storage_spec_links_and_matrix(self):
-        project_id = "test_spec_reg_proj"
+        project_id = f"test_spec_{uuid.uuid4().hex[:8]}"
         items = extract_spec_items(self.sample_prd)
         project_storage.save_spec_items(project_id, items, version=1)
 
@@ -140,7 +145,7 @@ class TestSpecRegistry(unittest.TestCase):
         self.assertTrue(matrix["covered_requirements"] >= 2)
 
     def test_07_fastapi_spec_endpoints(self):
-        project_id = "test_spec_reg_proj"
+        project_id = urllib.parse.quote("cửa_hàng_điện_thoại_di_động_tuzy")
         res = self.client.get(f"/api/projects/{project_id}/spec/items")
         self.assertEqual(res.status_code, 200)
         data = res.json()

@@ -1687,22 +1687,37 @@ class ProjectStorage:
                     pass
 
     def get_project(self, project_id: str) -> Optional[Dict[str, Any]]:
+        import urllib.parse, unicodedata
+        raw = urllib.parse.unquote(project_id) if project_id else ""
+        nfc = unicodedata.normalize("NFC", raw)
+        nfd = unicodedata.normalize("NFD", raw)
         with self._get_conn() as conn:
-            row = conn.execute("SELECT payload_json FROM projects WHERE id = ?", (project_id,)).fetchone()
+            row = conn.execute(
+                "SELECT payload_json FROM projects WHERE id = ? OR id = ? OR id = ? OR id = ?",
+                (project_id, raw, nfc, nfd)
+            ).fetchone()
             if not row:
                 return None
             proj = json.loads(row["payload_json"])
+            canonical_id = proj.get("id", nfc)
             proj["_storage_revision"] = hashlib.sha256(row["payload_json"].encode("utf-8")).hexdigest()
-            proj["wbs_tasks"] = self.get_wbs_tasks(project_id)
-            proj["subsystems"] = self.get_subsystems(project_id)
-            proj["contracts"] = self.get_contracts(project_id)
-            proj["audit_verification"] = self.verify_audit_chain(project_id)
+            proj["wbs_tasks"] = self.get_wbs_tasks(canonical_id)
+            proj["subsystems"] = self.get_subsystems(canonical_id)
+            proj["contracts"] = self.get_contracts(canonical_id)
+            proj["audit_verification"] = self.verify_audit_chain(canonical_id)
             return proj
 
     def get_project_privacy_mode(self, project_id: str) -> Optional[bool]:
         """Read only the persisted privacy policy for request-scoped engine routing."""
+        import urllib.parse, unicodedata
+        raw = urllib.parse.unquote(project_id) if project_id else ""
+        nfc = unicodedata.normalize("NFC", raw)
+        nfd = unicodedata.normalize("NFD", raw)
         with self._get_conn() as conn:
-            row = conn.execute("SELECT payload_json FROM projects WHERE id = ?", (project_id,)).fetchone()
+            row = conn.execute(
+                "SELECT payload_json FROM projects WHERE id = ? OR id = ? OR id = ? OR id = ?",
+                (project_id, raw, nfc, nfd)
+            ).fetchone()
         if row is None:
             return None
         try:
