@@ -8,43 +8,78 @@ import asyncio
 from typing import Dict, Any, List, Set, Callable, Optional
 
 
+class TaskDependencyError(ValueError):
+    """The task graph cannot be executed without violating prerequisites."""
+
+
 class DAGWorkerPool:
     """Enterprise DAG Wave Worker Pool for multi-agent parallel execution."""
 
     @staticmethod
-    def partition_into_waves(tasks: List[Dict[str, Any]]) -> List[List[Dict[str, Any]]]:
+    def dependency_ids(value: str) -> Set[str]:
+        if value is None:
+            return set()
+        if not isinstance(value, str):
+            raise TaskDependencyError("depends_on must be a string of task IDs")
+        tokens = [part for part in re.split(r"[\s,;|]+", value.strip().upper()) if part]
+        if any(not re.fullmatch(r"[A-Z0-9][A-Z0-9_-]{0,127}", token) for token in tokens):
+            raise TaskDependencyError("depends_on contains an invalid task ID")
+        return set(tokens)
+
+    @classmethod
+    def partition_into_waves(
+        cls, tasks: List[Dict[str, Any]], completed_task_ids: Optional[Set[str]] = None,
+    ) -> List[List[Dict[str, Any]]]:
         """Partitions a list of tasks into topological execution waves.
-        Tasks in Wave 0 have no dependencies or depend only on tasks outside this set.
+        Tasks in Wave 0 have no dependencies or depend only on explicitly completed tasks.
         Tasks in Wave N depend only on tasks in Waves < N.
         """
         if not tasks:
             return []
 
-        by_id = {t["task_id"]: t for t in tasks}
+        by_id = {}
+        for task in tasks:
+            tid = task.get("task_id")
+            if not isinstance(tid, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}", tid):
+                raise TaskDependencyError("Task ID is invalid")
+            tid = tid.upper()
+            if tid in by_id:
+                raise TaskDependencyError(f"Duplicate task ID: {tid}")
+            by_id[tid] = task
+        selected = set(by_id)
+        completed = {tid.upper() for tid in (completed_task_ids or set())} - selected
         deps_graph: Dict[str, Set[str]] = {}
-        for t in tasks:
-            tid = t["task_id"]
-            dep_raw = str(t.get("depends_on") or "")
-            referenced = set(re.findall(r"TSK-\d+", dep_raw.upper()))
-            deps_graph[tid] = {d for d in referenced if d in by_id and d != tid}
+        for tid, task in by_id.items():
+            referenced = cls.dependency_ids(task.get("depends_on"))
+            if tid in referenced:
+                raise TaskDependencyError(f"Task depends on itself: {tid}")
+            missing = referenced - selected - completed
+            if missing:
+                raise TaskDependencyError(f"{tid} has unverified or missing dependencies: {', '.join(sorted(missing))}")
+            deps_graph[tid] = referenced
 
         waves: List[List[Dict[str, Any]]] = []
-        completed: Set[str] = set()
-        remaining: Set[str] = set(deps_graph.keys())
-
-        while remaining:
-            current_wave_ids = [
-                tid for tid in remaining
-                if deps_graph[tid].issubset(completed)
-            ]
-            if not current_wave_ids:
-                # Cycle breaking: take task with smallest unresolved dependencies
-                current_wave_ids = [min(remaining, key=lambda tid: len(deps_graph[tid] - completed))]
-
-            waves.append([by_id[tid] for tid in current_wave_ids])
-            for tid in current_wave_ids:
-                completed.add(tid)
-                remaining.remove(tid)
+        counts = {tid: len(dependencies - completed) for tid, dependencies in deps_graph.items()}
+        dependents: Dict[str, List[str]] = {tid: [] for tid in by_id}
+        order = {tid: index for index, tid in enumerate(by_id)}
+        for tid, dependencies in deps_graph.items():
+            for dependency in dependencies & selected:
+                dependents[dependency].append(tid)
+        ready = [tid for tid in by_id if counts[tid] == 0]
+        processed = 0
+        while ready:
+            waves.append([by_id[tid] for tid in ready])
+            processed += len(ready)
+            following = []
+            for tid in ready:
+                for dependent in dependents[tid]:
+                    counts[dependent] -= 1
+                    if counts[dependent] == 0:
+                        following.append(dependent)
+            ready = sorted(following, key=order.__getitem__)
+        if processed != len(by_id):
+            remaining = [tid for tid in by_id if counts[tid] > 0]
+            raise TaskDependencyError(f"Dependency cycle: {', '.join(remaining)}")
 
         return waves
 
@@ -55,10 +90,14 @@ class DAGWorkerPool:
         worker_fn: Callable[[Dict[str, Any]], Any],
         max_concurrency: int = 4,
         on_task_start: Optional[Callable[[Dict[str, Any]], None]] = None,
-        on_task_complete: Optional[Callable[[Dict[str, Any], Any], None]] = None
+        on_task_complete: Optional[Callable[[Dict[str, Any], Any], None]] = None,
+        completed_task_ids: Optional[Set[str]] = None,
+        result_succeeded: Optional[Callable[[Any], bool]] = None,
     ) -> List[Any]:
         """Executes tasks wave-by-wave, running tasks in each wave in parallel."""
-        waves = cls.partition_into_waves(tasks)
+        if isinstance(max_concurrency, bool) or not isinstance(max_concurrency, int) or not 1 <= max_concurrency <= 32:
+            raise ValueError("max_concurrency must be an integer between 1 and 32")
+        waves = cls.partition_into_waves(tasks, completed_task_ids=completed_task_ids)
         sem = asyncio.Semaphore(max_concurrency)
         all_results: List[Any] = []
 
@@ -70,6 +109,8 @@ class DAGWorkerPool:
                     except Exception:
                         pass
                 res = await worker_fn(task)
+                if result_succeeded is not None and not result_succeeded(res):
+                    raise TaskDependencyError(f"Task {task['task_id']} did not complete successfully")
                 if on_task_complete:
                     try:
                         on_task_complete(task, res)
@@ -78,7 +119,22 @@ class DAGWorkerPool:
                 return res
 
         for wave in waves:
-            wave_results = await asyncio.gather(*(run_with_sem(t) for t in wave))
+            wave_tasks = [
+                asyncio.create_task(run_with_sem(task))
+                for task in wave
+            ]
+            try:
+                wave_results = await asyncio.gather(*wave_tasks)
+            except BaseException:
+                # gather propagates the first exception without cancelling its
+                # sibling awaitables. Letting those workers run after this
+                # method returns can overlap a retry and mutate the same
+                # workspace after the caller has released its project lock.
+                for task in wave_tasks:
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(*wave_tasks, return_exceptions=True)
+                raise
             all_results.extend(wave_results)
 
         return all_results

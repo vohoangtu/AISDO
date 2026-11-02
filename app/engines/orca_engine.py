@@ -1,25 +1,27 @@
 import asyncio
+from app.async_work import run_blocking_operation
 import os
-import shutil
-import subprocess
 import time
 from typing import Optional
 
-from app.engines.base import BaseComputeEngine, EngineInput, EngineOutput, EngineKind, WorkspaceAgentMission, WorkspaceAgentResult
+from app.engines.base import BaseComputeEngine, EngineInput, EngineOutput, EngineKind, WorkspaceAgentMission, WorkspaceAgentResult, split_test_command
+from app.process_env import agent_process_environment
+from app.engines.process_runner import run_bounded_process
+from app.system_binaries import find_trusted_agent_executable, is_trusted_agent_executable
 
 
 def resolve_orca_binary(override_path: Optional[str] = None) -> str:
-    if override_path and override_path.strip() and os.path.exists(override_path.strip()):
-        return override_path.strip()
+    if override_path and is_trusted_agent_executable(override_path.strip()):
+        return os.path.realpath(override_path.strip())
     env_bin = os.getenv("ORCA_BIN")
-    if env_bin and os.path.exists(env_bin.strip()):
-        return env_bin.strip()
-    found = shutil.which("orca")
+    if env_bin and is_trusted_agent_executable(env_bin.strip()):
+        return os.path.realpath(env_bin.strip())
+    found = find_trusted_agent_executable("orca")
     if found:
         return found
     cand = "/home/vohoangtu/.config/orca/linux-orca-cli-shim/orca"
-    if os.path.exists(cand):
-        return cand
+    if is_trusted_agent_executable(cand):
+        return os.path.realpath(cand)
     return "orca"
 
 
@@ -33,9 +35,7 @@ class OrcaEngine(BaseComputeEngine):
         return EngineKind.ORCA
 
     def is_available(self) -> bool:
-        if os.path.exists(self.binary_path):
-            return True
-        return shutil.which(self.binary_path) is not None
+        return is_trusted_agent_executable(self.binary_path)
 
     async def execute(self, input_data: EngineInput) -> EngineOutput:
         start_time = time.time()
@@ -50,18 +50,17 @@ class OrcaEngine(BaseComputeEngine):
 
         cmd = [self.binary_path, "status"]
         try:
-            proc = await asyncio.create_subprocess_exec(
-                *cmd,
+            return_code, stdout_bytes, stderr_bytes = await run_bounded_process(
+                cmd,
                 cwd=input_data.working_dir if input_data.working_dir and os.path.isdir(input_data.working_dir) else None,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE
+                env=agent_process_environment("orca"),
+                timeout=float(input_data.timeout_seconds),
             )
-            stdout_bytes, stderr_bytes = await asyncio.wait_for(proc.communicate(), timeout=float(input_data.timeout_seconds))
             duration_ms = round((time.time() - start_time) * 1000, 1)
             out_text = stdout_bytes.decode("utf-8", errors="replace").strip()
             return EngineOutput(
                 stdout_content=out_text,
-                exit_code=proc.returncode if proc.returncode is not None else 0,
+                exit_code=return_code,
                 execution_duration_ms=duration_ms,
                 engine_used=EngineKind.ORCA.value
             )
@@ -102,13 +101,11 @@ class OrcaEngine(BaseComputeEngine):
             try:
                 test_env = os.environ.copy()
                 test_env["PYTHONPATH"] = mission.workspace_path
-                tp = subprocess.run(
-                    test_cmd,
-                    shell=True,
-                    cwd=mission.workspace_path,
+                from app.sandbox import run_workspace_command
+                tp = await run_blocking_operation(run_workspace_command,
+                    split_test_command(test_cmd),
+                    mission.workspace_path,
                     env=test_env,
-                    capture_output=True,
-                    text=True,
                     timeout=30
                 )
                 test_passed = (tp.returncode == 0)

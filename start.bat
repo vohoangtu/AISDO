@@ -6,4 +6,4 @@ if not exist ".venv\Scripts\python.exe" (
     call .venv\Scripts\pip.exe install -r requirements.txt
 )
 echo [AISDO] Starting server at http://localhost:8900 ...
-.venv\Scripts\python.exe -m uvicorn app.main:app --host 0.0.0.0 --port 8900
+.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8900

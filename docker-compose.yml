@@ -7,12 +7,29 @@ services:
       dockerfile: Dockerfile
     container_name: aisdo-enterprise
     restart: unless-stopped
+    user: "${AISDO_UID:-1000}:${AISDO_GID:-1000}"
+    init: true
+    # Per-process prlimit bounds do not cap the aggregate usage of concurrent
+    # agents. Keep a container-wide ceiling as a second boundary against
+    # resource exhaustion from repository-controlled workloads.
+    pids_limit: ${AISDO_PIDS_LIMIT:-512}
+    mem_limit: ${AISDO_MEMORY_LIMIT:-6g}
+    cpus: ${AISDO_CPU_LIMIT:-4.0}
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     ports:
-      - "8900:8900"
+      - "127.0.0.1:8900:8900"
     environment:
       - PORT=8900
       - HOST=0.0.0.0
-      - AISDO_SIGNING_SECRET=${AISDO_SIGNING_SECRET:-aisdo-enterprise-hmac-key-fox-2026}
+      - AISDO_ADMIN_TOKEN=${AISDO_ADMIN_TOKEN:-}
+      - AISDO_GATE_PIN=${AISDO_GATE_PIN:-}
+      - AISDO_TOTP_SECRET=${AISDO_TOTP_SECRET:-}
+      - AISDO_SIGNING_SECRET=${AISDO_SIGNING_SECRET:-}
+      - AISDO_ALLOWED_HOSTS=${AISDO_ALLOWED_HOSTS:-}
+      - AISDO_AGENT_EGRESS_ALLOWLIST
     volumes:
       - ./data:/app/data
       - ./workspaces:/app/workspaces

@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>AISDO — AI-Driven Software Development Orchestrator</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>⚡</text></svg>">
-  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" integrity="sha512-iecdLmaskC7CVkqkXNQ/ZHXLivWZOjYj7yTcenmpD1ypASozpmT/E0iPtmFIB46ZmdtAc9eNBvH0H/ZpiBw==" crossorigin="anonymous" referrerpolicy="no-referrer">
   <link rel="stylesheet" href="/static/highlight-vs.min.css">
   <script src="/static/marked.min.js"></script>
   <script src="/static/mermaid.min.js"></script>
@@ -15,203 +15,312 @@
 </head>
 <body>
 
-  <!-- Header -->
-  <header>
-    <div class="brand-wrap">
-      <div class="brand-icon"><i class="fa-solid fa-wand-magic-sparkles"></i></div>
-      <div>
-        <div class="brand-title">AISDO Enterprise v3.0</div>
-        <div class="brand-subtitle">Company Production • Multi-Stack • In-Place Git & Branching • RBAC Gate PIN</div>
-      </div>
-    </div>
+  <div class="app-shell">
 
-    <div class="header-controls">
-      <select id="projectSelector" class="project-select" onchange="switchProject(this.value)">
-        <!-- Dynamic Options -->
-      </select>
-      <button class="btn btn-secondary" style="background:#e8f4ec; color:#107c41; border:1px solid #107c41; font-weight:600;" onclick="triggerGenerateAllBaseline(this)" title="AI tự động sinh toàn bộ tài liệu Stage 1 Intake, Stage 2 PRD, Stage 3 Kiến trúc, Stage 4 WBS">
-        <i class="fa-solid fa-wand-magic-sparkles" style="color:#107c41;"></i> ⚡ Sinh Toàn Bộ Hồ Sơ (Stage 1-4)
-      </button>
-      <button class="btn btn-secondary" onclick="openDocsRegisterModal()">
-        <i class="fa-solid fa-book-bookmark" style="color:#0078d4;"></i> Sổ Hồ Sơ (Docs)
-      </button>
-      <button class="btn btn-secondary" onclick="openChangeRequestModal()">
-        <i class="fa-solid fa-code-branch" style="color:#107c41;"></i> + Change Request (Sprint Mới)
-      </button>
-      <button class="btn btn-secondary" onclick="openTaskEditorModal(null)">
-        <i class="fa-solid fa-list-check" style="color:#5c2d91;"></i> + Thêm / Sửa Task
-      </button>
-      <button class="btn btn-secondary" onclick="openEngineSettingsModal()">
-        <i class="fa-solid fa-microchip" style="color:#8764b8;"></i> Cổng AI Engine
-      </button>
-      <button class="btn btn-secondary" onclick="openCognitiveMemoryModal()" title="Ngân Hàng Ký Ức & Tự Học Nhận Thức (Hindsight-inspired Memory)">
-        <i class="fa-solid fa-brain" style="color:#d83b01;"></i> Ngân Hàng Ký Ức
-      </button>
-      <button class="btn btn-secondary" onclick="openTmuxSeatsModal()" title="Điều Phối Tmux Seats & OpenRig Pods">
-        <i class="fa-solid fa-terminal" style="color:#107c41;"></i> Tmux Agent Seats
-      </button>
-      <button class="btn btn-secondary" onclick="openProductionSettingsModal()">
-        <i class="fa-solid fa-sliders" style="color:#d83b01;"></i> Production & Git Branch
-      </button>
-      <button class="btn btn-secondary" onclick="openWorkspaceModal()">
-        <i class="fa-solid fa-folder-tree" style="color:var(--primary);"></i> Workspace & Git
-      </button>
-      <button class="btn btn-secondary" onclick="exportBlueprintUI()">
-        <i class="fa-solid fa-file-arrow-down" style="color:var(--review);"></i> Xuất Hồ Sơ (.md)
-      </button>
-      <button class="btn btn-secondary" onclick="exportCompliancePackUI()" title="Xuất toàn bộ 9 Dossiers và Bằng chứng Kiểm toán SHA-256">
-        <i class="fa-solid fa-file-shield" style="color:var(--primary);"></i> Compliance Pack
-      </button>
-      <button class="btn btn-secondary" onclick="verifyAuditChainUI(this)">
-        <i class="fa-solid fa-link" style="color:var(--success);"></i> Xác Thực Audit
-      </button>
-      <button class="btn btn-primary" onclick="openNewProjectModal()">
-        <i class="fa-solid fa-plus"></i> Dự Án Mới
-      </button>
-      <button class="btn btn-secondary" title="Chuyển dự án hiện tại vào thùng rác (trash)" onclick="deleteCurrentProjectUI(this)">
-        <i class="fa-solid fa-trash-can" style="color:#d13438;"></i>
-      </button>
-      <div class="approver-badge" style="padding: 3px 10px;">
-        <span class="dot"></span>
-        <i class="fa-solid fa-user-shield"></i>
-        <select id="activeRoleSelector" title="Chuyển đổi Vai trò RBAC để kiểm thử phân quyền Ký duyệt Gate 1/2/3" style="border:none; background:transparent; color:inherit; font-weight:600; font-size:0.78rem; cursor:pointer; outline:none;">
-          <option value="Fox|CTO">Fox (CTO — Full Gate 1/2/3)</option>
-          <option value="Alice|PM">Alice (PM — Gate 1 PRD)</option>
-          <option value="Bob|ARCHITECT">Bob (Architect — Gate 2 Arch)</option>
-          <option value="Alex|DEV">Alex (Senior Dev — Không quyền Gate)</option>
-          <option value="Charlie|QA">Charlie (QA Lead — Không quyền Gate)</option>
+    <!-- Mobile Drawer Backdrop -->
+    <div class="sidebar-backdrop" id="sidebarBackdrop" onclick="toggleSidebar()"></div>
+
+    <!-- ====================================================================
+         Left SaaS Navigation Rail / Sidebar
+         ==================================================================== -->
+    <aside class="app-sidebar" id="appSidebar">
+      <div class="sidebar-header">
+        <div class="sidebar-brand" onclick="toggleSidebar()">
+          <div class="brand-icon"><i class="fa-solid fa-wand-magic-sparkles"></i></div>
+          <div class="brand-title-wrap">
+            <div class="brand-title">
+              AISDO <span class="brand-version-badge">v3.0 SaaS</span>
+            </div>
+            <div class="brand-subtitle">Enterprise SDLC Platform</div>
+          </div>
+        </div>
+        <button class="sidebar-toggle-btn" id="sidebarToggleBtn" onclick="toggleSidebar()" title="Thu gọn / Mở rộng Sidebar">
+          <i class="fa-solid fa-chevron-left" id="sidebarToggleIcon"></i>
+        </button>
+      </div>
+
+      <!-- Quick Project Picker -->
+      <div class="sidebar-project-box">
+        <label for="projectSelector">Dự án hoạt động</label>
+        <select id="projectSelector" class="project-select" onchange="switchProject(this.value)">
+          <!-- Dynamic Project Options -->
         </select>
       </div>
-    </div>
-  </header>
 
-  <main>
-    <!-- 9-Stage Pipeline Scrollable Stepper Bar -->
-    <div class="pipeline-bar" id="pipelineBar">
-      <!-- Dynamically generated 9 stages -->
-    </div>
-
-    <!-- Project Overview & Circuit Breaker Meta -->
-    <div class="meta-grid">
-      <div class="project-card">
-        <div class="project-header-title">
-          <span id="projName">Đang tải...</span>
-          <span class="badge badge-primary" id="projType">Enterprise</span>
-          <span class="badge badge-success" id="projPrivacy"><i class="fa-solid fa-shield-halved"></i> Source Privacy Shield</span>
-          <span class="badge" id="projTraceBadge" style="background:#f2eafd; color:#5c2d91;"><i class="fa-solid fa-sitemap"></i> RTM: 100% REQ</span>
-        </div>
-        <p id="projIdea" style="font-size: 0.88rem; color: var(--text-secondary); line-height: 1.5;"></p>
-      </div>
-
-      <div class="cb-card">
-        <div class="cb-header">
-          <span style="font-size: 0.9rem; font-weight: 600;"><i class="fa-solid fa-bolt"></i> Circuit Breaker Safety</span>
-          <button class="btn btn-secondary" style="padding: 4px 10px; font-size: 0.76rem;" onclick="resetCircuitBreaker()">
-            <i class="fa-solid fa-rotate-left"></i> Reset
+      <!-- Navigation Links Groups -->
+      <div class="sidebar-nav-scroll">
+        <!-- Group: Quản Trị Sprint & WBS -->
+        <div class="sidebar-group">
+          <div class="sidebar-group-title">Quản Trị Sprint & WBS</div>
+          <button class="sidebar-nav-item" onclick="openDocsRegisterModal()" title="Sổ Hồ Sơ & Đăng Ký Tài Liệu Baseline">
+            <i class="fa-solid fa-book-bookmark" style="color:#0f6cbd;"></i>
+            <span class="nav-item-label">Sổ Hồ Sơ (Docs Register)</span>
+          </button>
+          <button class="sidebar-nav-item" onclick="openChangeRequestModal()" title="Đề Xuất Thay Đổi & Khởi Tạo Sprint Mới">
+            <i class="fa-solid fa-code-branch" style="color:#107c41;"></i>
+            <span class="nav-item-label">+ Change Request (Sprint)</span>
+          </button>
+          <button class="sidebar-nav-item" onclick="openTaskEditorModal(null)" title="Thêm hoặc Hiệu Chỉnh Task WBS">
+            <i class="fa-solid fa-list-check" style="color:#5c2d91;"></i>
+            <span class="nav-item-label">+ Thêm / Sửa Task</span>
           </button>
         </div>
-        <div style="font-size: 0.82rem; color: var(--text-secondary);">
-          Giới hạn lặp lỗi tối đa giữa Dev & QA trước khi ngắt mạch chuyển Human:
+
+        <!-- Group: AI Engine & Pods -->
+        <div class="sidebar-group">
+          <div class="sidebar-group-title">AI Engines & Pods</div>
+          <button class="sidebar-nav-item" onclick="openEngineSettingsModal()" title="Cấu hình Model LLM & Fallback Provider">
+            <i class="fa-solid fa-microchip" style="color:#8764b8;"></i>
+            <span class="nav-item-label">Cổng AI Engine</span>
+          </button>
+          <button class="sidebar-nav-item" onclick="openCognitiveMemoryModal()" title="Ngân Hàng Ký Ức & Tự Học Nhận Thức (Cognitive Memory)">
+            <i class="fa-solid fa-brain" style="color:#c15700;"></i>
+            <span class="nav-item-label">Ngân Hàng Ký Ức</span>
+          </button>
+          <button class="sidebar-nav-item" onclick="openTmuxSeatsModal()" title="Tmux Agent Seats & OpenRig Pod Orchestration">
+            <i class="fa-solid fa-terminal" style="color:#107c41;"></i>
+            <span class="nav-item-label">Tmux Agent Seats</span>
+          </button>
+          <button class="sidebar-nav-item" onclick="openProductionSettingsModal()" title="Cài Đặt Môi Trường Production & Nhánh Git">
+            <i class="fa-solid fa-sliders" style="color:#d83b01;"></i>
+            <span class="nav-item-label">Production & Git Branch</span>
+          </button>
+          <button class="sidebar-nav-item" onclick="openWorkspaceModal()" title="Khám Phá Cây Thư Mục & Git Repository">
+            <i class="fa-solid fa-folder-tree" style="color:#0f6cbd;"></i>
+            <span class="nav-item-label">Workspace & Git</span>
+          </button>
         </div>
-        <div class="cb-gauge">
-          <div class="cb-dots">
-            <div class="cb-dot safe" id="cb-dot-1"></div>
-            <div class="cb-dot safe" id="cb-dot-2"></div>
-            <div class="cb-dot safe" id="cb-dot-3"></div>
-          </div>
-          <span id="cbStatus" style="font-size: 0.84rem; font-weight: 600; color: var(--success);">0 / 3 Vòng lặp (Bình thường)</span>
+
+        <!-- Group: Governance & Audit -->
+        <div class="sidebar-group">
+          <div class="sidebar-group-title">Governance & Audit</div>
+          <button class="sidebar-nav-item" onclick="exportBlueprintUI()" title="Xuất Toàn Bộ Blueprint Markdown">
+            <i class="fa-solid fa-file-arrow-down" style="color:#5c2d91;"></i>
+            <span class="nav-item-label">Xuất Hồ Sơ (.md)</span>
+          </button>
+          <button class="sidebar-nav-item" onclick="exportCompliancePackUI()" title="Xuất Compliance Pack 9 Dossiers & Bằng chứng SHA-256">
+            <i class="fa-solid fa-file-shield" style="color:#0f6cbd;"></i>
+            <span class="nav-item-label">Compliance Pack</span>
+          </button>
+          <button class="sidebar-nav-item" onclick="verifyAuditChainUI(this)" title="Xác Thực Chuỗi Kiểm Toán Toàn Vẹn">
+            <i class="fa-solid fa-link" style="color:#107c41;"></i>
+            <span class="nav-item-label">Xác Thực Audit Chain</span>
+          </button>
         </div>
       </div>
-    </div>
 
-    <!-- 1-Column Main Content Stack -->
-    <div class="content-grid">
-      <!-- Reviewer Scorecard Horizontal Ribbon -->
-      <div class="reviewer-panel">
-        <div class="reviewer-top-row">
-          <div style="display: flex; align-items: center; gap: 12px;">
-            <h4 style="font-size: 1rem; font-weight: 600; display: flex; align-items: center; gap: 8px;">
-              <i class="fa-solid fa-clipboard-check" style="color: var(--review);"></i> Auto-Reviewer Scorecard
-            </h4>
-            <span class="badge badge-review" id="reviewPhaseBadge">Phase 1</span>
+      <!-- Sidebar Footer (RBAC Role Selector) -->
+      <div class="sidebar-footer">
+        <div class="approver-badge">
+          <span class="dot"></span>
+          <i class="fa-solid fa-user-shield" style="color:var(--primary); font-size: 0.9rem;"></i>
+          <div style="flex: 1; min-width: 0;">
+            <select id="activeRoleSelector" class="approver-label" title="Chuyển đổi Vai trò RBAC để kiểm thử phân quyền Ký duyệt Gate 1/2/3" style="border:none; background:transparent; color:inherit; font-weight:600; font-size:0.78rem; cursor:pointer; outline:none; width: 100%;">
+              <option value="Fox|CTO">Fox (CTO — Full Gate 1/2/3)</option>
+              <option value="Alice|PM">Alice (PM — Gate 1 PRD)</option>
+              <option value="Bob|ARCHITECT">Bob (Architect — Gate 2 Arch)</option>
+              <option value="Alex|DEV">Alex (Senior Dev — Readonly Gate)</option>
+              <option value="Charlie|QA">Charlie (QA Lead — Readonly Gate)</option>
+            </select>
           </div>
+        </div>
+      </div>
+    </aside>
 
-          <div class="review-score-horizontal">
-            <div class="big-score" id="reviewScore">--</div>
-            <div style="display: flex; flex-direction: column; align-items: flex-start;">
-              <span class="score-max">/ 10.0</span>
-              <span class="verdict-tag" id="reviewVerdict">CHƯA THẨM ĐỊNH</span>
+    <!-- ====================================================================
+         Main SaaS Layout Area
+         ==================================================================== -->
+    <div class="app-main-layout">
+
+      <!-- Top SaaS Navbar -->
+      <header class="top-navbar">
+        <div class="navbar-left">
+          <button class="mobile-menu-btn" onclick="toggleSidebar()" title="Mở Navigation Drawer">
+            <i class="fa-solid fa-bars"></i>
+          </button>
+          <div class="navbar-project-meta">
+            <span id="projName">Đang tải...</span>
+            <span class="badge badge-primary" id="projType">Enterprise</span>
+            <span class="badge badge-success" id="projPrivacy"><i class="fa-solid fa-shield-halved"></i> Source Privacy</span>
+            <span class="badge" id="projTraceBadge" style="background:#f2eafd; color:#5c2d91;"><i class="fa-solid fa-sitemap"></i> RTM: 100% REQ</span>
+          </div>
+        </div>
+
+        <div class="navbar-right">
+          <!-- Compact Circuit Breaker Telemetry Pill -->
+          <div class="cb-mini-pill" title="Circuit Breaker: Tự động ngắt mạch an toàn khi lỗi lặp giữa Dev & QA">
+            <i class="fa-solid fa-bolt" style="color:var(--warning); font-size: 0.72rem;"></i>
+            <div class="cb-dots">
+              <div class="cb-dot safe" id="cb-dot-1"></div>
+              <div class="cb-dot safe" id="cb-dot-2"></div>
+              <div class="cb-dot safe" id="cb-dot-3"></div>
             </div>
-          </div>
-        </div>
-
-        <div class="criteria-list" id="criteriaContainer">
-          <!-- Dynamic Criteria Bars in responsive grid -->
-        </div>
-
-        <div class="reviewer-bottom-grid">
-          <div class="critique-box">
-            <h5><i class="fa-solid fa-triangle-exclamation"></i> Điểm cần hiệu chỉnh (Critique):</h5>
-            <ul class="crit-list" id="critiqueList">
-              <li style="color: var(--text-secondary);">Chưa có góp ý từ Reviewer.</li>
-            </ul>
-          </div>
-
-          <div class="recs-box">
-            <h5><i class="fa-solid fa-circle-check"></i> Khuyến nghị của Reviewer:</h5>
-            <ul class="crit-list recs-list" id="recsList">
-              <li style="color: var(--text-secondary);">Tiêu chuẩn đang được duy trì.</li>
-            </ul>
-          </div>
-        </div>
-      </div>
-
-      <!-- Main Content / Artifact Viewer -->
-      <div class="content-panel">
-        <div class="content-header">
-          <div>
-            <h3 id="artifactTitle" style="font-size: 1.15rem; font-weight: 600;">Tài Liệu Yêu Cầu Sản Phẩm (PRD)</h3>
-            <span id="artifactAuthor" style="font-size: 0.82rem; color: var(--text-secondary); display: block; margin-top: 4px;">Biên soạn bởi Alice (PM)</span>
-          </div>
-          <div class="version-pills" id="versionPills">
-            <!-- Dynamic Version Pills -->
-          </div>
-        </div>
-
-        <!-- Section Template Explorer Rail -->
-        <div class="sections-nav-bar" id="sectionsNavBar" style="display: flex; gap: 8px; flex-wrap: wrap; padding: 10px 0; border-bottom: 1px solid var(--border-subtle); align-items: center; justify-content: space-between;">
-          <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;" id="sectionsPills">
-            <!-- Dynamic Section Pills -->
-          </div>
-          <div id="sectionActionBox" style="display: none;">
-            <button class="btn btn-secondary" style="padding: 5px 12px; font-size: 0.78rem; border-color: var(--primary); color: var(--primary);" onclick="openRegenSectionModal()">
-              <i class="fa-solid fa-arrows-rotate"></i> Sinh Lại Riêng Phần Này
+            <span id="cbStatus" style="font-weight: 600; color: var(--text-secondary); font-size: 0.73rem;">0 / 3 Vòng</span>
+            <button class="cb-mini-reset" onclick="resetCircuitBreaker()" title="Khôi phục trạng thái Circuit Breaker">
+              <i class="fa-solid fa-rotate-left"></i>
             </button>
           </div>
-        </div>
 
-        <!-- Interactive Multi-Sprint WBS & Task Manager Panel (Stages 04, 05, 06) -->
-        <div id="taskManagerPanel" style="display: none; background: #f8fafd; border: 1px solid var(--border-accent); border-radius: var(--radius-md); padding: 14px 16px; margin-bottom: 10px;">
-          <!-- Dynamically rendered by renderTaskManagerPanel() -->
-        </div>
+          <!-- Quick Action: Auto Generate Baseline -->
+          <button class="btn btn-secondary" style="background:#edf7ed; color:#107c41; border-color:#a3d9a5;" onclick="triggerGenerateAllBaseline(this)" title="AI tự động sinh toàn bộ tài liệu Stage 1 Intake, Stage 2 PRD, Stage 3 Kiến trúc, Stage 4 WBS">
+            <i class="fa-solid fa-wand-magic-sparkles" style="color:#107c41;"></i>
+            <span class="btn-hide-mobile">⚡ Sinh Toàn Bộ (Stage 1-4)</span>
+          </button>
 
-        <div class="markdown-body" id="markdownContent">
-          <!-- Markdown Rendered Here -->
+          <!-- Quick Action: New Project -->
+          <button class="btn btn-primary" onclick="openNewProjectModal()" title="Khởi tạo dự án mới">
+            <i class="fa-solid fa-plus"></i>
+            <span class="btn-hide-mobile">Dự Án Mới</span>
+          </button>
+
+          <!-- Delete / Trash Current Project -->
+          <button class="btn btn-secondary btn-icon-only" title="Chuyển dự án hiện tại vào thùng rác (trash)" onclick="deleteCurrentProjectUI(this)">
+            <i class="fa-solid fa-trash-can" style="color:#d13438;"></i>
+          </button>
+        </div>
+      </header>
+
+      <!-- 9-Stage Compact Pipeline Ribbon -->
+      <div class="pipeline-ribbon-wrap">
+        <div class="pipeline-bar" id="pipelineBar">
+          <!-- Dynamically generated 9 stages by main_views.js -->
         </div>
       </div>
+
+      <!-- ==================================================================
+           1-Column High-Density Workbench
+           ================================================================== -->
+      <main class="workbench-container" id="workbenchContainer">
+
+        <!-- 1. Auto-Reviewer Scorecard Ribbon Panel -->
+        <section class="reviewer-panel" id="reviewerPanel">
+          <div class="reviewer-top-row">
+            <div style="display: flex; align-items: center; gap: 10px;">
+              <h4 style="font-size: 0.92rem; font-weight: 700; display: flex; align-items: center; gap: 7px; color: var(--text-main);">
+                <i class="fa-solid fa-clipboard-check" style="color: var(--review);"></i> Auto-Reviewer Scorecard
+              </h4>
+              <span class="badge badge-review" id="reviewPhaseBadge">Phase 1</span>
+            </div>
+
+            <div style="display: flex; align-items: center; gap: 10px;">
+              <div class="review-score-horizontal">
+                <div class="big-score" id="reviewScore">--</div>
+                <div style="display: flex; flex-direction: column; align-items: flex-start;">
+                  <span class="score-max">/ 10.0</span>
+                  <span class="verdict-tag" id="reviewVerdict">CHƯA THẨM ĐỊNH</span>
+                </div>
+              </div>
+              <button class="btn btn-secondary btn-icon-only" onclick="toggleScorecardBody()" title="Thu gọn / Mở rộng Chi tiết Thẩm định" style="padding: 4px 8px; font-size: 0.74rem;">
+                <i class="fa-solid fa-chevron-up" id="scorecardToggleIcon"></i>
+              </button>
+            </div>
+          </div>
+
+          <div id="scorecardBody">
+            <!-- Dynamic Criteria Bars in Responsive Grid -->
+            <div class="criteria-list" id="criteriaContainer">
+              <!-- Dynamically generated Criteria Bars -->
+            </div>
+
+            <!-- Critiques & Recommendations in 2-Column Split -->
+            <div class="reviewer-bottom-grid" style="margin-top: 10px;">
+              <div class="critique-box">
+                <h5><i class="fa-solid fa-triangle-exclamation"></i> Điểm cần hiệu chỉnh (Critique):</h5>
+                <ul class="crit-list" id="critiqueList">
+                  <li style="color: var(--text-secondary);">Chưa có góp ý từ Reviewer.</li>
+                </ul>
+              </div>
+
+              <div class="recs-box">
+                <h5><i class="fa-solid fa-circle-check"></i> Khuyến nghị của Reviewer:</h5>
+                <ul class="crit-list recs-list" id="recsList">
+                  <li style="color: var(--text-secondary);">Tiêu chuẩn đang được duy trì.</li>
+                </ul>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 2. Project Goal Context (Compact 1-Column Card) -->
+        <div class="project-card">
+          <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px;">
+            <h4 style="font-size: 0.78rem; font-weight: 700; text-transform: uppercase; color: var(--text-tertiary); display: flex; align-items: center; gap: 6px; margin: 0;">
+              <i class="fa-solid fa-lightbulb" style="color:var(--primary);"></i> Mục Tiêu Dự Án
+            </h4>
+          </div>
+          <p id="projIdea" style="font-size: 0.82rem; color: var(--text-secondary); line-height: 1.5; margin: 0;">Đang nạp thông tin dự án...</p>
+        </div>
+
+        <!-- 3. Main Spec & Code Artifact Panel -->
+        <article class="content-panel">
+          <div class="content-header">
+            <div>
+              <h3 id="artifactTitle">Tài Liệu Yêu Cầu Sản Phẩm (PRD)</h3>
+              <span id="artifactAuthor">Biên soạn bởi Alice (PM)</span>
+            </div>
+            <div class="version-pills" id="versionPills">
+              <!-- Dynamic Version Pills -->
+            </div>
+          </div>
+
+          <!-- Section Template Explorer Rail -->
+          <div class="sections-nav-bar" id="sectionsNavBar">
+            <div id="sectionsPills">
+              <!-- Dynamic Section Pills -->
+            </div>
+            <div id="sectionActionBox" style="display: none;">
+              <button class="btn btn-secondary" style="padding: 4px 10px; font-size: 0.76rem; border-color: var(--primary); color: var(--primary);" onclick="openRegenSectionModal()">
+                <i class="fa-solid fa-arrows-rotate"></i> Sinh Lại Riêng Phần Này
+              </button>
+            </div>
+          </div>
+
+          <!-- Interactive Multi-Sprint WBS & Task Manager Panel (Stages 04, 05, 06) -->
+          <div id="taskManagerPanel" style="display: none;">
+            <!-- Dynamically rendered by renderTaskManagerPanel() -->
+          </div>
+
+          <!-- Markdown Spec / Code Body -->
+          <div class="markdown-body" id="markdownContent">
+            <!-- Markdown Rendered Here -->
+          </div>
+        </article>
+
+        <!-- 4. Immutable Audit Trail Section -->
+        <section class="audit-section">
+          <div class="audit-header">
+            <i class="fa-solid fa-list-check" style="color: var(--primary);"></i>
+            <span>Nhật Ký Kiểm Toán Bất Biến (Audit Trail & Collaboration Stream)</span>
+          </div>
+          <div class="audit-timeline" id="auditTimeline">
+            <!-- Dynamic Audit Items -->
+          </div>
+        </section>
+
+      </main>
+
+      <!-- Sticky Human Gate Action Bar -->
+      <footer class="gate-bar">
+        <div class="gate-status-text" id="gateLabel">
+          <!-- Dynamic Gate Label & Icon -->
+        </div>
+
+        <div class="gate-actions">
+          <button class="btn btn-secondary" id="btnRevise" onclick="openReviseModal()">
+            <i class="fa-solid fa-pen-to-square"></i> Góp Ý & Tự Động Sửa Lại
+          </button>
+          <button class="btn btn-primary" id="btnRunPhase" onclick="triggerRunPhase(this)">
+            <i class="fa-solid fa-play"></i> Chạy Lại Auto-Review
+          </button>
+          <button class="btn btn-success" id="btnApprove" onclick="approveCurrentPhase(this)">
+            <i class="fa-solid fa-signature"></i> Ký Duyệt Gate & Tiến Bước Kế
+          </button>
+        </div>
+      </footer>
+
     </div>
 
-    <!-- Audit Log -->
-    <div class="audit-section">
-      <div class="audit-header">
-        <i class="fa-solid fa-list-check" style="color: var(--primary);"></i>
-        <span>Nhật Ký Kiểm Toán Bất Biến (Audit Trail & Collaboration Stream)</span>
-      </div>
-      <div class="audit-timeline" id="auditTimeline">
-        <!-- Dynamic Audit items -->
-      </div>
-    </div>
-  </main>
+  </div>
 
   <!-- Toast Notification Container -->
   <div class="toast-container" id="toastContainer"></div>
@@ -234,29 +343,10 @@
     </div>
   </div>
 
-  <!-- Human Gate Action Bar -->
-  <footer class="gate-bar">
-    <div class="gate-status-text" id="gateLabel">
-      <!-- Dynamic Gate Label & Icon -->
-    </div>
-
-    <div class="gate-actions">
-      <button class="btn btn-secondary" id="btnRevise" onclick="openReviseModal()">
-        <i class="fa-solid fa-pen-to-square"></i> Góp Ý & Tự Động Sửa Lại
-      </button>
-      <button class="btn btn-primary" id="btnRunPhase" onclick="triggerRunPhase(this)">
-        <i class="fa-solid fa-play"></i> Chạy Lại Auto-Review
-      </button>
-      <button class="btn btn-success" id="btnApprove" onclick="approveCurrentPhase(this)">
-        <i class="fa-solid fa-signature"></i> Ký Duyệt Gate & Tiến Bước Kế
-      </button>
-    </div>
-  </footer>
-
   <!-- Modal New Project -->
   <div class="modal-overlay" id="newProjectModal">
     <div class="modal-card">
-      <h3 style="font-size: 1.15rem; font-weight: 600;">Khởi Tạo Dự Án Mới</h3>
+      <h3 style="font-size: 1.15rem; font-weight: 700;">Khởi Tạo Dự Án Mới</h3>
       <div class="form-group">
         <label>Tên Dự Án</label>
         <input type="text" id="npName" class="form-control" placeholder="Ví dụ: AI Travel CRM Studio">
@@ -275,7 +365,7 @@
         </select>
       </div>
       <div class="form-group">
-        <label>Đường Dẫn Mã Nguồn Có Sẵn Trên Máy (Tùy chọn — Brownfield Repo Import / In-Place Git)</label>
+        <label>Đường Dẫn Mã Nguồn Có Sẵn Trên Máy (Brownfield Repo Import / In-Place Git)</label>
         <input type="text" id="npRepoPath" class="form-control" placeholder="Để trống nếu tạo mới, hoặc nhập VD: /home/fox/Projects/my-company-repo">
       </div>
       <div style="display:grid; grid-template-columns: 1fr 1fr; gap:10px;">
@@ -288,7 +378,6 @@
             </optgroup>
             <optgroup label="Golang Ecosystem">
               <option value="golang-gin">Golang / Gin / GORM Microservice</option>
-  
               <option value="golang-vanilla">Golang Vanilla (net/http Standard Library)</option>
             </optgroup>
             <optgroup label="TypeScript / Node Ecosystem">
@@ -301,12 +390,7 @@
             </optgroup>
             <optgroup label="Rust Ecosystem">
               <option value="rust-axum">Rust / Axum / Tokio High-Perf</option>
-  
             </optgroup>
-
-
-
-
           </select>
         </div>
         <div class="form-group">
@@ -317,11 +401,11 @@
             <option value="100k">Tier 3: 100.000 CCU (Event-Driven Microservices / Kafka / Sharding)</option>
             <option value="1m">Tier 4: 1.000.000 CCU (Hot-path Go/Rust Gateway / CQRS / Multi-Region)</option>
           </select>
+        </div>
       </div>
       <div class="form-group">
         <label>Lệnh Test Tùy Chỉnh (Test Runner Command)</label>
         <input type="text" id="npTestCommand" class="form-control" placeholder="Mặc định: php artisan test (hoặc go test, npm test, python3 -m unittest)">
-        </div>
       </div>
       <div class="form-group" style="display: flex; flex-direction: row; align-items: center; gap: 8px;">
         <input type="checkbox" id="npInPlaceRepo" style="width: 18px; height: 18px;">
@@ -333,7 +417,7 @@
       </div>
       <div class="form-group" style="display: flex; flex-direction: row; align-items: center; gap: 8px;">
         <input type="checkbox" id="npPrivacy" checked style="width: 18px; height: 18px;">
-        <label for="npPrivacy" style="margin: 0; cursor: pointer;">Bật chế độ Bảo mật Dữ liệu Nguồn (Source Privacy Shield)</label>
+        <label for="npPrivacy" style="margin: 0; cursor: pointer;">Chỉ gửi prompt tới dịch vụ LLM trên loopback; tắt agent CLI bên ngoài. Local gateway có thể tự chuyển tiếp dữ liệu theo cấu hình riêng.</label>
       </div>
       <div style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 10px;">
         <button class="btn btn-secondary" onclick="closeNewProjectModal()">Hủy</button>
@@ -345,7 +429,7 @@
   <!-- Modal Revise -->
   <div class="modal-overlay" id="reviseModal">
     <div class="modal-card">
-      <h3 style="font-size: 1.15rem; font-weight: 600;">Góp Ý Chỉ Đạo & Tự Động Sửa Lại</h3>
+      <h3 style="font-size: 1.15rem; font-weight: 700;">Góp Ý Chỉ Đạo & Tự Động Sửa Lại</h3>
       <p style="font-size: 0.84rem; color: var(--text-secondary);">
         Ý kiến chỉ đạo của Fox sẽ được nạp trực tiếp cho AI Agent để tự động hiệu chỉnh tài liệu/mã nguồn và kích hoạt lại vòng thẩm định Auto-Review.
       </p>
@@ -363,7 +447,7 @@
   <!-- Modal Regenerate Single Section -->
   <div class="modal-overlay" id="regenSectionModal">
     <div class="modal-card">
-      <h3 style="font-size: 1.15rem; font-weight: 600;"><i class="fa-solid fa-arrows-rotate" style="color: var(--primary);"></i> Sinh Lại Riêng Phần Nhỏ Theo Template</h3>
+      <h3 style="font-size: 1.15rem; font-weight: 700;"><i class="fa-solid fa-arrows-rotate" style="color: var(--primary);"></i> Sinh Lại Riêng Phần Nhỏ Theo Template</h3>
       <p style="font-size: 0.84rem; color: var(--text-secondary);" id="regenSectionModalDesc">
         Hệ thống sẽ chỉ sinh lại duy nhất phần này theo template chuẩn hóa, không ảnh hưởng đến các phần khác của tài liệu, tránh hoàn toàn lỗi cắt cụt chữ.
       </p>
@@ -391,6 +475,42 @@
   <script src="/static/js/components/memory_modal.js"></script>
   <script src="/static/js/components/tmux_modal.js"></script>
   <script src="/static/js/components/prototype_modal.js"></script>
+  <script src="/static/js/components/workspace_modal.js"></script>
   <script src="/static/js/app_init.js"></script>
+
+  <!-- SaaS UI Helpers: Sidebar Toggle & Scorecard Collapse -->
+  <script>
+    function toggleSidebar() {
+      const sidebar = document.getElementById('appSidebar');
+      const backdrop = document.getElementById('sidebarBackdrop');
+      const icon = document.getElementById('sidebarToggleIcon');
+
+      if (window.innerWidth < 992) {
+        sidebar.classList.toggle('show-mobile');
+        backdrop.classList.toggle('show-mobile');
+      } else {
+        sidebar.classList.toggle('collapsed');
+        if (sidebar.classList.contains('collapsed')) {
+          if (icon) icon.className = 'fa-solid fa-chevron-right';
+        } else {
+          if (icon) icon.className = 'fa-solid fa-chevron-left';
+        }
+      }
+    }
+
+    function toggleScorecardBody() {
+      const body = document.getElementById('scorecardBody');
+      const icon = document.getElementById('scorecardToggleIcon');
+      if (body) {
+        if (body.style.display === 'none') {
+          body.style.display = 'block';
+          if (icon) icon.className = 'fa-solid fa-chevron-up';
+        } else {
+          body.style.display = 'none';
+          if (icon) icon.className = 'fa-solid fa-chevron-down';
+        }
+      }
+    }
+  </script>
 </body>
 </html>

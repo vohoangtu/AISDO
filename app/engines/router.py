@@ -1,6 +1,9 @@
 import json
 import os
+import tempfile
 import time
+import stat
+import errno
 from typing import Dict, Any, Optional, List
 
 from app.engines.base import BaseComputeEngine, EngineInput, EngineOutput, EngineKind, WorkspaceAgentMission, WorkspaceAgentResult
@@ -10,8 +13,10 @@ from app.engines.claude_code_engine import ClaudeCodeEngine
 from app.engines.codex_engine import CodexEngine
 from app.engines.orca_engine import OrcaEngine
 from app.engines.mock_engine import MockComputeEngine
+from app.privacy import project_privacy_mode_enabled
 
 CONFIG_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), "data", "engine_config.json")
+MAX_CONFIG_BYTES = 1_000_000
 
 
 class EngineRouter:
@@ -54,22 +59,59 @@ class EngineRouter:
     def _load_config(self):
         if os.path.exists(self.config_path):
             try:
-                with open(self.config_path, "r", encoding="utf-8") as f:
-                    saved = json.load(f)
-                    self.config.update(saved)
+                if os.path.islink(self.config_path):
+                    raise ValueError("Engine config must not be a symlink")
+                flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+                try:
+                    fd = os.open(self.config_path, flags)
+                except OSError as exc:
+                    if exc.errno == errno.ELOOP:
+                        raise ValueError("Engine config must not be a symlink") from exc
+                    raise
+                with os.fdopen(fd, "rb") as f:
+                    file_stat = os.fstat(f.fileno())
+                    if not stat.S_ISREG(file_stat.st_mode) or file_stat.st_size > MAX_CONFIG_BYTES:
+                        raise ValueError("Engine config must be a bounded regular file")
+                    if os.name == "posix" and (
+                        file_stat.st_uid != os.geteuid() or file_stat.st_nlink != 1
+                    ):
+                        raise ValueError("Engine config must be owned by the service user and have one link")
+                    raw = f.read(MAX_CONFIG_BYTES + 1)
+                    if os.name == "posix":
+                        # Restrict permissions on the opened inode without following a path symlink.
+                        os.fchmod(f.fileno(), 0o600)
+                if len(raw) > MAX_CONFIG_BYTES:
+                    raise ValueError("Engine config exceeds the size limit")
+                saved = json.loads(raw.decode("utf-8"))
+                if not isinstance(saved, dict):
+                    raise ValueError("Engine config must contain a JSON object")
+                self.config.update(saved)
             except Exception as e:
-                print(f"[EngineRouter] Warning loading config: {e}")
+                print(f"[EngineRouter] Warning loading config ({type(e).__name__})")
 
     def save_config(self, new_cfg: Optional[Dict[str, Any]] = None):
         if new_cfg:
             self.config.update(new_cfg)
-        os.makedirs(os.path.dirname(self.config_path), exist_ok=True)
+        config_dir = os.path.dirname(self.config_path)
+        os.makedirs(config_dir, exist_ok=True)
+        temp_path = None
         try:
-            with open(self.config_path, "w", encoding="utf-8") as f:
+            fd, temp_path = tempfile.mkstemp(prefix=".engine_config.", dir=config_dir, text=True)
+            if os.name == "posix":
+                os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
                 json.dump(self.config, f, ensure_ascii=False, indent=2)
+            os.replace(temp_path, self.config_path)
+            temp_path = None
             self._init_engines()
         except Exception as e:
-            print(f"[EngineRouter] Error saving config: {e}")
+            print(f"[EngineRouter] Error saving config ({type(e).__name__})")
+        finally:
+            if temp_path and os.path.exists(temp_path):
+                try:
+                    os.remove(temp_path)
+                except OSError:
+                    pass
 
     def _init_engines(self):
         # 1. Antigravity Engine
@@ -108,18 +150,8 @@ class EngineRouter:
         # 6. Deterministic Mock Engine
         self.engines[EngineKind.MOCK] = MockComputeEngine()
 
-        # Auto fallback: If selected engine is not available, try Antigravity, then OpenAI
-        active_key = self.config.get("active_engine", EngineKind.ANTIGRAVITY.value)
-        try:
-            current_kind = EngineKind(active_key)
-        except Exception:
-            current_kind = EngineKind.ANTIGRAVITY
-
-        if not self.engines.get(current_kind) or not self.engines[current_kind].is_available():
-            if self.engines[EngineKind.ANTIGRAVITY].is_available():
-                self.config["active_engine"] = EngineKind.ANTIGRAVITY.value
-            elif self.engines[EngineKind.OPENAI_COMPAT].is_available():
-                self.config["active_engine"] = EngineKind.OPENAI_COMPAT.value
+        # Keep the configured provider selected even when it is unavailable. Silent
+        # provider changes can send project prompts/source to a different service.
 
     def get_status(self) -> Dict[str, Any]:
         result = {
@@ -131,7 +163,12 @@ class EngineRouter:
                 "available": engine.is_available(),
                 "kind": kind.value
             }
-        result["config"] = self.config
+        safe_config = {key: value.copy() if isinstance(value, dict) else value for key, value in self.config.items()}
+        openai_config = safe_config.get("openai_compat", {})
+        if isinstance(openai_config, dict):
+            openai_config["api_key_configured"] = bool(openai_config.get("api_key"))
+            openai_config["api_key"] = ""
+        result["config"] = safe_config
         return result
 
     async def dispatch_workspace_agent(
@@ -140,6 +177,15 @@ class EngineRouter:
         preferred: Optional[EngineKind] = None
     ) -> WorkspaceAgentResult:
         """Dispatches an autonomous coding & testing mission directly to the active Agent CLI."""
+        if project_privacy_mode_enabled():
+            return WorkspaceAgentResult(
+                success=False,
+                task_id=mission.task_id,
+                workspace_path=mission.workspace_path,
+                engine_used="privacy-policy",
+                seat_role=mission.seat_role,
+                error="Project privacy mode blocks external autonomous agent CLIs."
+            )
         force_mock = os.getenv("AISDO_FORCE_MOCK_AGENT") == "1"
         if force_mock and preferred is None:
             preferred = EngineKind.MOCK
@@ -150,64 +196,69 @@ class EngineRouter:
         except Exception:
             target_kind = EngineKind.ANTIGRAVITY
 
-        primary_engine = self.engines.get(target_kind)
-        # Priority order for autonomous tool-using agent execution: Antigravity, Claude Code, Codex, Orca
-        cli_priority = [EngineKind.ANTIGRAVITY, EngineKind.CLAUDE_CODE, EngineKind.CODEX, EngineKind.ORCA]
         allow_mock = (os.getenv("AISDO_ALLOW_MOCK_FALLBACK") == "1") or (os.getenv("AISDO_TEST_MODE") == "1") or force_mock
-        if allow_mock:
-            cli_priority.append(EngineKind.MOCK)
-
-        candidate_kinds = []
-        if primary_engine and primary_engine.is_available():
-            candidate_kinds.append(target_kind)
-        for k in cli_priority:
-            if k not in candidate_kinds and self.engines.get(k) and self.engines[k].is_available():
-                candidate_kinds.append(k)
-
-        if not candidate_kinds:
+        if target_kind == EngineKind.MOCK and not allow_mock:
             return WorkspaceAgentResult(
                 success=False,
                 task_id=mission.task_id,
                 workspace_path=mission.workspace_path,
-                engine_used="none",
+                engine_used=target_kind.value,
                 seat_role=mission.seat_role,
-                error="No autonomous Agent CLI (agy, claude, codex, orca) is available on the system path."
+                error="Mock agent execution is disabled outside explicit test/mock mode."
             )
 
-        last_result = None
-        for cand_kind in candidate_kinds:
-            eng = self.engines[cand_kind]
-            try:
-                res = await eng.execute_workspace_agent(mission)
-                if res.success:
-                    return res
-                last_result = res
-            except NotImplementedError:
-                continue
-            except Exception as e:
-                last_result = WorkspaceAgentResult(
-                    success=False,
-                    task_id=mission.task_id,
-                    workspace_path=mission.workspace_path,
-                    engine_used=cand_kind.value,
-                    seat_role=mission.seat_role,
-                    error=f"Agent CLI '{cand_kind.value}' failed: {repr(e)}"
-                )
+        engine = self.engines.get(target_kind)
+        if not engine or not engine.is_available():
+            return WorkspaceAgentResult(
+                success=False,
+                task_id=mission.task_id,
+                workspace_path=mission.workspace_path,
+                engine_used=target_kind.value,
+                seat_role=mission.seat_role,
+                error=f"Configured agent engine '{target_kind.value}' is unavailable; no alternate provider was selected."
+            )
 
-        return last_result or WorkspaceAgentResult(
-            success=False,
-            task_id=mission.task_id,
-            workspace_path=mission.workspace_path,
-            engine_used="none",
-            seat_role=mission.seat_role,
-            error="All autonomous agent CLIs failed to complete workspace mission."
-        )
+        try:
+            return await engine.execute_workspace_agent(mission)
+        except NotImplementedError:
+            return WorkspaceAgentResult(
+                success=False,
+                task_id=mission.task_id,
+                workspace_path=mission.workspace_path,
+                engine_used=target_kind.value,
+                seat_role=mission.seat_role,
+                error=f"Configured engine '{target_kind.value}' does not support workspace-agent missions."
+            )
+        except Exception as e:
+            return WorkspaceAgentResult(
+                success=False,
+                task_id=mission.task_id,
+                workspace_path=mission.workspace_path,
+                engine_used=target_kind.value,
+                seat_role=mission.seat_role,
+                error=f"Agent CLI '{target_kind.value}' failed: {type(e).__name__}"
+            )
 
     async def dispatch(
         self,
         input_data: EngineInput,
         preferred: Optional[EngineKind] = None
     ) -> EngineOutput:
+        if project_privacy_mode_enabled():
+            local_engine = self.engines.get(EngineKind.OPENAI_COMPAT)
+            if (not isinstance(local_engine, OpenAiCompatibleEngine)
+                    or not local_engine.is_available()
+                    or not local_engine.is_local_endpoint()):
+                return EngineOutput(
+                    stdout_content="",
+                    exit_code=-1,
+                    execution_duration_ms=0,
+                    engine_used=EngineKind.OPENAI_COMPAT.value,
+                    error=("Project privacy mode requires an available loopback OpenAI-compatible endpoint; "
+                           "no remote provider was contacted."),
+                )
+            return await local_engine.execute(input_data)
+
         target_kind_val = preferred.value if preferred else self.config.get("active_engine")
         try:
             target_kind = EngineKind(target_kind_val)
@@ -216,32 +267,18 @@ class EngineRouter:
 
         engine = self.engines.get(target_kind)
         if not engine or not engine.is_available():
-            # Fallback to any available engine
-            for k, eng in self.engines.items():
-                if eng.is_available():
-                    engine = eng
-                    target_kind = k
-                    break
+            engine = None
 
-        if not engine:
+        if engine is None:
             return EngineOutput(
                 stdout_content="",
                 exit_code=-1,
                 execution_duration_ms=0,
-                engine_used="none",
-                error="No compute engine available"
+                engine_used=target_kind.value,
+                error=f"Configured compute engine '{target_kind.value}' is unavailable; no alternate provider was selected."
             )
 
-        output = await engine.execute(input_data)
-        if output.error and output.exit_code != 0:
-            # Try secondary engine if primary failed
-            for alt_kind, alt_engine in self.engines.items():
-                if alt_kind != target_kind and alt_engine.is_available():
-                    alt_out = await alt_engine.execute(input_data)
-                    if not alt_out.error and alt_out.stdout_content:
-                        return alt_out
-
-        return output
+        return await engine.execute(input_data)
 
     async def test_connection(self, engine_kind_str: Optional[str] = None) -> Dict[str, Any]:
         """Runs a live test prompt to verify connection."""

@@ -14,12 +14,12 @@ Provides the 3 cognitive verbs:
 import os
 import re
 import json
-import hashlib
+import secrets
 from datetime import datetime
 from enum import Enum
 from typing import Dict, Any, List, Optional, Tuple
 
-from app.storage import project_storage
+from app.storage import MemoryConsolidationConflict, project_storage
 
 
 class MemoryType(str, Enum):
@@ -47,38 +47,37 @@ class CognitiveMemoryEngine:
         metadata: Optional[Dict[str, Any]] = None,
         confidence: float = 1.0,
         supersedes_id: Optional[str] = None,
-        auto_resolve_contradiction: bool = False
+        auto_resolve_contradiction: bool = False,
+        consolidation_sources: Optional[List[Dict[str, Any]]] = None,
     ) -> Dict[str, Any]:
         """Stores a new memory. Supports belief revision / contradiction resolution."""
+        if not isinstance(bank_id, str) or not bank_id or len(bank_id) > 128:
+            raise ValueError("bank_id must be a non-empty string of at most 128 characters")
+        if not isinstance(title, str) or not title.strip() or len(title) > 512:
+            raise ValueError("title must be a non-empty string of at most 512 characters")
+        if not isinstance(content, str) or not content.strip() or len(content) > 50000:
+            raise ValueError("content must be a non-empty string of at most 50000 characters")
+        if isinstance(memory_type, Enum):
+            memory_type = memory_type.value
+        if not isinstance(memory_type, str) or memory_type not in {item.value for item in MemoryType}:
+            raise ValueError("memory_type is not supported")
+        if not isinstance(agent_role, str) or len(agent_role) > 128:
+            raise ValueError("agent_role must be a string of at most 128 characters")
+        if not isinstance(project_id, str) or len(project_id) > 128:
+            raise ValueError("project_id must be a string of at most 128 characters")
         tags = tags or []
+        if not isinstance(tags, list) or len(tags) > 100 or any(not isinstance(tag, str) or len(tag) > 128 for tag in tags):
+            raise ValueError("tags must be a list of at most 100 strings, each at most 128 characters")
         metadata = metadata or {}
+        if not isinstance(metadata, dict) or len(json.dumps(metadata, ensure_ascii=False).encode("utf-8")) > 100_000:
+            raise ValueError("metadata must be a JSON object no larger than 100 KB")
         now_iso = datetime.now().isoformat()
-        mem_hash = hashlib.sha256(f"{bank_id}:{title}:{now_iso}".encode("utf-8")).hexdigest()[:12]
-        mem_id = f"mem_{mem_hash}"
+        mem_id = f"mem_{secrets.token_hex(16)}"
 
-        # 1. Explicit invalidation / superseding
-        if supersedes_id:
-            project_storage.invalidate_memory(
-                supersedes_id,
-                reason=f"Superseded by memory '{title}' ({mem_id})"
-            )
-
-        # 2. Automatic belief contradiction resolution
-        if auto_resolve_contradiction and title:
-            # Find existing active memories with the same title or exact topic in this bank
-            existing = project_storage.search_memories(
-                bank_id=bank_id,
-                query=title,
-                memory_type=memory_type,
-                limit=3,
-                only_active=True
-            )
-            for ex in existing:
-                if ex["title"].strip().lower() == title.strip().lower() and ex["id"] != mem_id:
-                    project_storage.invalidate_memory(
-                        ex["id"],
-                        reason=f"Auto-resolved contradiction: updated belief registered in {mem_id}"
-                    )
+        if supersedes_id is not None and (
+            not isinstance(supersedes_id, str) or len(supersedes_id) > 128
+        ):
+            raise ValueError("supersedes_id must be a memory ID string of at most 128 characters")
 
         payload = {
             "id": mem_id,
@@ -95,7 +94,12 @@ class CognitiveMemoryEngine:
             "created_at": now_iso,
             "updated_at": now_iso
         }
-        return project_storage.upsert_memory(payload)
+        return project_storage.upsert_memory(
+            payload,
+            supersedes_id=supersedes_id,
+            resolve_contradictions=auto_resolve_contradiction,
+            consolidation_sources=consolidation_sources,
+        )
 
     def recall(
         self,
@@ -104,16 +108,25 @@ class CognitiveMemoryEngine:
         memory_type: Optional[str] = None,
         agent_role: Optional[str] = None,
         limit: int = 5,
-        only_active: bool = True
+        only_active: bool = True,
+        project_id: Optional[str] = "",
+        project_ids: Optional[List[str]] = None,
     ) -> List[Dict[str, Any]]:
-        """Recalls relevant memories using hybrid FTS5 and confidence ranking."""
+        """Recall within the requested project scope; omitted scope means global-only."""
+        try:
+            limit = max(1, min(int(limit), 100))
+        except (TypeError, ValueError, OverflowError):
+            limit = 5
+        query = query[:2000] if isinstance(query, str) else ""
         return project_storage.search_memories(
             bank_id=bank_id,
             query=query,
             memory_type=memory_type,
             agent_role=agent_role,
             limit=limit,
-            only_active=only_active
+            only_active=only_active,
+            project_id=project_id,
+            project_ids=project_ids,
         )
 
     def reflect(
@@ -122,17 +135,28 @@ class CognitiveMemoryEngine:
         query: str = "",
         agent_role: Optional[str] = None,
         context: str = "",
-        limit: int = 3
+        limit: int = 3,
+        project_id: Optional[str] = "",
+        project_ids: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
-        """Synthesizes recalled memories into an actionable prompt guidance block.
-        Allows cross-agent learning (e.g. Alex benefits from Bob's architecture and Charlie's QA rules).
+        """Synthesize memories from the requested scope into actionable prompt guidance.
+
+        Cross-agent learning is allowed within the selected project scope. An omitted
+        scope is deliberately limited to globally shareable memories.
         """
+        try:
+            limit = max(1, min(int(limit), 20))
+        except (TypeError, ValueError, OverflowError):
+            limit = 3
+        query = query[:2000] if isinstance(query, str) else ""
         memories = self.recall(
             bank_id=bank_id,
             query=query,
             agent_role=None,  # Cross-agent reflection across the bank
             limit=limit,
-            only_active=True
+            only_active=True,
+            project_id=project_id,
+            project_ids=project_ids,
         )
 
         if not memories:
@@ -168,7 +192,8 @@ class CognitiveMemoryEngine:
         """Stage 09 (Close & Learn) cognitive extractor:
 
         Transforms completed project evidence (self-healed tasks, SAST insights, architecture patterns)
-        into persistent cross-project memories.
+        into project-scoped memories. Only explicitly global memories are shared
+        across projects.
         """
         retained: List[Dict[str, Any]] = []
 
@@ -246,6 +271,8 @@ class CognitiveMemoryEngine:
         min_group_size: int = 2
     ) -> Dict[str, Any]:
         """Consolidates recurring experiences/observations into unified Mental Models (Sleep/Consolidation routine)."""
+        if isinstance(min_group_size, bool) or not isinstance(min_group_size, int) or not 2 <= min_group_size <= 200:
+            raise ValueError("min_group_size must be an integer between 2 and 200")
         active_memories = project_storage.list_memories(bank_id=bank_id, limit=200, only_active=True)
         # Filter for candidates: EXPERIENCE or OBSERVATION that have not been consolidated
         candidates = [
@@ -254,21 +281,24 @@ class CognitiveMemoryEngine:
             and not m.get("consolidated_into")
         ]
 
-        # Group candidates by tags
-        tag_groups: Dict[str, List[Dict[str, Any]]] = {}
+        # Never merge project-scoped memories into a global memory or across
+        # project boundaries. MCP and other external consumers can read the
+        # global bank, so dropping project_id here would disclose private data.
+        tag_groups: Dict[Tuple[str, str, str], List[Dict[str, Any]]] = {}
         for c in candidates:
             tags = c.get("tags") or []
             # Find primary meaningful tag (skip generic ones)
             meaningful_tags = [t for t in tags if t not in ("manual_input", "self_healing", "tdd")]
             key_tag = meaningful_tags[0] if meaningful_tags else (tags[0] if tags else "general")
-            tag_groups.setdefault(key_tag, []).append(c)
+            scope = c.get("project_id") or ""
+            tag_groups.setdefault((scope, c.get("bank_id") or "global", key_tag), []).append(c)
 
         created_models: List[Dict[str, Any]] = []
         unified_count = 0
+        skipped_groups = 0
 
-        for tag, items in tag_groups.items():
+        for (scope, target_bank, tag), items in tag_groups.items():
             if len(items) >= min_group_size:
-                target_bank = items[0].get("bank_id", bank_id or "dev_patterns")
                 model_title = f"Consolidated Mental Model: Chuẩn hóa thực hành `{tag}` ({len(items)} ca thực nghiệm)"
 
                 synthesis_lines = [
@@ -278,23 +308,22 @@ class CognitiveMemoryEngine:
                     synthesis_lines.append(f"{idx}. [{it.get('memory_type')}] {it.get('title')}: {it.get('content')[:140]}...")
                 synthesis_lines.append(f"Nguyên tắc bất biến: Áp dụng phương án giải quyết chuẩn và phòng ngừa các lỗi lặp lại đối với phân hệ/module `{tag}`.")
 
-                new_model = self.retain(
-                    bank_id=target_bank,
-                    memory_type=MemoryType.MENTAL_MODEL,
-                    agent_role="Cognitive Memory Consolidator",
-                    title=model_title,
-                    content="\n".join(synthesis_lines),
-                    tags=[tag, "consolidated", "mental_model"],
-                    confidence=0.98
-                )
-
-                # Invalidate constituent items and mark as consolidated
-                for it in items:
-                    it["is_active"] = False
-                    it["invalidation_reason"] = f"Consolidated into {new_model['id']}"
-                    it["consolidated_into"] = new_model["id"]
-                    project_storage.upsert_memory(it)
-                    unified_count += 1
+                try:
+                    new_model = self.retain(
+                        bank_id=target_bank,
+                        memory_type=MemoryType.MENTAL_MODEL,
+                        agent_role="Cognitive Memory Consolidator",
+                        title=model_title,
+                        content="\n".join(synthesis_lines),
+                        tags=[tag, "consolidated", "mental_model"],
+                        confidence=0.98,
+                        project_id=scope,
+                        consolidation_sources=items,
+                    )
+                except MemoryConsolidationConflict:
+                    skipped_groups += 1
+                    continue
+                unified_count += len(items)
 
                 created_models.append(new_model)
 
@@ -302,6 +331,7 @@ class CognitiveMemoryEngine:
             "status": "success",
             "consolidated_models_created": len(created_models),
             "memories_unified": unified_count,
+            "groups_skipped": skipped_groups,
             "models": created_models
         }
 
@@ -363,8 +393,8 @@ class CognitiveMemoryEngine:
 
         return None
 
-    def list_banks(self) -> List[Dict[str, Any]]:
-        return project_storage.list_memory_banks()
+    def list_banks(self, project_id: Optional[str] = "") -> List[Dict[str, Any]]:
+        return project_storage.list_memory_banks(project_id=project_id)
 
     def seed_baseline_memories_if_empty(self) -> int:
         """Seeds standard enterprise cognitive memories if database has no memories."""

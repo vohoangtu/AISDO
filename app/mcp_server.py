@@ -71,10 +71,14 @@ MCP_TOOLS = [
     },
     {
         "name": "aisdo_retain_memory",
-        "description": "Stores a new verified experience, design pattern, or world fact into AISDO long-term memory.",
+        "description": "Stores a new verified experience or design pattern in the specified non-private project's memory scope.",
         "inputSchema": {
             "type": "object",
             "properties": {
+                "project_id": {
+                    "type": "string",
+                    "description": "The non-private project this memory belongs to. Project-scoped memories are not shared through MCP.",
+                },
                 "bank_id": {
                     "type": "string",
                     "description": "Target bank (e.g. 'dev_patterns', 'architecture', 'qa_guidelines').",
@@ -99,7 +103,7 @@ MCP_TOOLS = [
                     "description": "Keywords and categorization tags."
                 }
             },
-            "required": ["title", "content"]
+            "required": ["project_id", "title", "content"]
         }
     },
     {
@@ -212,7 +216,11 @@ class MCPServer:
                 query=query,
                 memory_type=m_type,
                 limit=limit,
-                only_active=True
+                only_active=True,
+                # MCP is consumed by external IDE agents. Keep this surface to
+                # globally shareable memories; project-scoped content follows
+                # the project's privacy policy and is never implicitly exposed.
+                project_id="",
             )
             return json.dumps({"count": len(memories), "memories": memories}, ensure_ascii=False, indent=2)
 
@@ -223,11 +231,17 @@ class MCPServer:
             ref = cognitive_memory.reflect(
                 bank_id=bank_id,
                 query=query,
-                limit=limit
+                limit=limit,
+                project_id="",
             )
             return ref.get("text") or "Không tìm thấy kinh nghiệm hoặc quy chuẩn phù hợp trong ngân hàng ký ức."
 
         elif tool_name == "aisdo_retain_memory":
+            proj_id = args.get("project_id", "")
+            if project_storage.get_project_privacy_mode(proj_id) is not False:
+                raise PermissionError(
+                    "MCP memory writes require a confirmed non-private project"
+                )
             title = args.get("title", "")
             content = args.get("content", "")
             bank_id = args.get("bank_id", "dev_patterns")
@@ -240,16 +254,22 @@ class MCPServer:
                 title=title,
                 content=content,
                 tags=tags,
-                confidence=1.0
+                confidence=1.0,
+                project_id=proj_id,
             )
             return json.dumps({"status": "retained", "memory": mem}, ensure_ascii=False, indent=2)
 
         elif tool_name == "aisdo_list_banks":
-            banks = cognitive_memory.list_banks()
+            banks = cognitive_memory.list_banks(project_id="")
             return json.dumps({"banks": banks}, ensure_ascii=False, indent=2)
 
         elif tool_name == "aisdo_get_spec_invariants":
             proj_id = args.get("project_id", "")
+            privacy_mode = project_storage.get_project_privacy_mode(proj_id)
+            if privacy_mode is not False:
+                raise PermissionError(
+                    "MCP access to project invariants requires a confirmed non-private project"
+                )
             graph = spec_graph_engine.build_project_spec_graph(proj_id)
             invs = [n for n in graph.get("nodes", []) if n.get("type") == "INV"]
             return json.dumps({"project_id": proj_id, "invariants": invs}, ensure_ascii=False, indent=2)

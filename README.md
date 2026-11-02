@@ -36,7 +36,7 @@
 
 - **Hệ điều hành:** Windows 10/11, Linux (Ubuntu, Debian, Fedora,...), hoặc macOS.
 - **Python:** Phiên bản 3.10 trở lên (đã kiểm định và tương thích hoàn toàn trên Python 3.14).
-- **Công cụ bổ trợ:** `git` và `tar` (mặc định đã có sẵn trên Windows 10/11 và Linux).
+- **Công cụ bổ trợ:** `git` và `tar`; trên Linux cần thêm `bubblewrap` và `prlimit` (`util-linux`) để chạy sandbox cho agent/test. Docker image cài sẵn các gói này.
 
 ---
 
@@ -84,7 +84,7 @@ source .venv/bin/activate
 pip install -r requirements.txt
 
 # 4. Chạy máy chủ Uvicorn
-uvicorn app.main:app --host 0.0.0.0 --port 8900
+uvicorn app.main:app --host 127.0.0.1 --port 8900
 ```
 
 ---
@@ -99,6 +99,17 @@ Khi máy chủ khởi động thành công:
 | **Health Check API** | [http://localhost:8900/api/health](http://localhost:8900/api/health) | Kiểm tra trạng thái máy chủ & engine |
 | **API Docs (Swagger)** | [http://localhost:8900/docs](http://localhost:8900/docs) | Tài liệu tra cứu và thử nghiệm REST API |
 | **ReDoc API** | [http://localhost:8900/redoc](http://localhost:8900/redoc) | Bản xem tài liệu API dạng ReDoc |
+
+## 🔐 Bảo Mật Khi Khởi Chạy
+
+- Mọi API ngoài `/api/health` yêu cầu admin token. Trên Linux/macOS, nếu chưa đặt `AISDO_ADMIN_TOKEN`, máy chủ tạo token và lưu trong `data/.aisdo_admin_token` với quyền chỉ chủ sở hữu đọc/ghi; lấy token từ file đó khi dashboard yêu cầu. Trên Windows, phải cấu hình `AISDO_ADMIN_TOKEN` trong môi trường chạy vì ứng dụng không thể xác minh ACL owner-only cho file token tự sinh. Token không được ghi vào log.
+- Nên đặt `AISDO_ADMIN_TOKEN` cố định (ít nhất 32 bytes) trong môi trường chạy. Session cookie bật cờ `Secure` mặc định; chỉ đặt `AISDO_COOKIE_SECURE=0` khi cần phát triển bằng HTTP thuần trên mạng loopback.
+- Phê duyệt Gate yêu cầu `AISDO_GATE_PIN` hoặc mã TOTP được cấu hình bằng `AISDO_TOTP_SECRET`; hệ thống không dùng PIN/secret mặc định. Endpoint setup chỉ báo trạng thái cấu hình, không tiết lộ secret hay mã hiện hành.
+- Docker Compose chỉ publish cổng trên loopback (`127.0.0.1`). Nếu cần truy cập từ máy khác, hãy cấu hình reverse proxy HTTPS và firewall phù hợp; API vẫn yêu cầu đăng nhập.
+- Host header chỉ chấp nhận `localhost`, `127.0.0.1` và `::1` theo mặc định. Khi dùng reverse proxy với tên miền riêng, đặt `AISDO_ALLOWED_HOSTS` thành danh sách hostname phân tách bằng dấu phẩy (không gồm scheme hoặc port); chỉ đưa vào các hostname proxy thực sự phục vụ AISDO.
+- Container chạy bằng user không đặc quyền. Với bind mount trên Linux, đặt `AISDO_UID` và `AISDO_GID` bằng kết quả `id -u` và `id -g` của tài khoản sở hữu thư mục `data/`, `workspaces/` và `releases/` nếu chúng không thuộc UID/GID mặc định `1000:1000`.
+- Docker Compose giới hạn tổng tài nguyên mặc định ở 512 PID, 6 GiB RAM và 4 CPU; có thể điều chỉnh bằng `AISDO_PIDS_LIMIT`, `AISDO_MEMORY_LIMIT` và `AISDO_CPU_LIMIT`. Container bỏ toàn bộ Linux capabilities và bật `no-new-privileges`.
+- Khi không đặt `AISDO_SIGNING_SECRET`, khóa HMAC ngẫu nhiên được lưu trong `data/.aisdo_signing_secret` với quyền file hạn chế để dùng lại qua lần khởi động.
 
 ---
 
@@ -171,8 +182,17 @@ AISDO đã tích hợp kiến trúc **Compute Engine Router** đa tầng lấy c
      - **DeepSeek API:** `https://api.deepseek.com/v1` (Model: `deepseek-chat`, `deepseek-coder`)
      - **OpenAI API:** `https://api.openai.com/v1` (Model: `gpt-4o`, `gpt-4o-mini`)
      - **vLLM / LM Studio / OpenRouter**
+   - Endpoint HTTP chỉ được dùng cho loopback (`localhost`/`127.0.0.0/8`/`::1`); endpoint từ xa phải dùng HTTPS. AISDO không lấy proxy ngầm từ biến môi trường khi gửi request.
 3. **🤖 Claude Code CLI Engine:**
    - Tự động gọi binary `claude -p` nếu đã cài đặt trên máy.
+
+### Cô lập agent và lệnh kiểm thử
+
+- Codex chạy trong `workspace-write` sandbox với automatic approval review; Claude Code dùng auto permission mode và strict Bash sandbox trên Linux/macOS; Antigravity yêu cầu CLI 1.4.4 trở lên và bật terminal sandbox. Trên Windows cần Windows 11 24H2 với bản cập nhật tháng 8/2026 trở lên; môi trường không đạt yêu cầu sẽ bị từ chối trước khi chạy agent. Linux dùng GEMINI_API_KEY chạy toàn bộ CLI trong bubblewrap của AISDO để tránh chờ duyệt headless; lệnh không thể vượt khỏi lớp cô lập này. Trên macOS/Windows, lệnh đòi quyền chạy ngoài sandbox bị từ chối.
+- Antigravity Linux không có mạng trực tiếp. Proxy chỉ cho phép các hostname registry mặc định (`pypi.org`, `files.pythonhosted.org`, npm, GitHub, crates.io, Maven, NuGet và RubyGems); có thể đặt `AISDO_AGENT_EGRESS_ALLOWLIST` thành danh sách hostname chính xác, phân tách bằng dấu phẩy. Để trống danh sách sẽ tắt egress proxy. Egress HTTP thuần bị từ chối. HTTPS CONNECT tới hostname được phép được giải mã tại proxy để kiểm tra HTTP `Host`/authority, sau đó mã hóa lại tới máy chủ với xác thực chứng chỉ TLS. CA tạm thời chỉ được tin cậy bởi tiến trình agent trong lần chạy đó. Cài `openssl` CLI cùng `bubblewrap` và `util-linux` để bật HTTPS egress trong Docker.
+- Git remote do API dùng cho thao tác đồng bộ mặc định chỉ được trỏ tới `github.com`, `gitlab.com`, `bitbucket.org` hoặc `dev.azure.com`; HTTPS chỉ dùng cổng 443 và SSH cổng 22. Với Git server nội bộ, đặt `AISDO_GIT_REMOTE_ALLOWLIST` thành danh sách hostname chính xác, phân tách bằng dấu phẩy. Không hỗ trợ IP literal hoặc wildcard.
+- Lệnh test và smoke test do nội dung repo quyết định chỉ chạy qua bubblewrap trên Linux, không có network, ghi vào overlay tạm và bị giới hạn thời gian, tài nguyên, dung lượng output. Nếu namespace/sandbox không dùng được, kiểm thử bị đánh dấu thất bại với lý do cụ thể; ứng dụng không chạy mã test trực tiếp trên host.
+- Đọc/ghi/xóa file workspace yêu cầu hệ điều hành hỗ trợ directory handle không theo symlink; trên nền tảng thiếu primitive này, thao tác bị từ chối an toàn.
 
 > **Thao tác nhanh trên Web UI:** Bấm vào nút **"Cổng AI Engine"** trên thanh tiêu đề để chuyển đổi engine và nhấn **"Kiểm Tra Kết Nối (Ping Test)"** để xem phản hồi tức thì. Cấu hình được lưu tự động tại `data/engine_config.json`.
 

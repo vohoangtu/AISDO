@@ -2,6 +2,8 @@ __pycache__/
 *.pyc
 *.log
 .env
+data/.aisdo_signing_secret
+data/.aisdo_admin_token
 .DS_Store
 .venv/
 *.db-shm

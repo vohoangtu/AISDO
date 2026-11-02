@@ -1,4 +1,5 @@
 import os
+from app.async_work import run_blocking_operation
 import subprocess
 import time
 from typing import Optional
@@ -10,6 +11,7 @@ from app.engines.base import (
     EngineKind,
     WorkspaceAgentMission,
     WorkspaceAgentResult,
+    split_test_command,
 )
 
 
@@ -42,8 +44,9 @@ class MockComputeEngine(BaseComputeEngine):
 
         src_file = os.path.join(mission.workspace_path, src_rel)
         test_file = os.path.join(mission.workspace_path, test_rel)
-        os.makedirs(os.path.dirname(src_file), exist_ok=True)
-        os.makedirs(os.path.dirname(test_file), exist_ok=True)
+        from app.real_runner import real_runner
+        real_runner._ensure_workspace_parent(mission.workspace_path, src_rel)
+        real_runner._ensure_workspace_parent(mission.workspace_path, test_rel)
 
         from app.agents import dev_agent
         task_dict = {
@@ -59,14 +62,16 @@ class MockComputeEngine(BaseComputeEngine):
         existing_tst = ""
         if os.path.exists(src_file):
             try:
-                with open(src_file, "r", encoding="utf-8") as f:
-                    existing_src = f.read()
+                existing_src = real_runner._read_workspace_file_bytes_safely(
+                    mission.workspace_path, src_rel, 5_000_000
+                ).decode("utf-8", errors="replace")
             except Exception:
                 pass
         if os.path.exists(test_file):
             try:
-                with open(test_file, "r", encoding="utf-8") as f:
-                    existing_tst = f.read()
+                existing_tst = real_runner._read_workspace_file_bytes_safely(
+                    mission.workspace_path, test_rel, 5_000_000
+                ).decode("utf-8", errors="replace")
             except Exception:
                 pass
 
@@ -77,22 +82,21 @@ class MockComputeEngine(BaseComputeEngine):
             existing_test=existing_tst
         )
 
-        with open(src_file, "w", encoding="utf-8") as f:
-            f.write(gen_src)
-        with open(test_file, "w", encoding="utf-8") as f:
-            f.write(gen_test)
+        real_runner._write_workspace_text_safely(mission.workspace_path, src_rel, gen_src)
+        real_runner._write_workspace_text_safely(mission.workspace_path, test_rel, gen_test)
 
         test_passed = True
         test_log = "All deterministic unit tests passed 100%."
         test_cmd = mission.test_runner_command
         if test_cmd and os.path.exists(test_file) and "python" in (mission.tech_stack or "python").lower():
             try:
-                proc = subprocess.run(
-                    test_cmd,
-                    shell=True,
-                    cwd=mission.workspace_path,
-                    capture_output=True,
-                    text=True,
+                test_env = os.environ.copy()
+                test_env["PYTHONPATH"] = mission.workspace_path
+                from app.sandbox import run_workspace_command
+                proc = await run_blocking_operation(run_workspace_command,
+                    split_test_command(test_cmd),
+                    mission.workspace_path,
+                    env=test_env,
                     timeout=20
                 )
                 test_passed = (proc.returncode == 0)

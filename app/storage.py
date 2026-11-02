@@ -4,13 +4,515 @@ import json
 import sqlite3
 import hashlib
 import hmac
+import secrets
+import stat
+import errno
+import tempfile
+import time
+import threading
+from contextlib import nullcontext
 from datetime import datetime
 from typing import Dict, Any, Optional, List
+from app.command_runner import run_bounded_command
+from app.filesystem_security import nested_mount_points
+from app.system_binaries import trusted_system_binary
 
 DATA_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data")
+WORKSPACES_ROOT = os.path.join(os.path.dirname(os.path.dirname(__file__)), "workspaces")
 JSON_BACKUP_PATH = os.path.join(DATA_DIR, "projects.json")
 SQLITE_DB_PATH = os.path.join(DATA_DIR, "aisdo_enterprise.db")
-SIGNING_SECRET = os.getenv("AISDO_SIGNING_SECRET", "aisdo-enterprise-hmac-key-fox-2026").encode("utf-8")
+MAX_JSON_BACKUP_BYTES = 256_000_000
+MAX_DATA_TREE_ENTRIES = 100_000
+PROJECT_SCOPED_TABLES = (
+    "wbs_tasks", "subsystems", "contracts", "audit_logs", "audit_chain_heads",
+    "spec_items", "spec_links", "spec_references", "agent_memories",
+)
+
+
+class _ClosingConnection(sqlite3.Connection):
+    """Complete the transaction and release the per-operation connection."""
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        try:
+            return super().__exit__(exc_type, exc_value, traceback)
+        finally:
+            self.close()
+
+
+class MemoryConsolidationConflict(ValueError):
+    """A consolidation source changed after it was selected."""
+
+
+class ProjectRevisionConflict(ValueError):
+    """A project snapshot was replaced by another writer."""
+
+
+def _windows_current_user_sid() -> str:
+    """Resolve the service account SID without parsing localized command output."""
+    import ctypes
+    from ctypes import wintypes
+
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    advapi32.OpenProcessToken.argtypes = [
+        wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)
+    ]
+    advapi32.OpenProcessToken.restype = wintypes.BOOL
+    advapi32.GetTokenInformation.argtypes = [
+        wintypes.HANDLE, wintypes.DWORD, wintypes.LPVOID,
+        wintypes.DWORD, ctypes.POINTER(wintypes.DWORD),
+    ]
+    advapi32.GetTokenInformation.restype = wintypes.BOOL
+    advapi32.ConvertSidToStringSidW.argtypes = [
+        wintypes.LPVOID, ctypes.POINTER(wintypes.LPWSTR)
+    ]
+    advapi32.ConvertSidToStringSidW.restype = wintypes.BOOL
+    kernel32.LocalFree.argtypes = [wintypes.HLOCAL]
+    kernel32.LocalFree.restype = wintypes.HLOCAL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    token = wintypes.HANDLE()
+    if not advapi32.OpenProcessToken(
+        kernel32.GetCurrentProcess(), 0x0008, ctypes.byref(token)
+    ):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        required = wintypes.DWORD()
+        advapi32.GetTokenInformation(token, 1, None, 0, ctypes.byref(required))
+        if not required.value:
+            raise ctypes.WinError(ctypes.get_last_error())
+        buffer = ctypes.create_string_buffer(required.value)
+        if not advapi32.GetTokenInformation(
+            token, 1, buffer, required.value, ctypes.byref(required)
+        ):
+            raise ctypes.WinError(ctypes.get_last_error())
+        user_sid = ctypes.cast(buffer, ctypes.POINTER(ctypes.c_void_p))[0]
+        sid_text = wintypes.LPWSTR()
+        if not advapi32.ConvertSidToStringSidW(user_sid, ctypes.byref(sid_text)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            return sid_text.value
+        finally:
+            kernel32.LocalFree(sid_text)
+    finally:
+        kernel32.CloseHandle(token)
+
+
+def _restrict_windows_acl(path: str, *, is_directory: bool, user_sid: str) -> None:
+    """Set and verify a protected DACL granting access only to the service SID."""
+    import ctypes
+    from ctypes import wintypes
+
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [
+        wintypes.LPCWSTR, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW.restype = wintypes.BOOL
+    advapi32.GetSecurityDescriptorDacl.argtypes = [
+        ctypes.c_void_p, ctypes.POINTER(wintypes.BOOL),
+        ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(wintypes.BOOL),
+    ]
+    advapi32.GetSecurityDescriptorDacl.restype = wintypes.BOOL
+    advapi32.SetNamedSecurityInfoW.argtypes = [
+        wintypes.LPWSTR, wintypes.DWORD, wintypes.DWORD,
+        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+    ]
+    advapi32.SetNamedSecurityInfoW.restype = wintypes.DWORD
+    advapi32.GetNamedSecurityInfoW.argtypes = [
+        wintypes.LPWSTR, wintypes.DWORD, wintypes.DWORD,
+        ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    advapi32.GetNamedSecurityInfoW.restype = wintypes.DWORD
+    advapi32.GetSecurityDescriptorControl.argtypes = [
+        ctypes.c_void_p, ctypes.POINTER(wintypes.WORD),
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    advapi32.GetSecurityDescriptorControl.restype = wintypes.BOOL
+    advapi32.GetAclInformation.argtypes = [
+        ctypes.c_void_p, ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD
+    ]
+    advapi32.GetAclInformation.restype = wintypes.BOOL
+    advapi32.GetAce.argtypes = [
+        ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p)
+    ]
+    advapi32.GetAce.restype = wintypes.BOOL
+    advapi32.ConvertSidToStringSidW.argtypes = [
+        wintypes.LPVOID, ctypes.POINTER(wintypes.LPWSTR)
+    ]
+    advapi32.ConvertSidToStringSidW.restype = wintypes.BOOL
+    kernel32.LocalFree.argtypes = [wintypes.HLOCAL]
+    kernel32.LocalFree.restype = wintypes.HLOCAL
+    descriptor = ctypes.c_void_p()
+    inheritance = "OICI" if is_directory else ""
+    sddl = f"D:P(A;{inheritance};FA;;;{user_sid})(A;;RC;;;OW)"
+    if not advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+        sddl, 1, ctypes.byref(descriptor), None
+    ):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        dacl_present = wintypes.BOOL()
+        dacl_defaulted = wintypes.BOOL()
+        dacl = ctypes.c_void_p()
+        if not advapi32.GetSecurityDescriptorDacl(
+            descriptor, ctypes.byref(dacl_present), ctypes.byref(dacl),
+            ctypes.byref(dacl_defaulted),
+        ) or not dacl_present.value or not dacl.value:
+            raise RuntimeError("Could not build a private Windows application-data ACL")
+        result = advapi32.SetNamedSecurityInfoW(
+            path, 1, 0x00000004 | 0x80000000, None, None, dacl, None
+        )
+        if result:
+            raise ctypes.WinError(result)
+    finally:
+        kernel32.LocalFree(descriptor)
+
+    owner_rights_sid = "S-1-3-4"
+    expected = {
+        (user_sid, 0x001F01FF, 0x03 if is_directory else 0),
+        (owner_rights_sid, 0x00020000, 0),
+    }
+    owner = ctypes.c_void_p()
+    group = ctypes.c_void_p()
+    actual_dacl = ctypes.c_void_p()
+    sacl = ctypes.c_void_p()
+    security_descriptor = ctypes.c_void_p()
+    result = advapi32.GetNamedSecurityInfoW(
+        path, 1, 0x00000004 | 0x00000001,
+        ctypes.byref(owner), ctypes.byref(group), ctypes.byref(actual_dacl),
+        ctypes.byref(sacl), ctypes.byref(security_descriptor),
+    )
+    if result:
+        raise ctypes.WinError(result)
+    try:
+        control = wintypes.WORD()
+        revision = wintypes.DWORD()
+        if (not advapi32.GetSecurityDescriptorControl(
+                security_descriptor, ctypes.byref(control), ctypes.byref(revision))
+                or not control.value & 0x1000 or not actual_dacl.value):
+            raise RuntimeError("Windows application-data ACL is not protected")
+
+        class AclSizeInformation(ctypes.Structure):
+            _fields_ = [
+                ("AceCount", wintypes.DWORD),
+                ("AclBytesInUse", wintypes.DWORD),
+                ("AclBytesFree", wintypes.DWORD),
+            ]
+
+        acl_info = AclSizeInformation()
+        if not advapi32.GetAclInformation(
+            actual_dacl, ctypes.byref(acl_info), ctypes.sizeof(acl_info), 2
+        ) or acl_info.AceCount != len(expected):
+            raise RuntimeError("Windows application-data ACL contains unexpected permissions")
+        actual = set()
+        for index in range(acl_info.AceCount):
+            ace = ctypes.c_void_p()
+            if not advapi32.GetAce(actual_dacl, index, ctypes.byref(ace)):
+                raise ctypes.WinError(ctypes.get_last_error())
+            address = ace.value
+            header = ctypes.cast(address, ctypes.POINTER(ctypes.c_ubyte * 4)).contents
+            ace_type, ace_flags = int(header[0]), int(header[1])
+            mask = ctypes.cast(address + 4, ctypes.POINTER(wintypes.DWORD)).contents.value
+            sid_text = wintypes.LPWSTR()
+            sid_pointer = ctypes.c_void_p(address + 8)
+            if ace_type != 0 or not advapi32.ConvertSidToStringSidW(
+                sid_pointer, ctypes.byref(sid_text)
+            ):
+                raise RuntimeError("Windows application-data ACL contains an unsupported ACE")
+            try:
+                actual.add((sid_text.value, int(mask), ace_flags))
+            finally:
+                kernel32.LocalFree(sid_text)
+        if actual != expected:
+            raise RuntimeError("Windows application-data ACL does not match the private policy")
+    finally:
+        kernel32.LocalFree(security_descriptor)
+
+
+def _restrict_data_directory() -> None:
+    """Keep databases, snapshots, backups, and signing material private to the app user."""
+    service_uid = os.geteuid() if os.name == "posix" and hasattr(os, "geteuid") else None
+
+    def require_service_owner(info: os.stat_result, label: str) -> None:
+        if service_uid is not None and info.st_uid != service_uid:
+            raise RuntimeError(f"Application data {label} must be owned by the service user")
+
+    def restrict_directory(path: str) -> None:
+        directory_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+        if hasattr(os, "fchmod") and getattr(os, "O_DIRECTORY", 0):
+            fd = os.open(path, directory_flags)
+            try:
+                info = os.fstat(fd)
+                if not stat.S_ISDIR(info.st_mode):
+                    raise RuntimeError("Application data entries must be directories")
+                require_service_owner(info, "directories")
+                os.fchmod(fd, 0o700)
+            finally:
+                os.close(fd)
+        else:
+            if os.path.islink(path):
+                raise RuntimeError("Application data directories must not be symlinks")
+            os.chmod(path, 0o700)
+
+    if os.path.islink(DATA_DIR):
+        raise RuntimeError("Application data directory must not be a symlink")
+    os.makedirs(DATA_DIR, mode=0o700, exist_ok=True)
+    if os.name == "nt":
+        root_info = os.lstat(DATA_DIR)
+        if (not stat.S_ISDIR(root_info.st_mode)
+                or getattr(root_info, "st_file_attributes", 0) & 0x400):
+            raise RuntimeError("Application data directory must not be a Windows reparse point")
+        user_sid = _windows_current_user_sid()
+        _restrict_windows_acl(DATA_DIR, is_directory=True, user_sid=user_sid)
+        entries_seen = 0
+        pending_dirs = [DATA_DIR]
+        while pending_dirs:
+            root = pending_dirs.pop()
+            with os.scandir(root) as entries:
+                for entry in entries:
+                    entries_seen += 1
+                    if entries_seen > MAX_DATA_TREE_ENTRIES:
+                        raise RuntimeError(
+                            "Application data tree exceeds the secure startup scan limit"
+                        )
+                    try:
+                        entry_stat = entry.stat(follow_symlinks=False)
+                    except FileNotFoundError:
+                        continue
+                    if (stat.S_ISLNK(entry_stat.st_mode)
+                            or getattr(entry_stat, "st_file_attributes", 0) & 0x400):
+                        raise RuntimeError(
+                            "Application data must not contain Windows reparse points"
+                        )
+                    if stat.S_ISDIR(entry_stat.st_mode):
+                        _restrict_windows_acl(
+                            entry.path, is_directory=True, user_sid=user_sid
+                        )
+                        pending_dirs.append(entry.path)
+                    elif stat.S_ISREG(entry_stat.st_mode):
+                        _restrict_windows_acl(
+                            entry.path, is_directory=False, user_sid=user_sid
+                        )
+                    else:
+                        raise RuntimeError(
+                            "Application data must contain only regular files and directories"
+                        )
+        return
+    restrict_directory(DATA_DIR)
+    try:
+        if nested_mount_points(DATA_DIR):
+            raise RuntimeError("Application data tree must not contain nested mount points")
+    except OSError as exc:
+        raise RuntimeError("Could not inspect application data mount points") from exc
+    if (os.open in getattr(os, "supports_dir_fd", set())
+            and hasattr(os, "O_DIRECTORY") and hasattr(os, "O_NOFOLLOW")):
+        directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+        root_fd = os.open(DATA_DIR, directory_flags)
+        entries_seen = 0
+        pending = [()]
+        try:
+            os.fchmod(root_fd, 0o700)
+            while pending:
+                components = pending.pop()
+                current_fd = os.dup(root_fd)
+                try:
+                    for component in components:
+                        next_fd = os.open(component, directory_flags, dir_fd=current_fd)
+                        os.close(current_fd)
+                        current_fd = next_fd
+                    with os.scandir(current_fd) as entries:
+                        for entry in entries:
+                            entries_seen += 1
+                            if entries_seen > MAX_DATA_TREE_ENTRIES:
+                                raise RuntimeError(
+                                    "Application data tree exceeds the secure startup scan limit"
+                                )
+                            try:
+                                entry_stat = entry.stat(follow_symlinks=False)
+                            except FileNotFoundError:
+                                continue
+                            if stat.S_ISLNK(entry_stat.st_mode):
+                                continue
+                            if stat.S_ISDIR(entry_stat.st_mode):
+                                require_service_owner(entry_stat, "directories")
+                                child_fd = None
+                                try:
+                                    child_fd = os.open(
+                                        entry.name, directory_flags, dir_fd=current_fd
+                                    )
+                                    require_service_owner(os.fstat(child_fd), "directories")
+                                    os.fchmod(child_fd, 0o700)
+                                    pending.append(components + (entry.name,))
+                                except FileNotFoundError:
+                                    continue
+                                finally:
+                                    if child_fd is not None:
+                                        os.close(child_fd)
+                            elif stat.S_ISREG(entry_stat.st_mode):
+                                file_fd = None
+                                try:
+                                    flags = (os.O_RDONLY | os.O_NOFOLLOW
+                                             | getattr(os, "O_NONBLOCK", 0))
+                                    file_fd = os.open(entry.name, flags, dir_fd=current_fd)
+                                    opened_stat = os.fstat(file_fd)
+                                    if stat.S_ISREG(opened_stat.st_mode):
+                                        require_service_owner(opened_stat, "files")
+                                        if opened_stat.st_nlink > 1:
+                                            raise RuntimeError(
+                                                "Application data must not contain hard-linked files"
+                                            )
+                                        os.fchmod(file_fd, 0o600)
+                                except FileNotFoundError:
+                                    continue
+                                except OSError as exc:
+                                    if exc.errno in (errno.ELOOP, errno.ENXIO):
+                                        continue
+                                    raise
+                                finally:
+                                    if file_fd is not None:
+                                        os.close(file_fd)
+                finally:
+                    os.close(current_fd)
+        finally:
+            os.close(root_fd)
+    else:
+        # Platforms without directory-relative open support still get a hard
+        # entry budget; failure to finish leaves startup rejected rather than
+        # quietly leaving an unbounded private-data tree partially restricted.
+        entries_seen = 0
+        pending_dirs = [DATA_DIR]
+        while pending_dirs:
+            root = pending_dirs.pop()
+            with os.scandir(root) as entries:
+                for entry in entries:
+                    entries_seen += 1
+                    if entries_seen > MAX_DATA_TREE_ENTRIES:
+                        raise RuntimeError(
+                            "Application data tree exceeds the secure startup scan limit"
+                        )
+                    try:
+                        entry_stat = entry.stat(follow_symlinks=False)
+                    except FileNotFoundError:
+                        continue
+                    if stat.S_ISLNK(entry_stat.st_mode):
+                        continue
+                    if stat.S_ISDIR(entry_stat.st_mode):
+                        require_service_owner(entry_stat, "directories")
+                        path = entry.path
+                        restrict_directory(path)
+                        pending_dirs.append(path)
+                        continue
+                    if not stat.S_ISREG(entry_stat.st_mode):
+                        continue
+                    file_fd = None
+                    try:
+                        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+                        file_fd = os.open(entry.path, flags)
+                        opened_stat = os.fstat(file_fd)
+                        if stat.S_ISREG(opened_stat.st_mode):
+                            require_service_owner(opened_stat, "files")
+                            if opened_stat.st_nlink > 1:
+                                raise RuntimeError(
+                                    "Application data must not contain hard-linked files"
+                                )
+                            os.fchmod(file_fd, 0o600)
+                    except FileNotFoundError:
+                        continue
+                    except OSError as exc:
+                        if exc.errno in (errno.ELOOP, errno.ENXIO):
+                            continue
+                        raise
+                    finally:
+                        if file_fd is not None:
+                            os.close(file_fd)
+
+
+_restrict_data_directory()
+
+
+def _read_json_backup(path: str) -> Any:
+    if os.path.islink(path):
+        raise ValueError("Project JSON backup must not be a symlink")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise ValueError("Project JSON backup must not be a symlink") from exc
+        raise
+    with os.fdopen(fd, "rb") as backup_file:
+        backup_stat = os.fstat(backup_file.fileno())
+        if not stat.S_ISREG(backup_stat.st_mode):
+            raise ValueError("Project JSON backup must be a regular file")
+        if backup_stat.st_nlink > 1:
+            raise ValueError("Project JSON backup must not be hard-linked")
+        raw = backup_file.read(MAX_JSON_BACKUP_BYTES + 1)
+    if len(raw) > MAX_JSON_BACKUP_BYTES:
+        raise ValueError("Project JSON backup exceeds the configured size limit")
+    return json.loads(raw.decode("utf-8"))
+def _load_signing_secret() -> bytes:
+    configured = os.getenv("AISDO_SIGNING_SECRET", "").strip()
+    if configured:
+        if len(configured.encode("utf-8")) < 32:
+            raise RuntimeError("AISDO_SIGNING_SECRET must contain at least 32 bytes")
+        return configured.encode("utf-8")
+
+    os.makedirs(DATA_DIR, exist_ok=True)
+    secret_path = os.path.join(DATA_DIR, ".aisdo_signing_secret")
+
+    def read_existing_secret() -> bytes:
+        if os.path.islink(secret_path):
+            raise RuntimeError("Stored AISDO signing secret must not be a symlink")
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        try:
+            fd = os.open(secret_path, flags)
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                raise RuntimeError("Stored AISDO signing secret must not be a symlink") from exc
+            raise
+        with os.fdopen(fd, "rb") as secret_file:
+            file_stat = os.fstat(secret_file.fileno())
+            if not stat.S_ISREG(file_stat.st_mode):
+                raise RuntimeError("Stored AISDO signing secret must be a regular file")
+            if os.name == "posix" and (
+                file_stat.st_uid != os.geteuid() or file_stat.st_nlink != 1
+            ):
+                raise RuntimeError(
+                    "Stored AISDO signing secret must be owned by the service user and have one link"
+                )
+            secret = secret_file.read(4097)
+            if os.name == "posix":
+                try:
+                    os.fchmod(secret_file.fileno(), 0o600)
+                except OSError as exc:
+                    raise RuntimeError("Could not restrict stored AISDO signing secret permissions") from exc
+                file_stat = os.fstat(secret_file.fileno())
+                if file_stat.st_mode & 0o077:
+                    raise RuntimeError("Stored AISDO signing secret permissions are not private")
+        if len(secret) > 4096:
+            raise RuntimeError("Stored AISDO signing secret is too large")
+        if len(secret) < 32:
+            raise RuntimeError("Stored AISDO signing secret is invalid; configure AISDO_SIGNING_SECRET")
+        return secret
+
+    try:
+        return read_existing_secret()
+    except FileNotFoundError:
+        secret = secrets.token_bytes(32)
+        try:
+            fd = os.open(secret_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "wb") as secret_file:
+                secret_file.write(secret)
+        except FileExistsError:
+            return read_existing_secret()
+        return secret
+
+
+SIGNING_SECRET = _load_signing_secret()
 
 
 class ProjectStorage:
@@ -19,23 +521,76 @@ class ProjectStorage:
     def __init__(self, db_path: str = SQLITE_DB_PATH, json_path: str = JSON_BACKUP_PATH):
         self.db_path = db_path
         self.json_path = json_path
+        self._audit_pending_lock = threading.Lock()
+        self._audit_pending: Dict[str, List[Dict[str, Any]]] = {}
         os.makedirs(os.path.dirname(self.db_path), exist_ok=True)
         self._verify_and_repair_db()
         self._init_db()
         self._migrate_from_json_if_needed()
 
+    @staticmethod
+    def _validate_sqlite_files(db_path: str) -> None:
+        """Reject symlinked, special, or shared SQLite database/sidecar files."""
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        for path in (db_path, db_path + "-wal", db_path + "-shm"):
+            try:
+                path_stat = os.lstat(path)
+            except FileNotFoundError:
+                continue
+            if stat.S_ISLNK(path_stat.st_mode):
+                raise RuntimeError("SQLite files must not be symlinks")
+            if not stat.S_ISREG(path_stat.st_mode):
+                raise RuntimeError("SQLite database and sidecars must be regular files")
+            if path_stat.st_nlink > 1:
+                raise RuntimeError("SQLite database and sidecars must not be hard-linked")
+            try:
+                fd = os.open(path, flags)
+            except FileNotFoundError:
+                continue
+            except OSError as exc:
+                if exc.errno == errno.ELOOP:
+                    raise RuntimeError("SQLite files must not be symlinks") from exc
+                raise
+            try:
+                file_stat = os.fstat(fd)
+                if not stat.S_ISREG(file_stat.st_mode):
+                    raise RuntimeError("SQLite database and sidecars must be regular files")
+                if file_stat.st_nlink > 1:
+                    raise RuntimeError("SQLite database and sidecars must not be hard-linked")
+            finally:
+                os.close(fd)
+
+    @staticmethod
+    def _is_sqlite_corruption_error(exc: BaseException) -> bool:
+        """Return true only for SQLite errors that establish file corruption.
+
+        Operational errors such as SQLITE_BUSY, SQLITE_IOERR, or permission
+        failures must never trigger quarantine: moving a healthy live database
+        in response to a transient failure can discard committed WAL data.
+        """
+        code = getattr(exc, "sqlite_errorcode", None)
+        if not isinstance(code, int):
+            return False
+        primary_code = code & 0xFF
+        return primary_code in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB)
+
     def _verify_and_repair_db(self):
         """Self-healing SQLite engine: Validates database page integrity and restores from projects.json if corrupted."""
+        self._validate_sqlite_files(self.db_path)
         if not os.path.exists(self.db_path):
             return
+        conn = None
         try:
             conn = sqlite3.connect(self.db_path, timeout=5.0)
             res = conn.execute("PRAGMA quick_check;").fetchone()
-            conn.close()
             if res and res[0] == "ok":
                 return
-        except Exception:
-            pass
+        except sqlite3.DatabaseError as exc:
+            if not self._is_sqlite_corruption_error(exc):
+                raise
+        finally:
+            if conn is not None:
+                conn.close()
 
         import shutil, time
         ts = int(time.time())
@@ -48,29 +603,43 @@ class ProjectStorage:
                     os.remove(wal_f)
             print(f"[Storage] Corrupted SQLite DB detected and quarantined to {corrupt_backup}. Rebuilt cleanly from JSON.")
         except Exception as e:
-            print(f"[Storage] Repair warning: {e}")
+            print(f"[Storage] Repair warning ({type(e).__name__})")
 
     def _get_conn(self) -> sqlite3.Connection:
+        conn = None
         try:
-            conn = sqlite3.connect(self.db_path, timeout=30.0)
+            self._validate_sqlite_files(self.db_path)
+            conn = sqlite3.connect(self.db_path, timeout=30.0, factory=_ClosingConnection)
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA journal_mode=WAL;")
             conn.execute("PRAGMA synchronous=NORMAL;")
             conn.execute("PRAGMA foreign_keys=ON;")
             return conn
         except (sqlite3.DatabaseError, sqlite3.OperationalError) as e:
-            print(f"[Storage] Runtime SQLite error caught ({e}). Triggering self-healing repair...")
+            if conn is not None:
+                conn.close()
+            if not self._is_sqlite_corruption_error(e):
+                raise
+            print(f"[Storage] Runtime SQLite error ({type(e).__name__}); triggering self-healing repair")
             self._verify_and_repair_db()
             # Direct reconnect without recursing endlessly
-            conn = sqlite3.connect(self.db_path, timeout=30.0)
-            conn.row_factory = sqlite3.Row
-            conn.execute("PRAGMA journal_mode=WAL;")
-            conn.execute("PRAGMA synchronous=NORMAL;")
-            conn.execute("PRAGMA foreign_keys=ON;")
-            return conn
+            self._validate_sqlite_files(self.db_path)
+            conn = sqlite3.connect(self.db_path, timeout=30.0, factory=_ClosingConnection)
+            try:
+                conn.row_factory = sqlite3.Row
+                conn.execute("PRAGMA journal_mode=WAL;")
+                conn.execute("PRAGMA synchronous=NORMAL;")
+                conn.execute("PRAGMA foreign_keys=ON;")
+                return conn
+            except BaseException:
+                conn.close()
+                raise
 
     def _init_db(self):
         with self._get_conn() as conn:
+            audit_heads_table_existed = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'audit_chain_heads'"
+            ).fetchone() is not None
             conn.executescript("""
                 CREATE TABLE IF NOT EXISTS projects (
                     id TEXT PRIMARY KEY,
@@ -81,6 +650,16 @@ class ProjectStorage:
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL,
                     payload_json TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS project_id_reservations (
+                    id TEXT PRIMARY KEY,
+                    reserved_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS deleted_projects (
+                    id TEXT PRIMARY KEY,
+                    deleted_at TEXT NOT NULL
                 );
 
                 CREATE TABLE IF NOT EXISTS wbs_tasks (
@@ -108,6 +687,35 @@ class ProjectStorage:
                     details TEXT NOT NULL,
                     prev_hash TEXT NOT NULL,
                     entry_hash TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS audit_chain_heads (
+                    project_id TEXT PRIMARY KEY,
+                    head_seq INTEGER NOT NULL,
+                    head_hash TEXT NOT NULL,
+                    head_mac TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS consumed_totp_counters (
+                    secret_id BLOB PRIMARY KEY,
+                    counter INTEGER NOT NULL,
+                    consumed_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS auth_rate_limits (
+                    scope TEXT NOT NULL,
+                    identity_hash TEXT NOT NULL,
+                    failures INTEGER NOT NULL,
+                    blocked_until REAL NOT NULL,
+                    updated_at REAL NOT NULL,
+                    PRIMARY KEY (scope, identity_hash)
+                );
+
+                CREATE TABLE IF NOT EXISTS auth_sessions (
+                    token_hash TEXT PRIMARY KEY,
+                    expires_at REAL NOT NULL,
+                    created_at REAL NOT NULL,
+                    auth_epoch TEXT NOT NULL DEFAULT ''
                 );
 
                 CREATE INDEX IF NOT EXISTS idx_audit_project ON audit_logs(project_id, seq_id);
@@ -234,6 +842,47 @@ class ProjectStorage:
                     VALUES (new.id, new.bank_id, new.title, new.content, new.tags);
                 END;
             """)
+            # A worker may finish after deletion on another request/process.
+            # Keep its late writes from recreating project data or changing the
+            # scope of a row into a deleted project. Global memory remains valid.
+            for table, column in [("projects", "id"), *(
+                (table, "project_id") for table in PROJECT_SCOPED_TABLES
+            )]:
+                for operation in ("INSERT", "UPDATE"):
+                    conn.execute(
+                        f"CREATE TRIGGER IF NOT EXISTS reject_deleted_{table}_{operation.lower()} "
+                        f"BEFORE {operation} ON {table} "
+                        f"WHEN EXISTS (SELECT 1 FROM deleted_projects WHERE id = NEW.{column}) "
+                        "BEGIN SELECT RAISE(ABORT, 'Project has been deleted'); END"
+                    )
+            # Backfill exactly once when upgrading a database that predates the
+            # anchor table. Never recreate a missing anchor on later startups:
+            # that would bless a truncated or rewritten audit history.
+            if not audit_heads_table_existed:
+                project_ids = [r[0] for r in conn.execute("SELECT id FROM projects").fetchall()]
+                for project_id in project_ids:
+                    legacy_rows = conn.execute(
+                        "SELECT seq_id, timestamp, actor, action, details, prev_hash, entry_hash "
+                        "FROM audit_logs WHERE project_id = ? ORDER BY seq_id ASC",
+                        (project_id,),
+                    ).fetchall()
+                    previous_hash = "0" * 64
+                    for row in legacy_rows:
+                        expected_hash = self.compute_audit_hash(
+                            previous_hash, project_id, row["timestamp"], row["actor"],
+                            row["action"], row["details"],
+                        )
+                        if row["prev_hash"] != previous_hash or row["entry_hash"] != expected_hash:
+                            raise RuntimeError(
+                                f"Cannot establish an audit anchor for project {project_id}: legacy chain is invalid"
+                            )
+                        previous_hash = row["entry_hash"]
+                    head_seq = int(legacy_rows[-1]["seq_id"]) if legacy_rows else 0
+                    head_hash = previous_hash
+                    conn.execute(
+                        "INSERT INTO audit_chain_heads (project_id, head_seq, head_hash, head_mac) VALUES (?, ?, ?, ?)",
+                        (project_id, head_seq, head_hash, self._audit_head_mac(project_id, head_seq, head_hash)),
+                    )
             try:
                 conn.execute("ALTER TABLE wbs_tasks ADD COLUMN sprint_version TEXT NOT NULL DEFAULT 'v1.0'")
             except sqlite3.OperationalError:
@@ -243,6 +892,7 @@ class ProjectStorage:
             except sqlite3.OperationalError:
                 pass
             for col_ddl in (
+                "ALTER TABLE auth_sessions ADD COLUMN auth_epoch TEXT NOT NULL DEFAULT ''",
                 "ALTER TABLE wbs_tasks ADD COLUMN source_file TEXT NOT NULL DEFAULT ''",
                 "ALTER TABLE wbs_tasks ADD COLUMN test_file TEXT NOT NULL DEFAULT ''",
                 "ALTER TABLE wbs_tasks ADD COLUMN loc INTEGER NOT NULL DEFAULT 0",
@@ -265,11 +915,104 @@ class ProjectStorage:
         return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
     @staticmethod
-    def generate_gate_hmac(project_id: str, gate_key: str, stage_content: str, approver: str, timestamp: str) -> str:
+    def _audit_head_mac(project_id: str, head_seq: int, head_hash: str) -> str:
+        message = f"{project_id}|{head_seq}|{head_hash}".encode("utf-8")
+        return hmac.new(SIGNING_SECRET, message, hashlib.sha256).hexdigest()
+
+    @staticmethod
+    def generate_gate_hmac(
+        project_id: str,
+        gate_key: str,
+        stage_content: str,
+        approver: str,
+        timestamp: str,
+        decision: str,
+        comment: str = ""
+    ) -> str:
         content_hash = hashlib.sha256((stage_content or "").encode("utf-8")).hexdigest()[:16]
-        msg = f"{project_id}:{gate_key}:{content_hash}:{approver}:{timestamp}".encode("utf-8")
-        digest = hmac.new(SIGNING_SECRET, msg, hashlib.sha256).hexdigest()[:20].upper()
+        msg = f"{project_id}:{gate_key}:{content_hash}:{approver}:{timestamp}:{decision}:{comment}".encode("utf-8")
+        digest = hmac.new(SIGNING_SECRET, msg, hashlib.sha256).hexdigest().upper()
         return f"SIG-HMAC-{gate_key.upper()}-{digest}"
+
+    def verify_gate_approval(self, project_id: str, project: Dict[str, Any], gate_key: str) -> bool:
+        """Verify the current durable approval and audit proof from one read snapshot."""
+        try:
+            expected_stage = {"gate_1": "2", "gate_2": "3", "gate_3": "7"}.get(gate_key)
+            if expected_stage is None or project.get("id") != project_id:
+                return False
+            with self._get_conn() as conn:
+                conn.execute("BEGIN")
+                stored = conn.execute(
+                    "SELECT payload_json FROM projects WHERE id = ?", (project_id,),
+                ).fetchone()
+                if stored is None or project.get("_storage_revision") != hashlib.sha256(
+                    stored["payload_json"].encode("utf-8")
+                ).hexdigest():
+                    return False
+                durable = json.loads(stored["payload_json"])
+                rows = conn.execute(
+                    "SELECT seq_id, timestamp, actor, action, details, prev_hash, entry_hash "
+                    "FROM audit_logs WHERE project_id = ? ORDER BY seq_id ASC", (project_id,),
+                ).fetchall()
+                anchor = conn.execute(
+                    "SELECT head_seq, head_hash, head_mac FROM audit_chain_heads WHERE project_id = ?",
+                    (project_id,),
+                ).fetchone()
+
+            workflow = durable.get("workflow", {})
+            gates = workflow.get("gates", {})
+            gate = gates.get(gate_key)
+            if not isinstance(gate, dict) or gate.get("status") != "APPROVED":
+                return False
+            if project.get("workflow", {}).get("gates", {}).get(gate_key) != gate:
+                return False
+            signature = gate.get("signature_ref")
+            approver = gate.get("approver_id")
+            timestamp = gate.get("decided_at")
+            if not all(isinstance(value, str) and value for value in (signature, approver, timestamp)):
+                return False
+            if not re.fullmatch(
+                rf"SIG-HMAC-{re.escape(gate_key.upper())}-[0-9A-F]{{64}}", signature
+            ):
+                return False
+
+            stage_id = str(gate.get("stage_id", ""))
+            if stage_id != expected_stage:
+                return False
+            stages = durable.get("stages", {})
+            stage = (stages.get(stage_id) or stages.get(stage_id.zfill(2))
+                     or stages.get(stage_id.lstrip("0")) or {})
+            supplied_stages = project.get("stages", {})
+            supplied_stage = (supplied_stages.get(stage_id) or supplied_stages.get(stage_id.zfill(2))
+                              or supplied_stages.get(stage_id.lstrip("0")) or {})
+            if (stage.get("status") != "COMPLETED" or stage.get("needs_execution")
+                    or any(supplied_stage.get(field) != stage.get(field)
+                           for field in ("content", "status", "needs_execution"))):
+                return False
+            stage_content = stage.get("content", "")
+            stored_comment = gate.get("comment", "")
+            if not isinstance(stage_content, str) or not isinstance(stored_comment, str):
+                return False
+
+            # Empty approval comments are displayed as a generated sentence in
+            # the project payload, while the signed value remains empty.
+            comment_candidates = {stored_comment, ""}
+            if not any(hmac.compare_digest(
+                signature,
+                self.generate_gate_hmac(
+                    project_id, gate_key, stage_content, approver, timestamp,
+                    "APPROVED", candidate,
+                ),
+            ) for candidate in comment_candidates):
+                return False
+
+            if not self._verify_audit_chain_state(rows, anchor, project_id).get("valid"):
+                return False
+
+            marker = f"[{signature}]"
+            return any(row["action"] == "GATE_APPROVED" and marker in row["details"] for row in rows)
+        except Exception:
+            return False
 
     def _migrate_from_json_if_needed(self):
         with self._get_conn() as conn:
@@ -281,63 +1024,151 @@ class ProjectStorage:
             try:
                 from app.seed_data import get_enterprise_seed
                 seed = get_enterprise_seed()
-                with open(self.json_path, "w", encoding="utf-8") as f:
-                    json.dump(seed, f, ensure_ascii=False, indent=2)
+                self._write_json_snapshot(seed)
             except Exception:
                 return
 
         try:
-            with open(self.json_path, "r", encoding="utf-8") as f:
-                raw_data = json.load(f)
+            raw_data = _read_json_backup(self.json_path)
+            if not isinstance(raw_data, dict):
+                raise ValueError("Project JSON backup must contain an object")
             for pid, proj in raw_data.items():
                 self.save_project(proj, sync_json=False)
         except Exception as e:
-            print(f"[Storage] Migration warning: {e}")
+            print(f"[Storage] Migration warning ({type(e).__name__})")
 
-    def _sync_audit_chain(self, conn: sqlite3.Connection, project_id: str, audit_entries: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    def append_audit_event(self, project: Dict[str, Any], entry: Dict[str, Any]) -> None:
+        """Register a trusted application event for the next project save."""
+        project_id = project.get("id")
+        if not isinstance(project_id, str) or not project_id or not isinstance(entry, dict):
+            raise ValueError("Invalid audit event")
+        with self._audit_pending_lock:
+            self._audit_pending.setdefault(project_id, []).append(entry)
+        project.setdefault("audit_log", []).append(entry)
+
+    def _audit_pending_snapshot(self, project_id: str, entries: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        entry_ids = {id(entry) for entry in entries}
+        with self._audit_pending_lock:
+            return [entry for entry in self._audit_pending.get(project_id, []) if id(entry) in entry_ids]
+
+    def _audit_pending_committed(self, project_id: str, committed: List[Dict[str, Any]]) -> None:
+        if not committed:
+            return
+        with self._audit_pending_lock:
+            pending = self._audit_pending.get(project_id, [])
+            committed_ids = {id(entry) for entry in committed}
+            remaining = [entry for entry in pending if id(entry) not in committed_ids]
+            if remaining:
+                self._audit_pending[project_id] = remaining
+            else:
+                self._audit_pending.pop(project_id, None)
+
+    def _sync_audit_chain(self, conn: sqlite3.Connection, project_id: str, audit_entries: List[Dict[str, Any]], trusted_entries: Optional[List[Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
         """Ensures all audit entries for a project are persisted in audit_logs with cryptographic hash chaining."""
         existing_rows = conn.execute(
-            "SELECT timestamp, actor, action, details, prev_hash, entry_hash FROM audit_logs WHERE project_id = ? ORDER BY seq_id ASC",
+            "SELECT seq_id, timestamp, actor, action, details, prev_hash, entry_hash FROM audit_logs WHERE project_id = ? ORDER BY seq_id ASC",
             (project_id,)
         ).fetchall()
 
         existing_count = len(existing_rows)
+        anchor = conn.execute(
+            "SELECT head_seq, head_hash, head_mac FROM audit_chain_heads WHERE project_id = ?",
+            (project_id,),
+        ).fetchone()
+        project_exists = conn.execute(
+            "SELECT 1 FROM projects WHERE id = ?", (project_id,)
+        ).fetchone() is not None
+        if project_exists and anchor is None:
+            raise ValueError("Refusing to modify a project with a missing audit head anchor")
+        if existing_count:
+            verification = self._verify_audit_chain_state(existing_rows, anchor, project_id)
+            if not verification["valid"]:
+                raise ValueError("Refusing to modify an invalid audit chain")
+        elif anchor is not None:
+            verification = self._verify_audit_chain_state(existing_rows, anchor, project_id)
+            if not verification["valid"]:
+                raise ValueError("Refusing to modify an invalid audit head anchor")
+
+        # Persisted rows are authoritative. A caller cannot create signed audit
+        # entries by editing the project's serialized audit_log payload.
+        if project_exists or existing_count or anchor is not None:
+            audit_entries = list(trusted_entries or [])
+        elif trusted_entries:
+            audit_entries = list(audit_entries) + list(trusted_entries)
+
         last_hash = existing_rows[-1]["entry_hash"] if existing_rows else "0" * 64
 
-        enriched_entries: List[Dict[str, Any]] = []
-        for idx, entry in enumerate(audit_entries):
+        enriched_entries: List[Dict[str, Any]] = [{
+            "timestamp": row["timestamp"],
+            "actor": row["actor"],
+            "action": row["action"],
+            "details": row["details"],
+            "prev_hash": row["prev_hash"],
+            "entry_hash": row["entry_hash"],
+        } for row in existing_rows]
+        for entry in audit_entries:
             ts = entry.get("timestamp") or datetime.now().isoformat()
             actor = entry.get("actor", "System")
             action = entry.get("action", "EVENT")
             details = entry.get("details", "")
 
-            if idx < existing_count:
-                row = existing_rows[idx]
-                enriched_entries.append({
-                    "timestamp": row["timestamp"],
-                    "actor": row["actor"],
-                    "action": row["action"],
-                    "details": row["details"],
-                    "prev_hash": row["prev_hash"],
-                    "entry_hash": row["entry_hash"]
-                })
-            else:
-                entry_hash = self.compute_audit_hash(last_hash, project_id, ts, actor, action, details)
-                conn.execute(
-                    "INSERT INTO audit_logs (project_id, timestamp, actor, action, details, prev_hash, entry_hash) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                    (project_id, ts, actor, action, details, last_hash, entry_hash)
-                )
-                enriched_entries.append({
-                    "timestamp": ts,
-                    "actor": actor,
-                    "action": action,
-                    "details": details,
-                    "prev_hash": last_hash,
-                    "entry_hash": entry_hash
-                })
-                last_hash = entry_hash
+            entry_hash = self.compute_audit_hash(last_hash, project_id, ts, actor, action, details)
+            conn.execute(
+                "INSERT INTO audit_logs (project_id, timestamp, actor, action, details, prev_hash, entry_hash) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (project_id, ts, actor, action, details, last_hash, entry_hash)
+            )
+            enriched_entries.append({
+                "timestamp": ts,
+                "actor": actor,
+                "action": action,
+                "details": details,
+                "prev_hash": last_hash,
+                "entry_hash": entry_hash
+            })
+            last_hash = entry_hash
+
+        tail = conn.execute(
+            "SELECT seq_id, entry_hash FROM audit_logs WHERE project_id = ? ORDER BY seq_id DESC LIMIT 1",
+            (project_id,),
+        ).fetchone()
+        head_seq = int(tail["seq_id"]) if tail else 0
+        head_hash = tail["entry_hash"] if tail else "0" * 64
+        conn.execute(
+            "INSERT INTO audit_chain_heads (project_id, head_seq, head_hash, head_mac) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(project_id) DO UPDATE SET head_seq=excluded.head_seq, head_hash=excluded.head_hash, head_mac=excluded.head_mac",
+            (project_id, head_seq, head_hash, self._audit_head_mac(project_id, head_seq, head_hash)),
+        )
 
         return enriched_entries
+
+    def _verify_audit_chain_state(self, rows, anchor, project_id: str) -> Dict[str, Any]:
+        """Verify an audit chain against its stored HMAC anchor inside the caller's transaction."""
+        if anchor is None:
+            return {"valid": False, "reason": "audit_head_anchor_missing"}
+
+        previous_hash = "0" * 64
+        for row in rows:
+            expected = self.compute_audit_hash(
+                previous_hash, project_id, row["timestamp"], row["actor"],
+                row["action"], row["details"],
+            )
+            if row["prev_hash"] != previous_hash or row["entry_hash"] != expected:
+                return {
+                    "valid": False,
+                    "entries_checked": len(rows),
+                    "tampered_seq_id": row["seq_id"],
+                    "reason": "audit_entry_hash_mismatch",
+                }
+            previous_hash = row["entry_hash"]
+
+        head_seq = int(anchor["head_seq"])
+        actual_seq = int(rows[-1]["seq_id"]) if rows else 0
+        expected_mac = self._audit_head_mac(project_id, head_seq, anchor["head_hash"])
+        if not hmac.compare_digest(anchor["head_mac"], expected_mac):
+            return {"valid": False, "reason": "audit_head_anchor_invalid"}
+        if actual_seq != head_seq or previous_hash != anchor["head_hash"]:
+            return {"valid": False, "reason": "audit_log_truncated_or_head_mismatch"}
+        return {"valid": True, "entries_checked": len(rows), "head_hash": previous_hash}
 
     def verify_audit_chain(self, project_id: str) -> Dict[str, Any]:
         with self._get_conn() as conn:
@@ -345,27 +1176,15 @@ class ProjectStorage:
                 "SELECT seq_id, timestamp, actor, action, details, prev_hash, entry_hash FROM audit_logs WHERE project_id = ? ORDER BY seq_id ASC",
                 (project_id,)
             ).fetchall()
+            anchor = conn.execute(
+                "SELECT head_seq, head_hash, head_mac FROM audit_chain_heads WHERE project_id = ?",
+                (project_id,),
+            ).fetchone()
 
-        prev_hash = "0" * 64
-        for r in rows:
-            expected = self.compute_audit_hash(
-                prev_hash, project_id, r["timestamp"], r["actor"], r["action"], r["details"]
-            )
-            if r["prev_hash"] != prev_hash or r["entry_hash"] != expected:
-                return {
-                    "valid": False,
-                    "entries_checked": len(rows),
-                    "tampered_seq_id": r["seq_id"],
-                    "head_hash": r["entry_hash"]
-                }
-            prev_hash = r["entry_hash"]
-
-        return {
-            "valid": True,
-            "entries_checked": len(rows),
-            "head_hash": prev_hash,
-            "storage_engine": "SQLite WAL + SHA-256 Hash Chain"
-        }
+        result = self._verify_audit_chain_state(rows, anchor, project_id)
+        if result["valid"]:
+            result["storage_engine"] = "SQLite WAL + SHA-256 Hash Chain with HMAC-Anchored Head"
+        return result
 
     def save_wbs_tasks(self, project_id: str, tasks: List[Dict[str, Any]], sprint_version: str = "v1.0"):
         now_iso = datetime.now().isoformat()
@@ -416,10 +1235,19 @@ class ProjectStorage:
                     now_iso
                 ))
 
-    def upsert_single_wbs_task(self, project_id: str, task: Dict[str, Any]) -> Dict[str, Any]:
+    def upsert_single_wbs_task(self, project_id: str, task: Dict[str, Any], *, _conn=None) -> Dict[str, Any]:
         now_iso = datetime.now().isoformat()
         tdd_wf = str(task.get("tdd_workflow") or "two_agent").lower()
-        with self._get_conn() as conn:
+        with (nullcontext(_conn) if _conn is not None else self._get_conn()) as conn:
+            if "_expected_updated_at" in task:
+                if _conn is None:
+                    conn.execute("BEGIN IMMEDIATE")
+                current = conn.execute(
+                    "SELECT updated_at FROM wbs_tasks WHERE project_id = ? AND task_id = ?",
+                    (project_id, task["task_id"]),
+                ).fetchone()
+                if current is None or current["updated_at"] != task["_expected_updated_at"]:
+                    raise ProjectRevisionConflict("Task changed during execution; reload before retrying")
             conn.execute("""
                 INSERT INTO wbs_tasks (
                     project_id, task_id, title, module_name, assignee, priority, points,
@@ -470,10 +1298,16 @@ class ProjectStorage:
                 tdd_wf,
                 now_iso
             ))
-        return self.get_single_wbs_task(project_id, task["task_id"]) or task
+            if task.get("_clear_verification"):
+                conn.execute(
+                    "UPDATE wbs_tasks SET source_file = '', test_file = '', loc = 0, git_commit = '' "
+                    "WHERE project_id = ? AND task_id = ?", (project_id, task["task_id"]),
+                )
+            result = self.get_single_wbs_task(project_id, task["task_id"], _conn=conn)
+        return result or task
 
-    def get_single_wbs_task(self, project_id: str, task_id: str) -> Optional[Dict[str, Any]]:
-        with self._get_conn() as conn:
+    def get_single_wbs_task(self, project_id: str, task_id: str, *, _conn=None) -> Optional[Dict[str, Any]]:
+        with (nullcontext(_conn) if _conn is not None else self._get_conn()) as conn:
             row = conn.execute(
                 "SELECT task_id, title, module_name, assignee, priority, points, description, acceptance_criteria, status, sprint_version, action_type, depends_on, source_file, test_file, loc, git_commit, subsystem_id, epic_id, tdd_workflow, updated_at FROM wbs_tasks WHERE project_id = ? AND task_id = ?",
                 (project_id, task_id)
@@ -499,9 +1333,9 @@ class ProjectStorage:
             ).fetchall()
             return [dict(r) for r in rows]
 
-    def save_subsystems(self, project_id: str, subsystems: List[Dict[str, Any]]):
+    def save_subsystems(self, project_id: str, subsystems: List[Dict[str, Any]], *, _conn=None):
         now_iso = datetime.now().isoformat()
-        with self._get_conn() as conn:
+        with (nullcontext(_conn) if _conn is not None else self._get_conn()) as conn:
             for s in subsystems:
                 conn.execute("""
                     INSERT INTO subsystems (project_id, subsystem_id, name, prefix, description, lead_agent, status, updated_at)
@@ -539,9 +1373,9 @@ class ProjectStorage:
             ).fetchall()
             return [dict(r) for r in rows]
 
-    def save_contracts(self, project_id: str, contracts: List[Dict[str, Any]]):
+    def save_contracts(self, project_id: str, contracts: List[Dict[str, Any]], *, _conn=None):
         now_iso = datetime.now().isoformat()
-        with self._get_conn() as conn:
+        with (nullcontext(_conn) if _conn is not None else self._get_conn()) as conn:
             for c in contracts:
                 schema_str = json.dumps(c.get("schema", {}), ensure_ascii=False) if isinstance(c.get("schema"), dict) else str(c.get("schema_json") or "{}")
                 conn.execute("""
@@ -818,6 +1652,7 @@ class ProjectStorage:
             for r in rows:
                 try:
                     result[r["id"]] = json.loads(r["payload_json"])
+                    result[r["id"]]["_storage_revision"] = hashlib.sha256(r["payload_json"].encode("utf-8")).hexdigest()
                 except Exception:
                     pass
             return result
@@ -828,12 +1663,28 @@ class ProjectStorage:
         self._write_json_snapshot(data)
 
     def _write_json_snapshot(self, data: Optional[Dict[str, Any]] = None):
+        temp_path = ""
         try:
             all_data = data if data is not None else self.load_all()
-            with open(self.json_path, "w", encoding="utf-8") as f:
+            parent = os.path.dirname(os.path.abspath(self.json_path))
+            os.makedirs(parent, exist_ok=True)
+            fd, temp_path = tempfile.mkstemp(prefix=".projects-json.", dir=parent)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
                 json.dump(all_data, f, ensure_ascii=False, indent=2)
+                f.flush()
+                if os.fstat(f.fileno()).st_size > MAX_JSON_BACKUP_BYTES:
+                    raise ValueError("Project JSON snapshot exceeds the configured size limit")
+                os.fsync(f.fileno())
+            os.replace(temp_path, self.json_path)
+            temp_path = ""
         except Exception:
             pass
+        finally:
+            if temp_path and os.path.exists(temp_path):
+                try:
+                    os.unlink(temp_path)
+                except OSError:
+                    pass
 
     def get_project(self, project_id: str) -> Optional[Dict[str, Any]]:
         with self._get_conn() as conn:
@@ -841,28 +1692,292 @@ class ProjectStorage:
             if not row:
                 return None
             proj = json.loads(row["payload_json"])
+            proj["_storage_revision"] = hashlib.sha256(row["payload_json"].encode("utf-8")).hexdigest()
             proj["wbs_tasks"] = self.get_wbs_tasks(project_id)
             proj["subsystems"] = self.get_subsystems(project_id)
             proj["contracts"] = self.get_contracts(project_id)
             proj["audit_verification"] = self.verify_audit_chain(project_id)
             return proj
 
-    def save_project(self, project: Dict[str, Any], sync_json: bool = True):
+    def get_project_privacy_mode(self, project_id: str) -> Optional[bool]:
+        """Read only the persisted privacy policy for request-scoped engine routing."""
+        with self._get_conn() as conn:
+            row = conn.execute("SELECT payload_json FROM projects WHERE id = ?", (project_id,)).fetchone()
+        if row is None:
+            return None
+        try:
+            project = json.loads(row["payload_json"])
+        except (TypeError, json.JSONDecodeError):
+            # Malformed project data must never downgrade privacy protections.
+            return True
+        if not isinstance(project, dict):
+            return True
+        return bool(project.get("privacy_mode", True))
+
+    def reserve_project_id(self, base_id: str, workspace_root: str) -> str:
+        """Atomically reserve a collision-free project ID and workspace directory name."""
+        base = (base_id or "project").strip("_") or "project"
+        with self._get_conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            suffix = 1
+            while True:
+                candidate = base if suffix == 1 else f"{base}_{suffix}"
+                reservation_tables = [("projects", "id"), ("project_id_reservations", "id"),
+                                      ("deleted_projects", "id")]
+                reservation_tables.extend((table, "project_id") for table in PROJECT_SCOPED_TABLES)
+                exists_in_db = conn.execute(
+                    " UNION ALL ".join(
+                        f"SELECT 1 FROM {table} WHERE {column} = ?"
+                        for table, column in reservation_tables
+                    ) + " LIMIT 1",
+                    [candidate] * len(reservation_tables),
+                ).fetchone()
+                workspace_path = os.path.join(workspace_root, candidate)
+                if not exists_in_db and not os.path.lexists(workspace_path):
+                    conn.execute(
+                        "INSERT INTO project_id_reservations (id, reserved_at) VALUES (?, ?)",
+                        (candidate, datetime.now().isoformat()),
+                    )
+                    return candidate
+                suffix += 1
+
+    def release_project_id(self, project_id: str) -> None:
+        with self._get_conn() as conn:
+            conn.execute("DELETE FROM project_id_reservations WHERE id = ?", (project_id,))
+
+    def consume_totp_counter(self, secret_id: bytes, counter: int) -> bool:
+        """Atomically persist a TOTP counter so replay checks cover all workers."""
+        if not isinstance(secret_id, bytes) or len(secret_id) != hashlib.sha256().digest_size:
+            return False
+        if not isinstance(counter, int) or counter < 0:
+            return False
+        with self._get_conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT counter FROM consumed_totp_counters WHERE secret_id = ?",
+                (secret_id,),
+            ).fetchone()
+            if row is not None and counter <= row["counter"]:
+                conn.rollback()
+                return False
+            conn.execute(
+                "INSERT INTO consumed_totp_counters (secret_id, counter, consumed_at) VALUES (?, ?, ?) "
+                "ON CONFLICT(secret_id) DO UPDATE SET counter = excluded.counter, consumed_at = excluded.consumed_at",
+                (secret_id, counter, datetime.now().isoformat()),
+            )
+            return True
+
+    @staticmethod
+    def _auth_identity_hash(identity: str) -> str:
+        return hashlib.sha256(identity.encode("utf-8", errors="replace")).hexdigest()
+
+    def auth_rate_limit_blocked_until(self, scope: str, identity: str) -> float:
+        """Return a shared auth lockout deadline without storing raw client identifiers."""
+        if scope not in {"admin_login", "gate_approval"}:
+            return 0.0
+        identity_hash = self._auth_identity_hash(identity)
+        with self._get_conn() as conn:
+            row = conn.execute(
+                "SELECT blocked_until FROM auth_rate_limits WHERE scope = ? AND identity_hash = ?",
+                (scope, identity_hash),
+            ).fetchone()
+        return float(row["blocked_until"]) if row else 0.0
+
+    def begin_auth_attempt(
+        self, scope: str, identity: str, *, threshold: int = 5, block_seconds: int = 60
+    ) -> tuple[bool, float]:
+        """Atomically reserve an authentication attempt before checking a secret.
+
+        The reservation and lockout check share one write transaction so parallel
+        requests cannot all pass a stale pre-check before failures are recorded.
+        The request that reaches the threshold is still allowed to authenticate;
+        later requests are blocked until the deadline.
+        """
+        if scope not in {"admin_login", "gate_approval"}:
+            raise ValueError("Unknown authentication rate-limit scope")
+        if not isinstance(identity, str) or not identity:
+            identity = "unknown"
+        threshold = max(1, min(int(threshold), 100))
+        block_seconds = max(1, min(int(block_seconds), 86_400))
+        identity_hash = self._auth_identity_hash(identity)
+        now = time.time()
+        with self._get_conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT failures, blocked_until FROM auth_rate_limits "
+                "WHERE scope = ? AND identity_hash = ?",
+                (scope, identity_hash),
+            ).fetchone()
+            if row and float(row["blocked_until"]) > now:
+                conn.rollback()
+                return False, float(row["blocked_until"])
+
+            failures = (int(row["failures"]) if row else 0) + 1
+            blocked_until = now + block_seconds if failures >= threshold else 0.0
+            conn.execute(
+                "INSERT INTO auth_rate_limits (scope, identity_hash, failures, blocked_until, updated_at) "
+                "VALUES (?, ?, ?, ?, ?) ON CONFLICT(scope, identity_hash) DO UPDATE SET "
+                "failures = excluded.failures, blocked_until = excluded.blocked_until, updated_at = excluded.updated_at",
+                (scope, identity_hash, failures, blocked_until, now),
+            )
+            conn.execute(
+                "DELETE FROM auth_rate_limits WHERE rowid IN (SELECT rowid FROM auth_rate_limits "
+                "ORDER BY updated_at DESC LIMIT -1 OFFSET 8192)"
+            )
+        return True, blocked_until
+
+    def record_auth_failure(
+        self, scope: str, identity: str, *, threshold: int = 5, block_seconds: int = 60
+    ) -> float:
+        """Atomically advance a per-identity lockout shared by all app workers."""
+        if scope not in {"admin_login", "gate_approval"}:
+            raise ValueError("Unknown authentication rate-limit scope")
+        if not isinstance(identity, str) or not identity:
+            identity = "unknown"
+        threshold = max(1, min(int(threshold), 100))
+        block_seconds = max(1, min(int(block_seconds), 86_400))
+        identity_hash = self._auth_identity_hash(identity)
+        now = time.time()
+        with self._get_conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT failures FROM auth_rate_limits WHERE scope = ? AND identity_hash = ?",
+                (scope, identity_hash),
+            ).fetchone()
+            failures = (int(row["failures"]) if row else 0) + 1
+            blocked_until = now + block_seconds if failures >= threshold else 0.0
+            conn.execute(
+                "INSERT INTO auth_rate_limits (scope, identity_hash, failures, blocked_until, updated_at) "
+                "VALUES (?, ?, ?, ?, ?) ON CONFLICT(scope, identity_hash) DO UPDATE SET "
+                "failures = excluded.failures, blocked_until = excluded.blocked_until, updated_at = excluded.updated_at",
+                (scope, identity_hash, failures, blocked_until, now),
+            )
+            conn.execute(
+                "DELETE FROM auth_rate_limits WHERE rowid IN (SELECT rowid FROM auth_rate_limits "
+                "ORDER BY updated_at DESC LIMIT -1 OFFSET 8192)"
+            )
+        return blocked_until
+
+    def clear_auth_failures(self, scope: str, identity: str) -> None:
+        if scope not in {"admin_login", "gate_approval"}:
+            return
+        identity_hash = self._auth_identity_hash(identity)
+        with self._get_conn() as conn:
+            conn.execute(
+                "DELETE FROM auth_rate_limits WHERE scope = ? AND identity_hash = ?",
+                (scope, identity_hash),
+            )
+
+    @staticmethod
+    def _auth_session_hash(token: str) -> str:
+        return hashlib.sha256(token.encode("utf-8", errors="replace")).hexdigest()
+
+    def create_auth_session(
+        self, token: str, expires_at: float, *, auth_epoch: str = "", max_sessions: int = 4096
+    ) -> None:
+        if not isinstance(token, str) or not token or not isinstance(expires_at, (int, float)):
+            raise ValueError("Invalid auth session")
+        if not isinstance(auth_epoch, str):
+            raise ValueError("Invalid auth session epoch")
+        token_hash = self._auth_session_hash(token)
+        now = time.time()
+        max_sessions = max(1, min(int(max_sessions), 100_000))
+        with self._get_conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute("DELETE FROM auth_sessions WHERE expires_at <= ?", (now,))
+            conn.execute(
+                "DELETE FROM auth_sessions WHERE token_hash IN (SELECT token_hash FROM auth_sessions "
+                "ORDER BY created_at DESC LIMIT -1 OFFSET ?)",
+                (max_sessions - 1,),
+            )
+            conn.execute(
+                "INSERT INTO auth_sessions (token_hash, expires_at, created_at, auth_epoch) VALUES (?, ?, ?, ?)",
+                (token_hash, float(expires_at), now, auth_epoch),
+            )
+
+    def auth_session_is_valid(
+        self, token: str, now: Optional[float] = None, *, auth_epoch: str = ""
+    ) -> bool:
+        if not isinstance(token, str) or not token:
+            return False
+        if not isinstance(auth_epoch, str):
+            return False
+        now = time.time() if now is None else now
+        token_hash = self._auth_session_hash(token)
+        with self._get_conn() as conn:
+            row = conn.execute(
+                "SELECT expires_at, auth_epoch FROM auth_sessions WHERE token_hash = ?",
+                (token_hash,),
+            ).fetchone()
+            if row is None:
+                return False
+            if float(row["expires_at"]) <= now:
+                conn.execute("DELETE FROM auth_sessions WHERE token_hash = ?", (token_hash,))
+                return False
+            if not hmac.compare_digest(row["auth_epoch"], auth_epoch):
+                return False
+            return True
+
+    def revoke_auth_session(self, token: str) -> None:
+        if not isinstance(token, str) or not token:
+            return
+        token_hash = self._auth_session_hash(token)
+        with self._get_conn() as conn:
+            conn.execute("DELETE FROM auth_sessions WHERE token_hash = ?", (token_hash,))
+
+    def save_project(
+        self, project: Dict[str, Any], sync_json: bool = True, *, privacy_mode: Optional[bool] = None,
+        task_updates: Optional[List[Dict[str, Any]]] = None,
+        task_deletions: Optional[List[Dict[str, Any]]] = None,
+    ):
+        if privacy_mode is not None and not isinstance(privacy_mode, bool):
+            raise ValueError("privacy_mode must be a boolean")
         project_id = project["id"]
         now_iso = datetime.now().isoformat()
         project["updated_at"] = project.get("updated_at") or now_iso
 
-        # Sync subsystems and contracts if present
-        if "subsystems" in project and isinstance(project["subsystems"], list) and project["subsystems"]:
-            self.save_subsystems(project_id, project["subsystems"])
-        if "contracts" in project and isinstance(project["contracts"], list) and project["contracts"]:
-            self.save_contracts(project_id, project["contracts"])
-
         with self._get_conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            stored = conn.execute(
+                "SELECT payload_json FROM projects WHERE id = ?", (project_id,),
+            ).fetchone()
             audit_list = project.get("audit_log", [])
-            project["audit_log"] = self._sync_audit_chain(conn, project_id, audit_list)
+            pending_audit = self._audit_pending_snapshot(project_id, audit_list)
+            if stored is not None and project.get("_storage_revision") != hashlib.sha256(
+                stored["payload_json"].encode("utf-8")
+            ).hexdigest():
+                self._audit_pending_committed(project_id, pending_audit)
+                raise ProjectRevisionConflict("Project changed during execution; reload before retrying")
+            for task in task_updates or []:
+                self.upsert_single_wbs_task(project_id, task, _conn=conn)
+            for task in task_deletions or []:
+                deleted = conn.execute(
+                    "DELETE FROM wbs_tasks WHERE project_id = ? AND task_id = ? AND updated_at = ?",
+                    (project_id, task["task_id"], task["updated_at"]),
+                )
+                if deleted.rowcount != 1:
+                    raise ProjectRevisionConflict("Task changed before deletion; reload before retrying")
+            # Validate the snapshot before touching child tables, and commit
+            # every part of this save through the same database transaction.
+            if isinstance(project.get("subsystems"), list) and project["subsystems"]:
+                self.save_subsystems(project_id, project["subsystems"], _conn=conn)
+            if isinstance(project.get("contracts"), list) and project["contracts"]:
+                self.save_contracts(project_id, project["contracts"], _conn=conn)
+            if privacy_mode is not None:
+                project["privacy_mode"] = privacy_mode
+            elif stored is not None:
+                try:
+                    current = json.loads(stored["payload_json"])
+                    project["privacy_mode"] = bool(current.get("privacy_mode", True)) if isinstance(current, dict) else True
+                except (TypeError, ValueError):
+                    project["privacy_mode"] = True
+            else:
+                project["privacy_mode"] = bool(project.get("privacy_mode", True))
+            project["audit_log"] = self._sync_audit_chain(conn, project_id, audit_list, pending_audit)
 
-            payload_str = json.dumps(project, ensure_ascii=False)
+            payload_str = json.dumps(
+                {key: value for key, value in project.items() if key != "_storage_revision"}, ensure_ascii=False,
+            )
             conn.execute("""
                 INSERT INTO projects (id, name, idea, project_type, status, created_at, updated_at, payload_json)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -884,6 +1999,9 @@ class ProjectStorage:
                 payload_str
             ))
 
+        project["_storage_revision"] = hashlib.sha256(payload_str.encode("utf-8")).hexdigest()
+        self._audit_pending_committed(project_id, pending_audit)
+
         if sync_json:
             self._write_json_snapshot()
 
@@ -892,20 +2010,50 @@ class ProjectStorage:
 
     def delete_project(self, project_id: str, workspace_path: str = "") -> Dict[str, Any]:
         """Deletes project records from SQLite and safely moves its workspace directory to system trash (never rm -rf)."""
-        import subprocess
+        if not isinstance(project_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", project_id):
+            raise ValueError("Invalid project ID")
+
+        safe_workspace = ""
+        if workspace_path:
+            expected_root = os.path.abspath(WORKSPACES_ROOT)
+            expected_workspace = os.path.join(expected_root, project_id)
+            supplied_workspace = os.path.abspath(workspace_path)
+            if (os.path.islink(expected_root)
+                    or os.path.realpath(expected_root) != expected_root
+                    or supplied_workspace != expected_workspace):
+                raise ValueError("Refusing to trash a workspace outside the managed project directory")
+            try:
+                workspace_stat = os.lstat(expected_workspace)
+            except FileNotFoundError:
+                workspace_stat = None
+            if workspace_stat is not None:
+                if not stat.S_ISDIR(workspace_stat.st_mode):
+                    raise ValueError("Managed project workspace must be a real directory")
+                safe_workspace = expected_workspace
+
         with self._get_conn() as conn:
-            conn.execute("DELETE FROM wbs_tasks WHERE project_id = ?", (project_id,))
-            conn.execute("DELETE FROM subsystems WHERE project_id = ?", (project_id,))
-            conn.execute("DELETE FROM contracts WHERE project_id = ?", (project_id,))
-            conn.execute("DELETE FROM audit_logs WHERE project_id = ?", (project_id,))
+            conn.execute("BEGIN IMMEDIATE")
+            if conn.execute("SELECT 1 FROM projects WHERE id = ?", (project_id,)).fetchone() is None:
+                return {"deleted": False, "project_id": project_id, "workspace_trashed": False}
+            conn.execute(
+                "INSERT OR IGNORE INTO deleted_projects (id, deleted_at) VALUES (?, ?)",
+                (project_id, datetime.now().isoformat()),
+            )
+            for table in PROJECT_SCOPED_TABLES:
+                conn.execute(f"DELETE FROM {table} WHERE project_id = ?", (project_id,))
             cur = conn.execute("DELETE FROM projects WHERE id = ?", (project_id,))
             deleted = cur.rowcount > 0
 
+        with self._audit_pending_lock:
+            self._audit_pending.pop(project_id, None)
+
         trashed_ws = False
-        if workspace_path and os.path.exists(workspace_path):
+        if deleted and safe_workspace and os.path.lexists(safe_workspace):
             try:
-                subprocess.run(["trash", workspace_path], check=False, timeout=10)
-                trashed_ws = not os.path.exists(workspace_path)
+                result = run_bounded_command(
+                    [trusted_system_binary("trash"), safe_workspace], check=False, timeout=10
+                )
+                trashed_ws = result.returncode == 0 and not os.path.lexists(safe_workspace)
             except Exception:
                 pass
 
@@ -916,10 +2064,14 @@ class ProjectStorage:
     # COGNITIVE MEMORY (HINDSIGHT-INSPIRED 4-TIER ARCHITECTURE)
     # =========================================================================
 
-    def upsert_memory(self, memory: Dict[str, Any]) -> Dict[str, Any]:
+    def upsert_memory(
+        self, memory: Dict[str, Any], *, supersedes_id: Optional[str] = None,
+        resolve_contradictions: bool = False,
+        consolidation_sources: Optional[List[Dict[str, Any]]] = None,
+    ) -> Dict[str, Any]:
         """Stores or updates a cognitive memory item in SQLite and syncs to FTS5."""
         now_iso = datetime.now().isoformat()
-        mem_id = memory.get("id") or f"mem_{hashlib.sha256((memory.get('title', '') + now_iso).encode('utf-8')).hexdigest()[:12]}"
+        mem_id = memory.get("id") or f"mem_{secrets.token_hex(16)}"
         bank_id = memory.get("bank_id", "global")
         project_id = memory.get("project_id", "")
         agent_role = memory.get("agent_role", "")
@@ -938,7 +2090,33 @@ class ProjectStorage:
         updated_at = now_iso
 
         with self._get_conn() as conn:
-            conn.execute("""
+            if supersedes_id or resolve_contradictions or consolidation_sources is not None:
+                conn.execute("BEGIN IMMEDIATE")
+            if consolidation_sources is not None:
+                if not 2 <= len(consolidation_sources) <= 200:
+                    raise ValueError("Consolidation requires 2–200 source memories")
+                source_ids = [source["id"] for source in consolidation_sources]
+                if len(set(source_ids)) != len(source_ids) or mem_id in source_ids:
+                    raise ValueError("Consolidation source IDs must be distinct from the model")
+                for source in consolidation_sources:
+                    current = conn.execute(
+                        "SELECT updated_at, is_active, consolidated_into, project_id, bank_id, "
+                        "memory_type FROM agent_memories WHERE id = ?", (source["id"],),
+                    ).fetchone()
+                    if (current is None or not current["is_active"] or current["consolidated_into"]
+                            or current["project_id"] != project_id or current["bank_id"] != bank_id
+                            or current["updated_at"] != source.get("updated_at")
+                            or current["memory_type"] not in {"EXPERIENCE", "OBSERVATION"}):
+                        raise MemoryConsolidationConflict("Consolidation source is stale or outside scope")
+            if supersedes_id:
+                previous = conn.execute(
+                    "SELECT project_id, bank_id FROM agent_memories WHERE id = ?",
+                    (supersedes_id,),
+                ).fetchone()
+                if (previous is None or previous["project_id"] != project_id
+                        or previous["bank_id"] != bank_id or supersedes_id == mem_id):
+                    raise ValueError("Superseded memory must exist in the same project and bank")
+            saved = conn.execute("""
                 INSERT INTO agent_memories (
                     id, bank_id, project_id, agent_role, memory_type,
                     title, content, tags, metadata_json, confidence,
@@ -958,11 +2136,47 @@ class ProjectStorage:
                     invalidation_reason = excluded.invalidation_reason,
                     consolidated_into = excluded.consolidated_into,
                     updated_at = excluded.updated_at
+                WHERE agent_memories.project_id = excluded.project_id
+                    AND agent_memories.bank_id = excluded.bank_id
             """, (
                 mem_id, bank_id, project_id, agent_role, memory_type,
                 title, content, tags_str, metadata_str, confidence,
                 is_active, invalidation_reason, consolidated_into, created_at, updated_at
             ))
+            if saved.rowcount != 1:
+                raise ValueError("Memory ID already belongs to another project or bank")
+            # Save and invalidate in the same transaction. A rejected insertion
+            # must leave every existing belief active, including its FTS row.
+            if supersedes_id:
+                conn.execute(
+                    "UPDATE agent_memories SET is_active = 0, invalidation_reason = ?, "
+                    "updated_at = ? WHERE id = ? AND project_id = ? AND bank_id = ?",
+                    (f"Superseded by memory '{title}' ({mem_id})", now_iso,
+                     supersedes_id, project_id, bank_id),
+                )
+            if resolve_contradictions:
+                # SQLite lower()/NOCASE only handle ASCII. Preserve Unicode
+                # title matching without collecting all scoped memories in RAM.
+                conn.create_function(
+                    "aisdo_memory_title_key", 1,
+                    lambda value: str(value or "").strip().casefold(),
+                    deterministic=True,
+                )
+                conn.execute(
+                    "UPDATE agent_memories SET is_active = 0, invalidation_reason = ?, "
+                    "updated_at = ? WHERE project_id = ? AND bank_id = ? "
+                    "AND memory_type = ? AND is_active = 1 AND id != ? "
+                    "AND aisdo_memory_title_key(title) = ?",
+                    (f"Auto-resolved contradiction: updated belief registered in {mem_id}",
+                     now_iso, project_id, bank_id, memory_type, mem_id, title.casefold()),
+                )
+            if consolidation_sources is not None:
+                for source in consolidation_sources:
+                    conn.execute(
+                        "UPDATE agent_memories SET is_active = 0, invalidation_reason = ?, "
+                        "consolidated_into = ?, updated_at = ? WHERE id = ?",
+                        (f"Consolidated into {mem_id}", mem_id, now_iso, source["id"]),
+                    )
 
         return {
             "id": mem_id,
@@ -1006,10 +2220,25 @@ class ProjectStorage:
         memory_type: Optional[str] = None,
         agent_role: Optional[str] = None,
         limit: int = 5,
-        only_active: bool = True
+        only_active: bool = True,
+        project_id: Optional[str] = None,
+        project_ids: Optional[List[str]] = None,
     ) -> List[Dict[str, Any]]:
         """Fast hybrid search: Uses SQLite FTS5 for lexical matching with fallback to LIKE query."""
         clean_q = (query or "").strip()
+        try:
+            limit = max(1, min(int(limit), 1000))
+        except (TypeError, ValueError, OverflowError):
+            limit = 5
+        if project_ids is not None:
+            if not isinstance(project_ids, list) or len(project_ids) > 32 or any(
+                not isinstance(scope_id, str) or len(scope_id) > 128
+                for scope_id in project_ids
+            ):
+                raise ValueError("project_ids must contain at most 32 project ID strings")
+            project_ids = list(dict.fromkeys(project_ids))
+        elif project_id is not None:
+            project_ids = [project_id]
         results: List[Dict[str, Any]] = []
 
         with self._get_conn() as conn:
@@ -1036,6 +2265,11 @@ class ProjectStorage:
                     if agent_role:
                         sql += " AND m.agent_role = ?"
                         params.append(agent_role)
+                    if project_ids is not None:
+                        if not project_ids:
+                            return []
+                        sql += " AND m.project_id IN (" + ",".join("?" for _ in project_ids) + ")"
+                        params.extend(project_ids)
                     sql += " ORDER BY fts.rank ASC, m.confidence DESC, m.updated_at DESC LIMIT ?"
                     params.append(limit)
 
@@ -1071,6 +2305,11 @@ class ProjectStorage:
                 if agent_role:
                     sql += " AND agent_role = ?"
                     params.append(agent_role)
+                if project_ids is not None:
+                    if not project_ids:
+                        return []
+                    sql += " AND project_id IN (" + ",".join("?" for _ in project_ids) + ")"
+                    params.extend(project_ids)
                 if clean_q:
                     sql += " AND (title LIKE ? OR content LIKE ?)"
                     params.extend([f"%{clean_q}%", f"%{clean_q}%"])
@@ -1100,6 +2339,10 @@ class ProjectStorage:
         limit: int = 50,
         only_active: bool = True
     ) -> List[Dict[str, Any]]:
+        try:
+            limit = max(1, min(int(limit), 1000))
+        except (TypeError, ValueError, OverflowError):
+            limit = 50
         with self._get_conn() as conn:
             sql = "SELECT * FROM agent_memories WHERE 1=1"
             params: List[Any] = []
@@ -1111,7 +2354,7 @@ class ProjectStorage:
             if memory_type:
                 sql += " AND memory_type = ?"
                 params.append(memory_type)
-            if project_id:
+            if project_id is not None:
                 sql += " AND project_id = ?"
                 params.append(project_id)
             sql += " ORDER BY updated_at DESC LIMIT ?"
@@ -1148,10 +2391,10 @@ class ProjectStorage:
             cur = conn.execute("DELETE FROM agent_memories WHERE id = ?", (memory_id,))
             return cur.rowcount > 0
 
-    def list_memory_banks(self) -> List[Dict[str, Any]]:
+    def list_memory_banks(self, project_id: Optional[str] = None) -> List[Dict[str, Any]]:
         """Summarizes distinct memory banks and their statistics."""
         with self._get_conn() as conn:
-            rows = conn.execute("""
+            sql = """
                 SELECT
                     bank_id,
                     COUNT(*) as total_count,
@@ -1162,9 +2405,13 @@ class ProjectStorage:
                     SUM(CASE WHEN memory_type = 'MENTAL_MODEL' THEN 1 ELSE 0 END) as mental_models,
                     MAX(updated_at) as last_updated
                 FROM agent_memories
-                GROUP BY bank_id
-                ORDER BY total_count DESC
-            """).fetchall()
+            """
+            params = ()
+            if project_id is not None:
+                sql += " WHERE project_id = ?"
+                params = (project_id,)
+            sql += " GROUP BY bank_id ORDER BY total_count DESC"
+            rows = conn.execute(sql, params).fetchall()
             return [dict(r) for r in rows]
 
 

@@ -1,5 +1,11 @@
 // AISDO Interface Contracts Modal (OpenAPI & Event Schemas Guard)
 
+function escapeContractHtml(value) {
+  return String(value ?? '').replace(/[&<>"']/g, char => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  })[char]);
+}
+
 function openContractsModal() {
   if (!currentProject) return;
   let modal = document.getElementById('contractsInspectorModal');
@@ -14,14 +20,14 @@ function openContractsModal() {
     <div style="background:#f8fafd; border:1px solid var(--border-subtle); border-radius:8px; padding:12px; margin-bottom:12px;">
       <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
         <div style="font-weight:700; color:var(--primary); font-size:0.92rem;">
-          <span class="badge badge-primary" style="margin-right:6px;">${c.contract_id}</span> ${c.title}
+          <span class="badge badge-primary" style="margin-right:6px;">${escapeContractHtml(c.contract_id)}</span> ${escapeContractHtml(c.title)}
         </div>
-        <span class="badge" style="background:#eef2ff; color:#3730a3; font-weight:700;">${c.contract_type}</span>
+        <span class="badge" style="background:#eef2ff; color:#3730a3; font-weight:700;">${escapeContractHtml(c.contract_type)}</span>
       </div>
       <div style="font-size:0.78rem; color:var(--text-secondary); margin-bottom:8px;">
-        Provider: <b>${c.provider_subsystem}</b> &nbsp;→&nbsp; Consumer: <b>${c.consumer_subsystem}</b>
+        Provider: <b>${escapeContractHtml(c.provider_subsystem)}</b> &nbsp;→&nbsp; Consumer: <b>${escapeContractHtml(c.consumer_subsystem)}</b>
       </div>
-      <pre style="background:#1e1e1e; color:#d4d4d4; padding:10px; border-radius:6px; font-size:0.76rem; max-height:220px; overflow:auto; margin:0; font-family:'JetBrains Mono', monospace;">${JSON.stringify(c.schema || {}, null, 2)}</pre>
+      <pre style="background:#1e1e1e; color:#d4d4d4; padding:10px; border-radius:6px; font-size:0.76rem; max-height:220px; overflow:auto; margin:0; font-family:'JetBrains Mono', monospace;">${escapeContractHtml(JSON.stringify(c.schema || {}, null, 2))}</pre>
     </div>
   `).join('') || '<div style="text-align:center; padding:20px; color:var(--text-secondary);">Chưa có Interface Contract nào được tạo.</div>';
 
@@ -66,20 +72,20 @@ async function auditContractBreakingChangesUI(btn) {
         resDiv.style.border = '1px solid #b7eb8f';
         resDiv.innerHTML = `
           <div style="color:#389e0d; font-weight:700; font-size:0.85rem;"><i class="fa-solid fa-circle-check"></i> Tương Thích Ngược 100% (SemVer Safe)</div>
-          <div style="font-size:0.78rem; color:#52c41a; margin-top:3px;">Đã kiểm tra ${data.total_contracts_checked} hợp đồng. Không phát hiện bất kỳ thay đổi nào làm phá vỡ các Bounded Contexts tiêu thụ.</div>
+          <div style="font-size:0.78rem; color:#52c41a; margin-top:3px;">Đã kiểm tra ${escapeContractHtml(data.total_contracts_checked)} hợp đồng. Không phát hiện bất kỳ thay đổi nào làm phá vỡ các Bounded Contexts tiêu thụ.</div>
         `;
       } else {
         resDiv.style.background = '#fff1f0';
         resDiv.style.border = '1px solid #ffa39e';
         const findingsHtml = data.reports.flatMap(r => (r.findings || []).map(f => `
           <li style="margin-bottom:3px;">
-            <span class="badge ${f.severity === 'CRITICAL' ? 'badge-danger' : 'badge-warning'}">${f.severity}</span>
-            <b>${f.location}</b>: ${f.description}
-            <div style="font-size:0.74rem; color:#8c1d18;">Khắc phục: ${f.suggested_fix || 'Nâng Major Version'}</div>
+            <span class="badge ${f.severity === 'CRITICAL' ? 'badge-danger' : 'badge-warning'}">${escapeContractHtml(f.severity)}</span>
+            <b>${escapeContractHtml(f.location)}</b>: ${escapeContractHtml(f.description)}
+            <div style="font-size:0.74rem; color:#8c1d18;">Khắc phục: ${escapeContractHtml(f.suggested_fix || 'Nâng Major Version')}</div>
           </li>
         `)).join('');
         resDiv.innerHTML = `
-          <div style="color:#cf1322; font-weight:700; font-size:0.85rem;"><i class="fa-solid fa-triangle-exclamation"></i> Phát Hiện ${data.breaking_contracts_count} Hợp Đồng Vi Phạm Tương Thích (Breaking Changes)!</div>
+          <div style="color:#cf1322; font-weight:700; font-size:0.85rem;"><i class="fa-solid fa-triangle-exclamation"></i> Phát Hiện ${escapeContractHtml(data.breaking_contracts_count)} Hợp Đồng Vi Phạm Tương Thích (Breaking Changes)!</div>
           <div style="font-size:0.78rem; color:#a8071a; margin:4px 0;">Bắt buộc nâng phiên bản lên <b>MAJOR (v2.0)</b> để tránh crash runtime của các phân hệ phụ thuộc.</div>
           <ul style="margin:6px 0 0 16px; padding:0; font-size:0.78rem; color:#434343;">${findingsHtml}</ul>
         `;

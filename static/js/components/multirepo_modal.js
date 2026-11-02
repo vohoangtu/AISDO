@@ -1,5 +1,11 @@
 // AISDO Multi-Repo & Subsystem Git Remotes Component
 
+function escapeMultiRepoHtml(value) {
+  return String(value ?? '').replace(/[&<>"']/g, char => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  })[char]);
+}
+
 async function splitReposUI(btn) {
   openMultiRepoModal();
 }
@@ -16,19 +22,19 @@ async function openMultiRepoModal() {
   
   const subs = currentProject.subsystems || [];
   const subItemsHtml = subs.map(s => `
-    <div style="background:#f8fafd; border:1px solid var(--border-subtle); border-radius:8px; padding:12px; margin-bottom:10px;">
+    <div class="multirepo-subsystem-card" style="background:#f8fafd; border:1px solid var(--border-subtle); border-radius:8px; padding:12px; margin-bottom:10px;">
       <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
         <div style="font-weight:700; color:var(--primary); font-size:0.92rem;">
-          <span class="badge" style="background:#0078d4; color:white; margin-right:6px;">${s.prefix}</span> ${s.name}
+          <span class="badge" style="background:#0078d4; color:white; margin-right:6px;">${escapeMultiRepoHtml(s.prefix)}</span> ${escapeMultiRepoHtml(s.name)}
         </div>
-        <span class="badge badge-success">${s.status || 'ACTIVE'}</span>
+        <span class="badge badge-success">${escapeMultiRepoHtml(s.status || 'ACTIVE')}</span>
       </div>
       <div style="font-size:0.75rem; color:var(--text-secondary); margin-bottom:6px;">
-        Thư mục repo độc lập: <code style="background:#e1dfdd; padding:2px 6px; border-radius:4px; font-family:monospace;">workspaces/${currentProject.id}__repos/${s.subsystem_id}</code>
+        Thư mục repo độc lập: <code style="background:#e1dfdd; padding:2px 6px; border-radius:4px; font-family:monospace;">workspaces/${escapeMultiRepoHtml(currentProject.id)}__repos/${escapeMultiRepoHtml(s.subsystem_id)}</code>
       </div>
       <div style="display:flex; gap:8px; align-items:center;">
-        <input type="text" id="remote_url_${s.subsystem_id}" value="${s.repo_url || ''}" placeholder="Git Remote URL (VD: git@github.com:org/${s.subsystem_id}.git)" style="flex:1; padding:6px 10px; font-size:0.8rem; border:1px solid var(--border-subtle); border-radius:4px; font-family:monospace;" />
-        <button class="btn btn-secondary" style="padding:6px 12px; font-size:0.76rem;" onclick="saveSubsystemRemoteUI('${s.subsystem_id}', this)"><i class="fa-solid fa-floppy-disk"></i> Lưu URL</button>
+        <input type="text" id="remote_url_${escapeMultiRepoHtml(s.subsystem_id)}" value="${escapeMultiRepoHtml(s.repo_url || '')}" placeholder="Git Remote URL (VD: git@github.com:org/${escapeMultiRepoHtml(s.subsystem_id)}.git)" style="flex:1; padding:6px 10px; font-size:0.8rem; border:1px solid var(--border-subtle); border-radius:4px; font-family:monospace;" />
+        <button class="btn btn-secondary" data-subsystem-id="${escapeMultiRepoHtml(s.subsystem_id)}" style="padding:6px 12px; font-size:0.76rem;" onclick="saveSubsystemRemoteUI(this.dataset.subsystemId, this)"><i class="fa-solid fa-floppy-disk"></i> Lưu URL</button>
       </div>
     </div>
   `).join('') || '<div style="text-align:center; padding:20px; color:var(--text-secondary);">Chưa có Bounded Context nào.</div>';

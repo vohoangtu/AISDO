@@ -5,4 +5,4 @@ if (-not (Test-Path ".venv\Scripts\python.exe")) {
     & .\.venv\Scripts\pip.exe install -r requirements.txt
 }
 Write-Host "[AISDO] Starting server at http://localhost:8900 ..."
-& .\.venv\Scripts\python.exe -m uvicorn app.main:app --host 0.0.0.0 --port 8900
+& .\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8900

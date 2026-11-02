@@ -20,6 +20,17 @@ async function openPrototypeModal() {
     alert("Vui lòng chọn một dự án!");
     return;
   }
+  const projectId = currentProject.id;
+  const projectName = currentProject.name;
+
+  try {
+    const response = await fetch(`/api/projects/${encodeURIComponent(projectId)}/prototype/ensure`, { method: 'POST' });
+    if (!response.ok) throw new Error(await response.text());
+  } catch (err) {
+    showToast('Prototype', `Không thể chuẩn bị bản mẫu: ${err.message}`, 'error');
+    return;
+  }
+  if (!currentProject || currentProject.id !== projectId) return;
 
   let modal = document.getElementById('prototypeModal');
   if (!modal) {
@@ -46,7 +57,7 @@ async function openPrototypeModal() {
               <span class="badge" style="background:#f59e0b20; color:#d97706; border:1px solid #f59e0b40; font-size:0.7rem;">Bước 02: PRD Verification & Open-Design</span>
             </div>
             <div style="font-size:0.76rem; color:var(--text-secondary);">
-              Dự án: <b>${escapeHtml(currentProject.name)}</b> &bull; Tuân thủ quy chuẩn <code>DESIGN.md</code>, hỗ trợ Visual Inspect & tinh chỉnh phản hồi trực quan.
+              Dự án: <b>${escapeHtml(projectName)}</b> &bull; Tuân thủ quy chuẩn <code>DESIGN.md</code>, hỗ trợ Visual Inspect & tinh chỉnh phản hồi trực quan.
             </div>
           </div>
         </div>
@@ -65,7 +76,7 @@ async function openPrototypeModal() {
           <button class="btn btn-secondary btn-sm" onclick="scaffoldReactApp(this)" style="border-color:#3b82f640; color:#60a5fa;" title="Tạo trọn vẹn dự án mã nguồn React (Vite) trong workspace/frontend"><i class="fa-brands fa-react"></i> Xuất Mã Nguồn React</button>
           <button id="btnToggleInspector" class="btn btn-secondary btn-sm" onclick="toggleBddInspector()" title="Bật/Tắt khung đối soát PRD & Invariants"><i class="fa-solid fa-list-check"></i> Đối Soát PRD</button>
           <button class="btn btn-secondary btn-sm" onclick="regeneratePrototype(this)" title="Sinh lại bản mẫu từ PRD"><i class="fa-solid fa-arrows-rotate"></i> Sinh Lại</button>
-          <button class="btn btn-secondary btn-sm" onclick="window.open('/api/projects/' + currentProject.id + '/prototype', '_blank')" title="Mở trong tab riêng"><i class="fa-solid fa-up-right-from-square"></i> Tab Mới</button>
+          <button class="btn btn-secondary btn-sm" onclick="window.open('/api/projects/' + encodeURIComponent(currentProject.id) + '/prototype', '_blank', 'noopener')" title="Mở trong tab riêng"><i class="fa-solid fa-up-right-from-square"></i> Tab Mới</button>
           <button class="btn btn-secondary btn-sm" onclick="closePrototypeModal()">Đóng</button>
         </div>
       </div>
@@ -75,7 +86,7 @@ async function openPrototypeModal() {
         <!-- IFRAME CONTAINER (CLEAN PRODUCT UI) -->
         <div id="protoWrapper" style="flex:1; display:flex; justify-content:center; align-items:center; background:#070b14; border-radius:10px; overflow:hidden; position:relative; border:1px solid #1e293b;">
           <div id="protoDeviceFrame" style="width:100%; height:100%; transition:all 0.25s ease; display:flex;">
-            <iframe id="prototypeIframe" src="/api/projects/${currentProject.id}/prototype?t=${Date.now()}" style="width:100%; height:100%; border:none; background:#070b14;" allow="fullscreen"></iframe>
+          <iframe id="prototypeIframe" sandbox="allow-scripts" src="/api/projects/${encodeURIComponent(projectId)}/prototype?t=${Date.now()}" style="width:100%; height:100%; border:none; background:#070b14;" allow="fullscreen"></iframe>
           </div>
 
           <!-- FLOATING VISUAL REFINEMENT POPUP (OPEN-DESIGN CLICK-TO-REFINE) -->
@@ -147,7 +158,6 @@ async function openPrototypeModal() {
 
   modal.style.display = 'flex';
   setPrototypeDevice('desktop');
-  loadInspectorData();
   setupHostBridgeListener();
 }
 
@@ -167,11 +177,24 @@ function setupHostBridgeListener() {
 }
 
 function handleHostBridgeMessage(event) {
+  const iframe = document.getElementById('prototypeIframe');
+  if (!iframe || event.source !== iframe.contentWindow || event.origin !== 'null') return;
   const data = event.data;
   if (!data || typeof data !== 'object') return;
 
-  if (data.type === 'AISDO_ELEMENT_SELECTED') {
-    selectedElementInfo = data;
+  if (data.type === 'AISDO_SPEC_DATA') {
+    if (data.spec && Array.isArray(data.spec.stories) && Array.isArray(data.spec.invariants)) {
+      renderInspectorPanel(data.spec);
+    }
+    return;
+  }
+
+  if (data.type === 'AISDO_ELEMENT_SELECTED' && typeof data.selector === 'string' && typeof data.preview === 'string') {
+    selectedElementInfo = {
+      selector: data.selector.slice(0, 300),
+      tag: typeof data.tag === 'string' ? data.tag.slice(0, 40) : '',
+      preview: data.preview.slice(0, 200)
+    };
     const box = document.getElementById('visualFeedbackBox');
     const selEl = document.getElementById('vfSelector');
     const prevEl = document.getElementById('vfPreview');
@@ -251,7 +274,7 @@ async function submitVisualRefinement() {
 
     const iframe = document.getElementById('prototypeIframe');
     if (iframe) {
-      iframe.src = `/api/projects/${currentProject.id}/prototype?t=${Date.now()}`;
+      iframe.src = `/api/projects/${encodeURIComponent(currentProject.id)}/prototype?t=${Date.now()}`;
     }
     closeVisualFeedbackBox();
     if (isVisualInspectActive) toggleVisualInspect();
@@ -280,24 +303,6 @@ function toggleBddInspector() {
     btn.style.background = isInspectorOpen ? 'var(--primary)' : '';
     btn.style.color = isInspectorOpen ? 'white' : '';
   }
-}
-
-function loadInspectorData() {
-  const iframe = document.getElementById('prototypeIframe');
-  if (!iframe) return;
-
-  iframe.onload = () => {
-    try {
-      const doc = iframe.contentDocument || iframe.contentWindow.document;
-      const specScript = doc.getElementById('spec-data');
-      if (specScript) {
-        const spec = JSON.parse(specScript.textContent);
-        renderInspectorPanel(spec);
-      }
-    } catch (e) {
-      console.warn("Could not read iframe spec data directly:", e);
-    }
-  };
 }
 
 function renderInspectorPanel(spec) {
@@ -445,7 +450,7 @@ async function regeneratePrototype(btn) {
     if (!res.ok) throw new Error(await res.text());
     const iframe = document.getElementById('prototypeIframe');
     if (iframe) {
-      iframe.src = `/api/projects/${currentProject.id}/prototype?t=${Date.now()}`;
+      iframe.src = `/api/projects/${encodeURIComponent(currentProject.id)}/prototype?t=${Date.now()}`;
     }
     if (typeof showToast === 'function') {
       showToast("Đã sinh lại Standalone UI Prototype thành công!");

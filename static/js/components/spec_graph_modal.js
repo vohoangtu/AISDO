@@ -1,5 +1,11 @@
 // AISDO Living Spec Graph Modal (JetBrains ThinkRail SDD Parity)
 
+function escapeSpecGraphHtml(value) {
+  return String(value ?? '').replace(/[&<>"']/g, char => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  })[char]);
+}
+
 async function openSpecGraphModal() {
   if (!currentProject) return;
   let modal = document.getElementById('specGraphModal');
@@ -47,25 +53,25 @@ async function openSpecGraphModal() {
         <div style="background:#eff6ff; border:1px solid #bfdbfe; border-radius:8px; padding:10px 14px;">
           <div style="font-size:0.72rem; color:#1e40af; text-transform:uppercase; font-weight:700;">Độ Phủ Truy Vết (Traceability)</div>
           <div style="font-size:1.6rem; font-weight:700; color:#2563eb; margin-top:2px;">
-            ${m.traceability_pct}% &nbsp;<span class="badge" style="background:${statusColor}; color:white; font-size:0.7rem; vertical-align:middle;">${m.status}</span>
+            ${escapeSpecGraphHtml(m.traceability_pct)}% &nbsp;<span class="badge" style="background:${statusColor}; color:white; font-size:0.7rem; vertical-align:middle;">${escapeSpecGraphHtml(m.status)}</span>
           </div>
         </div>
         <div style="background:#f8fafd; border:1px solid var(--border-subtle); border-radius:8px; padding:10px 14px;">
           <div style="font-size:0.72rem; color:var(--text-secondary); text-transform:uppercase; font-weight:700;">Yêu Cầu & Bất Biến</div>
           <div style="font-size:1.5rem; font-weight:700; color:var(--primary); margin-top:2px;">
-            ${m.requirements_count} REQ <span style="font-size:0.85rem; font-weight:400; color:var(--text-secondary);">• ${m.invariants_count} INV</span>
+            ${escapeSpecGraphHtml(m.requirements_count)} REQ <span style="font-size:0.85rem; font-weight:400; color:var(--text-secondary);">• ${escapeSpecGraphHtml(m.invariants_count)} INV</span>
           </div>
         </div>
         <div style="background:#f8fafd; border:1px solid var(--border-subtle); border-radius:8px; padding:10px 14px;">
           <div style="font-size:0.72rem; color:var(--text-secondary); text-transform:uppercase; font-weight:700;">Hợp Đồng & Phân Hệ</div>
           <div style="font-size:1.5rem; font-weight:700; color:#8e24aa; margin-top:2px;">
-            ${m.contracts_count} CTR
+            ${escapeSpecGraphHtml(m.contracts_count)} CTR
           </div>
         </div>
         <div style="background:#f8fafd; border:1px solid var(--border-subtle); border-radius:8px; padding:10px 14px;">
           <div style="font-size:0.72rem; color:var(--text-secondary); text-transform:uppercase; font-weight:700;">Tasks & Unit Tests</div>
           <div style="font-size:1.5rem; font-weight:700; color:#107c41; margin-top:2px;">
-            ${m.verified_tasks}/${m.tasks_count} Verified
+            ${escapeSpecGraphHtml(m.verified_tasks)}/${escapeSpecGraphHtml(m.tasks_count)} Verified
           </div>
         </div>
       </div>
@@ -74,11 +80,11 @@ async function openSpecGraphModal() {
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
           <div style="font-weight:700; font-size:0.88rem; color:#2563eb;"><i class="fa-solid fa-project-diagram"></i> Sơ Đồ Đồ Thị Đặc Tả Sống (Mermaid Spec Graph):</div>
           <div style="display:flex; gap:6px;">
-            <button class="btn btn-secondary" style="padding:3px 9px; font-size:0.72rem;" onclick="copyMermaidCode(this, \`${(data.mermaid_code || '').replace(/`/g, '\\`')}\`)"><i class="fa-solid fa-copy"></i> Copy Mermaid</button>
+            <button id="copySpecMermaidBtn" class="btn btn-secondary" style="padding:3px 9px; font-size:0.72rem;"><i class="fa-solid fa-copy"></i> Copy Mermaid</button>
           </div>
         </div>
         <div id="specMermaidContainer" style="min-height:200px; display:flex; justify-content:center; align-items:center; background:#fafafa; border-radius:6px; padding:16px;">
-          <pre class="mermaid" style="margin:0; background:transparent;">${data.mermaid_code}</pre>
+          <pre id="specMermaidSource" class="mermaid" style="margin:0; background:transparent;"></pre>
         </div>
       </div>
 
@@ -97,19 +103,31 @@ async function openSpecGraphModal() {
       </div>
     `;
 
+    const mermaidCode = String(data.mermaid_code || '');
+    const sourceEl = document.getElementById('specMermaidSource');
+    sourceEl.textContent = mermaidCode;
+    const copyBtn = document.getElementById('copySpecMermaidBtn');
+    copyBtn.addEventListener('click', () => copyMermaidCode(copyBtn, mermaidCode));
+
     if (typeof mermaid !== 'undefined') {
       const mEl = document.getElementById('specMermaidContainer');
       if (mEl) {
         const chartId = 'spec_chart_' + Date.now();
-        mermaid.render(chartId, data.mermaid_code).then(({svg}) => {
-          mEl.innerHTML = svg;
+        mermaid.render(chartId, mermaidCode).then(({svg}) => {
+          insertSanitizedMermaidSvg(mEl, svg);
         }).catch(e => {
           console.warn("Mermaid spec render err:", e);
         });
       }
     }
   } catch (err) {
-    document.getElementById('specLoading').innerHTML = `<span style="color:var(--danger);"><i class="fa-solid fa-circle-exclamation"></i> Lỗi tải Spec Graph: ${err.message}</span>`;
+    const loading = document.getElementById('specLoading');
+    const error = document.createElement('span');
+    error.style.color = 'var(--danger)';
+    const icon = document.createElement('i');
+    icon.className = 'fa-solid fa-circle-exclamation';
+    error.append(icon, document.createTextNode(` Lỗi tải Spec Graph: ${err.message}`));
+    loading.replaceChildren(error);
   }
 }
 

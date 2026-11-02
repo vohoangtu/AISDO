@@ -28,13 +28,34 @@ Architecture Principles:
 """
 
 import os
+import errno
 import re
 import json
 import html
 import logging
+import secrets
+import stat
+from contextlib import contextmanager
 from typing import Dict, Any, List, Optional
 
 logger = logging.getLogger("aisdo.prototyper")
+MAX_PROTOTYPE_HTML_BYTES = 5_000_000
+
+
+def _json_for_javascript(value: Any) -> str:
+    """Serialize data as a JavaScript literal safe for both source and script elements."""
+    return (
+        json.dumps(value, ensure_ascii=False, allow_nan=False)
+        .replace("&", "\\u0026")
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("\u2028", "\\u2028")
+        .replace("\u2029", "\\u2029")
+    )
+
+
+class PrototypeFileTooLargeError(ValueError):
+    pass
 
 
 class UIPrototyper:
@@ -43,18 +64,192 @@ class UIPrototyper:
     def __init__(self, workspaces_dir: str = "workspaces"):
         self.workspaces_dir = workspaces_dir
 
+    def _safe_project_path(self, project_id: str, *parts: str) -> str:
+        if (not isinstance(project_id, str) or not project_id
+                or any(not (char.isalnum() or char in "_-") for char in project_id)):
+            raise ValueError("Invalid project ID")
+        base_dir = os.path.realpath(self.workspaces_dir)
+        project_dir = os.path.join(base_dir, project_id)
+        if (os.path.islink(project_dir)
+                or os.path.commonpath((base_dir, os.path.realpath(project_dir))) != base_dir):
+            raise ValueError("Project path must stay inside the workspace root")
+        lexical_target = os.path.abspath(os.path.join(project_dir, *parts))
+        current = base_dir
+        for component in os.path.relpath(lexical_target, base_dir).split(os.sep):
+            current = os.path.join(current, component)
+            if os.path.islink(current):
+                raise ValueError("Prototype paths must not traverse workspace symlinks")
+        target = os.path.realpath(lexical_target)
+        try:
+            contained = os.path.commonpath((project_dir, target)) == project_dir
+        except ValueError:
+            contained = False
+        if not contained:
+            raise ValueError("Prototype path must stay inside the project workspace")
+        return target
+
+    def _read_project_file(self, project_id: str, *parts: str, max_bytes: int = MAX_PROTOTYPE_HTML_BYTES) -> str:
+        if not parts or any(
+            not isinstance(part, str) or not part or part in (".", "..")
+            or "/" in part or "\\" in part or "\x00" in part
+            for part in parts
+        ):
+            raise ValueError("Invalid project file path")
+        self._safe_project_path(project_id, *parts)
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        parent_fd = None
+        try:
+            base_dir = os.path.realpath(self.workspaces_dir)
+            if os.open in getattr(os, "supports_dir_fd", set()) and hasattr(os, "O_DIRECTORY"):
+                directory_flags = os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0)
+                parent_fd = os.open(base_dir, directory_flags)
+                for component in (project_id, *parts[:-1]):
+                    next_fd = os.open(component, directory_flags, dir_fd=parent_fd)
+                    os.close(parent_fd)
+                    parent_fd = next_fd
+                fd = os.open(parts[-1], flags, dir_fd=parent_fd)
+            else:
+                # Linux uses the descriptor-relative path above. On platforms
+                # without dir_fd support, recheck all components immediately
+                # before opening while retaining O_NOFOLLOW for the final file.
+                target_path = self._safe_project_path(project_id, *parts)
+                fd = os.open(target_path, flags)
+        except OSError as exc:
+            if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+                raise ValueError("Project file path must not traverse symlinks") from exc
+            raise
+        finally:
+            if parent_fd is not None:
+                os.close(parent_fd)
+        with os.fdopen(fd, "rb") as source:
+            file_stat = os.fstat(source.fileno())
+            if not stat.S_ISREG(file_stat.st_mode):
+                raise ValueError("Project file must be a regular file")
+            if file_stat.st_size > max_bytes:
+                raise PrototypeFileTooLargeError(f"Project file exceeds the {max_bytes}-byte limit")
+            raw = source.read(max_bytes + 1)
+            if len(raw) > max_bytes:
+                raise PrototypeFileTooLargeError(f"Project file exceeds the {max_bytes}-byte limit")
+        return raw.decode("utf-8", errors="replace")
+
+    def _ensure_project_directory(self, project_id: str, *parts: str) -> str:
+        """Create a project directory by descriptor so a swapped symlink is never traversed."""
+        self._safe_project_path(project_id, *parts)
+        if any(not part or part in (".", "..") or "/" in part or "\\" in part or "\x00" in part for part in parts):
+            raise ValueError("Invalid project directory path")
+        base_dir = os.path.realpath(self.workspaces_dir)
+        if os.open in getattr(os, "supports_dir_fd", set()) and hasattr(os, "O_DIRECTORY"):
+            flags = os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0)
+            current_fd = os.open(base_dir, flags)
+            try:
+                for component in (project_id, *parts):
+                    try:
+                        next_fd = os.open(component, flags, dir_fd=current_fd)
+                    except FileNotFoundError:
+                        try:
+                            os.mkdir(component, 0o700, dir_fd=current_fd)
+                        except FileExistsError:
+                            pass
+                        next_fd = os.open(component, flags, dir_fd=current_fd)
+                    os.close(current_fd)
+                    current_fd = next_fd
+            finally:
+                os.close(current_fd)
+        else:
+            target = self._safe_project_path(project_id, *parts)
+            os.makedirs(target, exist_ok=True)
+        return self._safe_project_path(project_id, *parts)
+
+    @contextmanager
+    def _open_project_file_for_write(self, project_id: str, *parts: str):
+        """Stage project output and atomically replace the destination after writing."""
+        if not parts or any(
+            not isinstance(part, str) or not part or part in (".", "..")
+            or "/" in part or "\\" in part or "\x00" in part
+            for part in parts
+        ):
+            raise ValueError("Invalid project file path")
+        self._safe_project_path(project_id, *parts)
+
+        base_dir = os.path.realpath(self.workspaces_dir)
+        dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+        file_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+        if os.open in getattr(os, "supports_dir_fd", set()) and hasattr(os, "O_DIRECTORY"):
+            parent_fd = os.open(base_dir, dir_flags)
+            try:
+                for component in (project_id, *parts[:-1]):
+                    try:
+                        next_fd = os.open(component, dir_flags, dir_fd=parent_fd)
+                    except FileNotFoundError:
+                        try:
+                            os.mkdir(component, 0o700, dir_fd=parent_fd)
+                        except FileExistsError:
+                            pass
+                        next_fd = os.open(component, dir_flags, dir_fd=parent_fd)
+                    os.close(parent_fd)
+                    parent_fd = next_fd
+                try:
+                    existing = os.stat(parts[-1], dir_fd=parent_fd, follow_symlinks=False)
+                except FileNotFoundError:
+                    existing = None
+                if existing is not None and (
+                    not stat.S_ISREG(existing.st_mode) or existing.st_nlink > 1
+                ):
+                    raise ValueError("Project output must be a regular, unlinked file")
+                temp_leaf = f".aisdo-write-{secrets.token_hex(16)}.tmp"
+                fd = os.open(temp_leaf, file_flags, 0o600, dir_fd=parent_fd)
+                try:
+                    with os.fdopen(fd, "w", encoding="utf-8") as output:
+                        yield output
+                        output.flush()
+                        os.fsync(output.fileno())
+                    os.replace(temp_leaf, parts[-1], src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+                finally:
+                    try:
+                        os.unlink(temp_leaf, dir_fd=parent_fd)
+                    except FileNotFoundError:
+                        pass
+            finally:
+                os.close(parent_fd)
+        else:
+            target = self._safe_project_path(project_id, *parts)
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            target = self._safe_project_path(project_id, *parts)
+            if os.path.lexists(target):
+                existing = os.lstat(target)
+                if not stat.S_ISREG(existing.st_mode) or existing.st_nlink > 1:
+                    raise ValueError("Project output must be a regular, unlinked file")
+            temp_path = target + f".aisdo-write-{secrets.token_hex(16)}.tmp"
+            fd = os.open(temp_path, file_flags, 0o600)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as output:
+                    yield output
+                    output.flush()
+                    os.fsync(output.fileno())
+                os.replace(temp_path, target)
+            finally:
+                try:
+                    os.unlink(temp_path)
+                except FileNotFoundError:
+                    pass
+
     def get_prototype_dir(self, project_id: str) -> str:
-        proto_dir = os.path.join(self.workspaces_dir, project_id, "docs", "prototype")
-        os.makedirs(proto_dir, exist_ok=True)
-        return proto_dir
+        return self._ensure_project_directory(project_id, "docs", "prototype")
 
     def get_prototype_file_path(self, project_id: str) -> str:
-        return os.path.join(self.get_prototype_dir(project_id), "index.html")
+        prototype_dir = self.get_prototype_dir(project_id)
+        candidate = os.path.join(prototype_dir, "index.html")
+        if os.path.islink(candidate):
+            raise ValueError("Prototype file must not be a symlink")
+        return self._safe_project_path(project_id, "docs", "prototype", "index.html")
+
+    def read_prototype_file(self, project_id: str) -> str:
+        """Read a bounded regular prototype file without following a final symlink."""
+        self.get_prototype_file_path(project_id)
+        return self._read_project_file(project_id, "docs", "prototype", "index.html")
 
     def get_frontend_dir(self, project_id: str) -> str:
-        fe_dir = os.path.join(self.workspaces_dir, project_id, "frontend")
-        os.makedirs(fe_dir, exist_ok=True)
-        return fe_dir
+        return self._ensure_project_directory(project_id, "frontend")
 
     # =========================================================================
     # 1. DESIGN SYSTEM SPECIFICATION (DESIGN.MD)
@@ -68,9 +263,8 @@ class UIPrototyper:
         domain: str = "general_enterprise"
     ) -> Dict[str, Any]:
         """Generates or retrieves workspaces/{project_id}/docs/DESIGN.md design tokens."""
-        docs_dir = os.path.join(self.workspaces_dir, project_id, "docs")
-        os.makedirs(docs_dir, exist_ok=True)
-        design_path = os.path.join(docs_dir, "DESIGN.md")
+        docs_dir = self._ensure_project_directory(project_id, "docs")
+        design_path = self._safe_project_path(project_id, "docs", "DESIGN.md")
 
         color_palettes = {
             "ecommerce": {
@@ -161,10 +355,10 @@ class UIPrototyper:
 - **Success State**: High-fidelity interactive UI with real business invariant enforcement.
 """
             try:
-                with open(design_path, "w", encoding="utf-8") as f:
+                with self._open_project_file_for_write(project_id, "docs", "DESIGN.md") as f:
                     f.write(design_md_content)
             except Exception as e:
-                logger.warning(f"[UIPrototyper] Could not write DESIGN.md: {e}")
+                logger.warning(f"[UIPrototyper] Could not write DESIGN.md ({type(e).__name__})")
 
         return tokens
 
@@ -228,7 +422,7 @@ class UIPrototyper:
                         "design_tokens": {}
                     }
             except Exception as _e:
-                logger.warning(f"[UIPrototyper] Failed reading DB spec items: {_e}")
+                logger.warning(f"[UIPrototyper] Failed reading DB spec items ({type(_e).__name__})")
 
         content = prd_content or ""
         domain = self.detect_domain(project_name, project_idea, content)
@@ -1356,7 +1550,7 @@ class UIPrototyper:
         domain = spec.get("domain", "general_enterprise")
         tokens = spec.get("design_tokens", {}) or {}
 
-        spec_json = json.dumps(spec, ensure_ascii=False)
+        spec_json = _json_for_javascript(spec)
 
         # Build dynamic screen tabs
         tabs_html = ""
@@ -1374,9 +1568,12 @@ class UIPrototyper:
             icon = self._get_screen_icon(sc.get("name", ""), sc["id"], domain)
             s_name = html.escape(sc.get("name", sc["id"]))
 
+            screen_id = str(sc.get("id", ""))
+            screen_id_html = html.escape(screen_id, quote=True)
+            screen_id_js = _json_for_javascript(screen_id)
             tabs_html += f"""
-            <button onclick="switchScreen('{sc['id']}')" id="tab-{sc['id']}" class="nav-btn {active_cls} px-3 py-1.5 rounded-lg text-xs font-medium text-slate-400 hover:text-white transition whitespace-nowrap flex items-center gap-1.5">
-                <i class="{icon} text-xs"></i> {sc['id']}: {s_name}
+            <button onclick="switchScreen({html.escape(screen_id_js, quote=True)})" id="tab-{screen_id_html}" class="nav-btn {active_cls} px-3 py-1.5 rounded-lg text-xs font-medium text-slate-400 hover:text-white transition whitespace-nowrap flex items-center gap-1.5">
+                <i class="{icon} text-xs"></i> {screen_id_html}: {s_name}
             </button>"""
 
             loading_html = self._render_screen_skeleton(sc.get("loading", ""))
@@ -1385,7 +1582,7 @@ class UIPrototyper:
             success_html = self._render_domain_screen_success(sc, spec)
 
             screens_html += f"""
-            <div id="screen-{sc['id']}" class="screen-view {hidden_cls} space-y-6">
+            <div id="screen-{screen_id_html}" class="screen-view {hidden_cls} space-y-6">
                 <div class="state-loading hidden">{loading_html}</div>
                 <div class="state-empty hidden">{empty_html}</div>
                 <div class="state-error hidden">{error_html}</div>
@@ -1398,7 +1595,7 @@ class UIPrototyper:
             inv_items_html += f"""
             <div class="p-3.5 rounded-xl bg-slate-950 border border-slate-800 space-y-1">
                 <div class="flex items-center justify-between">
-                    <span class="font-mono text-xs font-bold text-blue-400">{inv['id']}</span>
+                    <span class="font-mono text-xs font-bold text-blue-400">{html.escape(str(inv.get('id', '')))}</span>
                     <span class="text-[10px] px-2 py-0.5 rounded bg-blue-500/10 text-blue-300 font-semibold">{html.escape(inv.get('enforcement', 'Constraint'))}</span>
                 </div>
                 <div class="font-semibold text-white text-xs">{html.escape(inv.get('name', ''))}</div>
@@ -1546,7 +1743,7 @@ class UIPrototyper:
             }
         ];
 """
-            boot_js = f"renderHomeProducts(); renderCatalog(); renderAdminTable(); switchScreen('{first_screen_id}');"
+            boot_js = f"renderHomeProducts(); renderCatalog(); renderAdminTable(); switchScreen({_json_for_javascript(first_screen_id)});"
             domain_js = """        // Render e-commerce products
         function renderHomeProducts() {
             const grid = document.getElementById('homeProductGrid');
@@ -1908,7 +2105,7 @@ class UIPrototyper:
 """
         elif domain == "banking_fintech":
             products_init_js = "const mockProducts = [];"
-            boot_js = f"switchScreen('{first_screen_id}');"
+            boot_js = f"switchScreen({_json_for_javascript(first_screen_id)});"
             domain_js = """        // Banking Functions
         function promptNewTransaction() {
             const name = prompt("Nhập tên chủ tài khoản nhận (INV-01):");
@@ -1925,7 +2122,7 @@ class UIPrototyper:
                 const tr = document.createElement('tr');
                 tr.innerHTML = `
                     <td class="p-3 font-mono text-emerald-400 font-bold">${txId}</td>
-                    <td class="p-3 font-semibold text-white">${name}</td>
+                    <td class="p-3 font-semibold text-white">${escapeHtml(name)}</td>
                     <td class="p-3 font-mono font-bold text-white">${amount.toLocaleString('vi-VN')} đ</td>
                     <td class="p-3 font-mono text-[11px] text-slate-400">b9a1...e4c8 (64 hex)</td>
                     <td class="p-3"><span class="px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 text-[10px] font-bold">SHA-256 VERIFIED</span></td>
@@ -1963,7 +2160,7 @@ class UIPrototyper:
 """
         else:
             products_init_js = "const mockProducts = [];"
-            boot_js = f"switchScreen('{first_screen_id}');"
+            boot_js = f"switchScreen({_json_for_javascript(first_screen_id)});"
             domain_js = """        function promptGenericRecord() {
             const title = prompt("Nhập tiêu đề bản ghi nghiệp vụ mới:");
             if (!title || !title.trim()) return;
@@ -1973,7 +2170,7 @@ class UIPrototyper:
                 const tr = document.createElement('tr');
                 tr.innerHTML = `
                     <td class="p-3 font-mono text-blue-400 font-bold">${recId}</td>
-                    <td class="p-3 font-semibold text-white">${title}</td>
+                    <td class="p-3 font-semibold text-white">${escapeHtml(title)}</td>
                     <td class="p-3">Người dùng</td>
                     <td class="p-3 text-slate-400">Vừa xong</td>
                     <td class="p-3"><span class="px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 text-[10px] font-bold">CREATED</span></td>
@@ -2106,9 +2303,14 @@ __SPEC_JSON__
 
     <!-- CLIENT INTERACTIVE ENGINE -->
     <script>
-        let currentScreen = '__FIRST_SCREEN_ID__';
+        let currentScreen = __FIRST_SCREEN_ID__;
         let currentSimulationState = 'success';
         const specData = JSON.parse(document.getElementById('spec-data').textContent);
+        function escapeHtml(value) {
+            return String(value).replace(/[&<>"']/g, (char) => ({
+                '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+            })[char]);
+        }
 
         __PRODUCTS_INIT_JS__
 
@@ -2171,6 +2373,7 @@ __SPEC_JSON__
             inspectMode: false,
             init() {
                 window.addEventListener('message', (event) => {
+                    if (event.source !== window.parent || window.parent === window) return;
                     const data = event.data;
                     if (!data || typeof data !== 'object') return;
                     if (data.type === 'AISDO_SET_STATE') {
@@ -2215,6 +2418,7 @@ __SPEC_JSON__
                     }, '*');
                 }, true);
 
+                window.parent.postMessage({ type: 'AISDO_SPEC_DATA', spec: specData }, '*');
                 window.parent.postMessage({ type: 'AISDO_BRIDGE_READY' }, '*');
             }
         };
@@ -2236,7 +2440,7 @@ __SPEC_JSON__
             "__SCREENS_HTML__": screens_html,
             "__INV_ITEMS_HTML__": inv_items_html,
             "__DOMAIN_MODALS_HTML__": domain_modals_html,
-            "__FIRST_SCREEN_ID__": first_screen_id,
+            "__FIRST_SCREEN_ID__": _json_for_javascript(first_screen_id),
             "__PRODUCTS_INIT_JS__": products_init_js,
             "__BOOT_JS__": boot_js,
             "__DOMAIN_JS__": domain_js,
@@ -2295,7 +2499,7 @@ __SPEC_JSON__
                 "vite": "^5.1.6"
             }
         }
-        with open(os.path.join(fe_dir, "package.json"), "w", encoding="utf-8") as f:
+        with self._open_project_file_for_write(project_id, "frontend", "package.json") as f:
             json.dump(package_json, f, indent=2, ensure_ascii=False)
 
         # 2. vite.config.js
@@ -2307,7 +2511,7 @@ export default defineConfig({
   server: { port: 3000 }
 });
 """
-        with open(os.path.join(fe_dir, "vite.config.js"), "w", encoding="utf-8") as f:
+        with self._open_project_file_for_write(project_id, "frontend", "vite.config.js") as f:
             f.write(vite_config)
 
         # 3. tailwind.config.js
@@ -2321,20 +2525,20 @@ export default {
     extend: {
       colors: {
         brand: {
-          500: '__PRIMARY__',
-          600: '__PRIMARY__'
+          500: __PRIMARY__,
+          600: __PRIMARY__
         }
       }
     },
   },
   plugins: [],
 }
-""".replace("__PRIMARY__", primary)
-        with open(os.path.join(fe_dir, "tailwind.config.js"), "w", encoding="utf-8") as f:
+        """.replace("__PRIMARY__", _json_for_javascript(str(primary)))
+        with self._open_project_file_for_write(project_id, "frontend", "tailwind.config.js") as f:
             f.write(tailwind_config)
 
         # 4. postcss.config.js
-        with open(os.path.join(fe_dir, "postcss.config.js"), "w", encoding="utf-8") as f:
+        with self._open_project_file_for_write(project_id, "frontend", "postcss.config.js") as f:
             f.write("export default { plugins: { tailwindcss: {}, autoprefixer: {} } };\n")
 
         # 5. index.html
@@ -2351,13 +2555,12 @@ export default {
   </body>
 </html>
 """
-        with open(os.path.join(fe_dir, "index.html"), "w", encoding="utf-8") as f:
+        with self._open_project_file_for_write(project_id, "frontend", "index.html") as f:
             f.write(index_html)
 
         # 6. src/index.css
-        src_dir = os.path.join(fe_dir, "src")
-        os.makedirs(src_dir, exist_ok=True)
-        with open(os.path.join(src_dir, "index.css"), "w", encoding="utf-8") as f:
+        src_dir = self._ensure_project_directory(project_id, "frontend", "src")
+        with self._open_project_file_for_write(project_id, "frontend", "src", "index.css") as f:
             f.write("@tailwind base;\n@tailwind components;\n@tailwind utilities;\n")
 
         # 7. src/main.jsx
@@ -2372,7 +2575,7 @@ ReactDOM.createRoot(document.getElementById('root')).render(
   </React.StrictMode>,
 );
 """
-        with open(os.path.join(src_dir, "main.jsx"), "w", encoding="utf-8") as f:
+        with self._open_project_file_for_write(project_id, "frontend", "src", "main.jsx") as f:
             f.write(main_jsx)
 
         # 8. src/App.jsx with PRD 2.3 Screen State Machine
@@ -2382,11 +2585,11 @@ ReactDOM.createRoot(document.getElementById('root')).render(
         app_jsx = f"""import React, {{ useState, useEffect }} from 'react';
 
 export default function App() {{
-  const [activeScreen, setActiveScreen] = useState('{first_screen}');
+  const [activeScreen, setActiveScreen] = useState({_json_for_javascript(first_screen)});
   const [activeState, setActiveState] = useState('success');
 
-  const screens = {json.dumps(screens, ensure_ascii=False)};
-  const invariants = {json.dumps(spec.get("invariants", []), ensure_ascii=False)};
+  const screens = {_json_for_javascript(screens)};
+  const invariants = {_json_for_javascript(spec.get("invariants", []))};
 
   useEffect(() => {{
     const handler = (event) => {{
@@ -2462,16 +2665,15 @@ export default function App() {{
   );
 }}
 """
-        with open(os.path.join(src_dir, "App.jsx"), "w", encoding="utf-8") as f:
+        with self._open_project_file_for_write(project_id, "frontend", "src", "App.jsx") as f:
             f.write(app_jsx)
-        with open(os.path.join(src_dir, "App.tsx"), "w", encoding="utf-8") as f:
+        with self._open_project_file_for_write(project_id, "frontend", "src", "App.tsx") as f:
             f.write(app_jsx)
 
         # Mock data module
-        mock_dir = os.path.join(src_dir, "mock")
-        os.makedirs(mock_dir, exist_ok=True)
-        with open(os.path.join(mock_dir, "data.ts"), "w", encoding="utf-8") as f:
-            f.write(f"export const mockSpec = {json.dumps(spec, ensure_ascii=False)};\n")
+        mock_dir = self._ensure_project_directory(project_id, "frontend", "src", "mock")
+        with self._open_project_file_for_write(project_id, "frontend", "src", "mock", "data.ts") as f:
+            f.write(f"export const mockSpec = {_json_for_javascript(spec)};\n")
 
         # 9. README.md
         readme = f"""# Frontend Client — {p_name}
@@ -2485,7 +2687,7 @@ npm run dev
 npm run build
 ```
 """
-        with open(os.path.join(fe_dir, "README.md"), "w", encoding="utf-8") as f:
+        with self._open_project_file_for_write(project_id, "frontend", "README.md") as f:
             f.write(readme)
 
         return {"status": "SUCCESS", "frontend_dir": fe_dir}
@@ -2511,13 +2713,12 @@ npm run build
             prd_content = stages["2"].get("content", "")
 
         if not prd_content:
-            prd_file = os.path.join(self.workspaces_dir, project_id, "docs", "02_PRD_SPECIFICATION.md")
+            prd_file = self._safe_project_path(project_id, "docs", "02_PRD_SPECIFICATION.md")
             if os.path.exists(prd_file):
                 try:
-                    with open(prd_file, "r", encoding="utf-8") as f:
-                        prd_content = f.read()
+                    prd_content = self._read_project_file(project_id, "docs", "02_PRD_SPECIFICATION.md")
                 except Exception as e:
-                    logger.warning(f"[UIPrototyper] Could not read PRD file: {e}")
+                    logger.warning(f"[UIPrototyper] Could not read PRD file ({type(e).__name__})")
 
         spec = self.extract_prd_structure(prd_content, project_name, project_idea, project_id=project_id)
         design_tokens = self.get_or_create_design_system(project_id, project_name, project_idea, spec["domain"])
@@ -2527,7 +2728,7 @@ npm run build
         try:
             self.scaffold_react_project(project_id, spec)
         except Exception as e:
-            logger.warning(f"[UIPrototyper] React scaffolding warning: {e}")
+            logger.warning(f"[UIPrototyper] React scaffolding warning ({type(e).__name__})")
 
         skip_ai = os.getenv("AISDO_SKIP_AI_PROTOTYPE") == "1" or project.get("skip_ai_prototype") or not use_ai
         ai_html = None
@@ -2536,7 +2737,7 @@ npm run build
             try:
                 ai_html = await self._generate_with_ai(project_id, project_name, project_idea, prd_content, spec, custom_feedback)
             except Exception as e:
-                logger.warning(f"[UIPrototyper] AI generation exception: {e}")
+                logger.warning(f"[UIPrototyper] AI generation exception ({type(e).__name__})")
 
         if ai_html and self._validate_prototype_html(ai_html, project_name):
             html_code = ai_html
@@ -2546,7 +2747,11 @@ npm run build
             logger.info(f"[UIPrototyper] Used Universal PRD 2.3 Multi-Screen State Template ({len(html_code)} bytes)")
 
         target_path = self.get_prototype_file_path(project_id)
-        with open(target_path, "w", encoding="utf-8") as f:
+        if len(html_code.encode("utf-8")) > MAX_PROTOTYPE_HTML_BYTES:
+            raise PrototypeFileTooLargeError(
+                f"Generated prototype exceeds the {MAX_PROTOTYPE_HTML_BYTES}-byte limit"
+            )
+        with self._open_project_file_for_write(project_id, "docs", "prototype", "index.html") as f:
             f.write(html_code)
 
         return html_code
@@ -2568,12 +2773,11 @@ npm run build
         inv_txt = "\n".join([f"- {inv['id']}: {inv['name']} ({inv['rule']})" for inv in spec["invariants"][:6]])
         scr_txt = "\n".join([f"- {sc['id']}: {sc['name']} ({sc['path']}) -> Loading: {sc['loading']} | Empty: {sc['empty']} | Error: {sc['error']}" for sc in spec["screens"][:6]])
 
-        design_file_path = os.path.join(self.workspaces_dir, project_id, "docs", "DESIGN.md")
+        design_file_path = self._safe_project_path(project_id, "docs", "DESIGN.md")
         design_text = ""
         if os.path.exists(design_file_path):
             try:
-                with open(design_file_path, "r", encoding="utf-8") as f:
-                    design_text = f.read()[:2000]
+                design_text = self._read_project_file(project_id, "docs", "DESIGN.md")[:2000]
             except Exception:
                 pass
 

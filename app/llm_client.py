@@ -61,7 +61,10 @@ class LLMClient:
             return output.stdout_content.strip()
 
         if output.error:
-            print(f"[LLMClient] Engine '{output.engine_used}' returned error: {output.error}")
+            print(
+                f"[LLMClient] Engine '{output.engine_used}' returned an error "
+                f"(exit code {output.exit_code}); details are omitted to protect prompt and credential data."
+            )
 
         return ""
 

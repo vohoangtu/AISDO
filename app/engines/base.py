@@ -1,7 +1,19 @@
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from enum import Enum
+import os
+import shlex
 from typing import Optional, Dict, Any, List
+
+
+def split_test_command(command: str) -> List[str]:
+    """Parse a configured test command without invoking a shell interpreter."""
+    if not isinstance(command, str) or not command.strip():
+        raise ValueError("Test command is empty")
+    argv = shlex.split(command, posix=os.name != "nt")
+    if not argv:
+        raise ValueError("Test command is empty")
+    return argv
 
 
 class EngineKind(str, Enum):

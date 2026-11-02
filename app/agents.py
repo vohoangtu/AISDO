@@ -310,7 +310,7 @@ class PMAgent(AIAgent):
 Mô tả yêu cầu ban đầu từ CTO (Fox): {idea}
 Mô hình SDLC: {project_type.upper()}
 Workspace cô lập: {workspace_path}
-Chính sách bảo mật: {'Source Code Privacy Shield (On-premise Sandbox + Zero Data Retention)' if privacy_mode else 'Standard Enterprise'}
+Chính sách xử lý dữ liệu: {'Chỉ dùng endpoint OpenAI-compatible trên loopback; AISDO không gửi prompt tới agent CLI bên ngoài. Chính sách chuyển tiếp/lưu trữ phía local gateway do gateway quản lý.' if privacy_mode else 'Dùng engine/provider đang được cấu hình.'}
 
 Hãy thực hiện **Phân tích Khả thi, Phạm vi & Rủi ro Ban đầu (Stage 01 — Executive Intake Dossier)** thật sâu sắc bằng tiếng Việt.
 BẮT BUỘC chia thành đúng 3 phần đánh số rõ ràng bằng tiêu đề `## 1. ...`, `## 2. ...`, `## 3. ...` theo cấu trúc:
@@ -331,7 +331,7 @@ Trình bày bằng Markdown chuyên nghiệp, có bảng rõ ràng cho In-Scope/
         prompt = f"""Dự án Doanh nghiệp: {project_name}
 Ý tưởng & Bài toán cốt lõi: {idea}
 Loại hình SDLC: {project_type}
-Chính sách bảo mật: {'Source Code Privacy Shield (On-premise Sandbox)' if privacy_mode else 'Standard Enterprise'}
+Chính sách xử lý dữ liệu: {'Chỉ dùng endpoint OpenAI-compatible trên loopback; AISDO không gửi prompt tới agent CLI bên ngoài. Chính sách chuyển tiếp/lưu trữ phía local gateway do gateway quản lý.' if privacy_mode else 'Dùng engine/provider đang được cấu hình.'}
 
 Hồ sơ Phân tích Khả thi & Rủi ro từ Stage 01:
 {intake_content[:6000]}
@@ -423,7 +423,7 @@ HÃY CẬP NHẬT VÀ HOÀN THIỆN LẠI TOÀN BỘ TÀI LIỆU (giữ nguyên 
 - **Giả định nghiệp vụ (Key Assumptions):**
   1. Dữ liệu giao tiếp giữa các phân hệ tuân thủ định dạng chuẩn JSON/UTF-8.
   2. Môi trường thực thi có sẵn Python 3.12+ và SQLite WAL hỗ trợ giao dịch ACID.
-- **Chính sách bảo mật:** {'Source Code Privacy Shield (On-premise Sandbox + Zero Data Retention)' if privacy_mode else 'Standard Enterprise Mode'}.
+- **Chính sách xử lý dữ liệu:** {'AISDO chỉ gửi prompt tới endpoint OpenAI-compatible trên loopback và tắt agent CLI bên ngoài; việc local gateway có chuyển tiếp dữ liệu hay không phụ thuộc cấu hình gateway.' if privacy_mode else 'Dùng engine/provider đang được cấu hình.'}.
 
 ---
 
@@ -549,7 +549,10 @@ class ArchitectAgent(AIAgent):
             default_tier="reasoning"
         )
 
-    async def generate_section(self, section_spec: Dict[str, Any], project_name: str, prd_summary: str, idea: str = "") -> str:
+    async def generate_section(
+        self, section_spec: Dict[str, Any], project_name: str, prd_summary: str,
+        idea: str = "", project_id: str = ""
+    ) -> str:
         sections = get_sections_for_stage(3)
         sec_list = "\n".join([f"- **`## {s['title']}`**: {s['prompt']}" for s in sections])
 
@@ -561,7 +564,8 @@ class ArchitectAgent(AIAgent):
                 bank_id="architecture",
                 query=f"{project_name} {idea}",
                 agent_role="Bob (Architect)",
-                limit=2
+                limit=2,
+                project_ids=list(dict.fromkeys(["", project_id])) if project_id else [""],
             )
             if ref and ref.get("text"):
                 arch_reflection = f"\n\n{ref['text']}\n"
@@ -872,7 +876,8 @@ Hãy cập nhật lại đầy đủ cả 2 phần (`## 1. Ma Trận Truy Vết 
                                 "acceptance_criteria": t.get("acceptance_criteria", "Unit tests kiểm tra đầy đủ luồng chính và xử lý ngoại lệ."),
                                 "subsystem_id": t.get("subsystem_id") or sub_default,
                                 "epic_id": t.get("epic_id") or f"EPC-0{(idx % 3) + 1}",
-                                "status": "PENDING"
+                                "status": "PENDING",
+                                "depends_on": str(t.get("depends_on") or "").strip().upper(),
                             })
                         return cleaned
                 except Exception:
@@ -1238,7 +1243,9 @@ Module `src/{module_name}.py` ĐÃ TỒN TẠI từ Sprint trước. BẮT BUỘ
                 bank_id="qa_guidelines",
                 query=f"{module_name} {task.get('title', '')} {task.get('tech_stack', '')}",
                 agent_role="Charlie (QA Lead)",
-                limit=2
+                limit=2,
+                project_ids=list(dict.fromkeys(["", str(task.get("project_id") or "")]))
+                if task.get("project_id") else [""],
             )
             if ref and ref.get("text"):
                 existing_context += f"\n{ref['text']}\n"
@@ -1368,14 +1375,16 @@ YÊU CẦU: Duy trì tương thích ngược cho các method cũ, đồng thời
 {workspace_api_context[:1500]}
 """
 
-        # Cognitive Memory Reflection (Hindsight-inspired Cross-Project Learning)
+        # Reflect only on globally shareable or current-project memories.
         try:
             from app.memory_engine import cognitive_memory
             reflection = cognitive_memory.reflect(
                 bank_id="dev_patterns",
                 query=f"{module_name} {task.get('title', '')} {task.get('tech_stack', '')}",
                 agent_role="Alex (Senior Dev)",
-                limit=2
+                limit=2,
+                project_ids=list(dict.fromkeys(["", str(task.get("project_id") or "")]))
+                if task.get("project_id") else [""],
             )
             if reflection and reflection.get("text"):
                 existing_context += f"\n{reflection['text']}\n"
@@ -1820,7 +1829,9 @@ YÊU CẦU: Giữ nguyên các test cases cũ để đảm bảo không bị h�
                 bank_id="qa_guidelines",
                 query=f"{module_name} {task.get('title', '')} {task.get('tech_stack', '')}",
                 agent_role="Charlie (QA Lead)",
-                limit=2
+                limit=2,
+                project_ids=list(dict.fromkeys(["", str(task.get("project_id") or "")]))
+                if task.get("project_id") else [""],
             )
             if ref and ref.get("text"):
                 existing_context += f"\n{ref['text']}\n"

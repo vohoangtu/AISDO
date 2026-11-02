@@ -7,7 +7,7 @@ class TestSASTSecurityScanner(unittest.TestCase):
     def setUp(self):
         self.temp_dir = tempfile.TemporaryDirectory()
         self.proj_id = "test_sast_proj"
-        real_runner._custom_workspace_paths[self.proj_id] = self.temp_dir.name
+        real_runner.set_custom_workspace_path(self.proj_id, self.temp_dir.name)
         self.src_dir = os.path.join(self.temp_dir.name, "src")
         os.makedirs(self.src_dir, exist_ok=True)
 
@@ -66,6 +66,43 @@ def safe_query(cursor, user_id: int):
         self.assertTrue(res["passed"])
         self.assertEqual(res["status"], "PASSED")
         self.assertEqual(res["findings_count"], 0)
+
+    def test_secrets_are_scanned_in_root_and_polyglot_layouts(self):
+        paths = ("index.js", "pkg/module.go", "services/frontend/view.tsx",
+                 "lib/config.yaml", "packages/ui/view.JSX", "settings.toml")
+        for relative in paths:
+            with self.subTest(path=relative):
+                path = os.path.join(self.temp_dir.name, relative)
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "w") as source:
+                    source.write('TOKEN = "sk-' + 'a' * 30 + '"\n')
+                try:
+                    result = real_runner.run_sast_and_secret_scan(self.proj_id)
+                    self.assertFalse(result["passed"])
+                    self.assertTrue(any(f["type"] == "SECRET_LEAK" for f in result["findings"]))
+                finally:
+                    os.unlink(path)
+
+    def test_symlink_source_cannot_be_silently_certified(self):
+        os.symlink("missing-target.py", os.path.join(self.src_dir, "hidden.py"))
+        result = real_runner.run_sast_and_secret_scan(self.proj_id)
+        self.assertFalse(result["passed"])
+        self.assertTrue(result["scan_incomplete"])
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "Requires POSIX FIFO")
+    def test_special_source_cannot_be_silently_certified(self):
+        os.mkfifo(os.path.join(self.src_dir, "hidden.py"))
+        result = real_runner.run_sast_and_secret_scan(self.proj_id)
+        self.assertFalse(result["passed"])
+        self.assertTrue(result["scan_incomplete"])
+
+    def test_dependencies_and_git_metadata_remain_excluded(self):
+        for directory in ("node_modules", ".git", "vendor"):
+            path = os.path.join(self.temp_dir.name, directory)
+            os.mkdir(path)
+            with open(os.path.join(path, "fixture.js"), "w") as source:
+                source.write('TOKEN = "sk-' + 'a' * 30 + '"\n')
+        self.assertTrue(real_runner.run_sast_and_secret_scan(self.proj_id)["passed"])
 
 if __name__ == "__main__":
     unittest.main()

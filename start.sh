@@ -9,4 +9,4 @@ if [ ! -f ".venv/bin/python" ]; then
 fi
 
 echo "[AISDO] Starting server at http://localhost:8900 ..."
-exec .venv/bin/python -m uvicorn app.main:app --host 0.0.0.0 --port 8900
+exec .venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8900

@@ -83,24 +83,43 @@ async function renderMemoryBanksUI() {
     if (!res.ok) return;
     const banks = await res.json();
     if (!banks.length) {
-      container.innerHTML = `<span style="font-size:0.8rem; color:var(--text-secondary);">Chưa có ngân hàng nào.</span>`;
+      const empty = document.createElement('span');
+      empty.style.cssText = 'font-size:0.8rem; color:var(--text-secondary);';
+      empty.textContent = 'Chưa có ngân hàng nào.';
+      container.replaceChildren(empty);
       return;
     }
-    container.innerHTML = `
-      <div class="badge ${!_memoryCurrentBank ? 'badge-primary' : ''}"
-        style="cursor:pointer; padding:6px 12px; font-size:0.78rem; font-weight:700;"
-        onclick="switchMemoryBank('')">
-        Toàn Bộ Ngân Hàng
-      </div>
-      ` + banks.map(b => `
-        <div class="badge ${_memoryCurrentBank === b.bank_id ? 'badge-primary' : ''}"
-          style="cursor:pointer; padding:6px 12px; font-size:0.78rem; font-weight:600; display:flex; align-items:center; gap:6px; background:${_memoryCurrentBank === b.bank_id ? 'var(--primary)' : '#f1f5f9'}; color:${_memoryCurrentBank === b.bank_id ? '#fff' : '#334155'};"
-          onclick="switchMemoryBank('${b.bank_id}')">
-          <i class="fa-solid fa-database" style="font-size:0.72rem;"></i>
-          <b>${b.bank_id}</b>
-          <span style="background:rgba(0,0,0,0.12); border-radius:10px; padding:1px 6px; font-size:0.72rem;">${b.active_count}</span>
-        </div>
-      `).join('');
+    const makeBank = (bankId, label, count = null, active = false) => {
+      const item = document.createElement('div');
+      item.className = `badge${active ? ' badge-primary' : ''}`;
+      item.style.cssText = `cursor:pointer; padding:6px 12px; font-size:0.78rem; font-weight:${count === null ? '700' : '600'};`;
+      if (count !== null) {
+        item.style.display = 'flex';
+        item.style.alignItems = 'center';
+        item.style.gap = '6px';
+        item.style.background = active ? 'var(--primary)' : '#f1f5f9';
+        item.style.color = active ? '#fff' : '#334155';
+        const icon = document.createElement('i');
+        icon.className = 'fa-solid fa-database';
+        icon.style.fontSize = '0.72rem';
+        item.append(icon);
+      }
+      const name = document.createElement(count === null ? 'span' : 'b');
+      name.textContent = label;
+      item.append(name);
+      if (count !== null) {
+        const badge = document.createElement('span');
+        badge.style.cssText = 'background:rgba(0,0,0,0.12); border-radius:10px; padding:1px 6px; font-size:0.72rem;';
+        badge.textContent = String(count);
+        item.append(badge);
+      }
+      item.addEventListener('click', () => switchMemoryBank(bankId));
+      return item;
+    };
+    container.replaceChildren(
+      makeBank('', 'Toàn Bộ Ngân Hàng', null, !_memoryCurrentBank),
+      ...banks.map(b => makeBank(b.bank_id, b.bank_id, b.active_count, _memoryCurrentBank === b.bank_id)),
+    );
   } catch (err) {
     console.error("Lỗi nạp banks:", err);
   }
@@ -157,58 +176,82 @@ async function refreshMemoryListUI() {
       "MENTAL_MODEL": { bg: "#d1fae5", text: "#065f46", label: "Mental Model" }
     };
 
-    container.innerHTML = items.map(m => {
+    const cards = items.map(m => {
       const style = typeColors[m.memory_type] || { bg: "#f1f5f9", text: "#475569", label: m.memory_type };
-      const tagsHtml = (m.tags || []).map(t => `
-        <span style="background:#f1f5f9; color:#475569; padding:2px 6px; border-radius:4px; font-size:0.7rem; font-family:'JetBrains Mono', monospace;">#${t}</span>
-      `).join('');
+      const card = document.createElement('div');
+      card.style.cssText = 'background:#fff; border:1px solid var(--border-subtle); border-radius:8px; padding:12px; box-shadow:0 1px 3px rgba(0,0,0,0.03);';
+      const header = document.createElement('div');
+      header.style.cssText = 'display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:6px;';
+      const titleGroup = document.createElement('div');
+      titleGroup.style.cssText = 'display:flex; align-items:center; gap:8px;';
+      const type = document.createElement('span');
+      type.style.cssText = `background:${style.bg}; color:${style.text}; font-weight:700; font-size:0.72rem; padding:3px 8px; border-radius:4px; text-transform:uppercase;`;
+      type.textContent = style.label;
+      const title = document.createElement('span');
+      title.style.cssText = 'font-weight:700; font-size:0.92rem; color:var(--primary);';
+      title.textContent = m.title || '';
+      titleGroup.append(type, title);
+      const actions = document.createElement('div');
+      actions.style.cssText = 'display:flex; align-items:center; gap:8px;';
+      const role = document.createElement('span');
+      role.style.cssText = 'font-size:0.72rem; color:var(--text-secondary); background:#f8fafc; padding:2px 6px; border-radius:4px;';
+      const roleIcon = document.createElement('i');
+      roleIcon.className = 'fa-solid fa-user-tie';
+      roleIcon.style.fontSize = '0.68rem';
+      role.append(roleIcon, document.createTextNode(` ${m.agent_role || 'Agent'}`));
+      const confidence = document.createElement('span');
+      confidence.style.cssText = 'font-size:0.72rem; font-weight:600; color:#059669; background:#ecfdf5; padding:2px 6px; border-radius:4px;';
+      confidence.textContent = `${Math.round((m.confidence || 1) * 100)}% tin cậy`;
+      const remove = document.createElement('button');
+      remove.className = 'btn btn-secondary';
+      remove.style.cssText = 'padding:2px 6px; font-size:0.7rem; color:#dc2626;';
+      remove.title = 'Vô hiệu hóa hoặc Xóa';
+      const removeIcon = document.createElement('i');
+      removeIcon.className = 'fa-solid fa-trash-can';
+      remove.append(removeIcon);
+      remove.addEventListener('click', () => deleteMemoryUI(m.id));
+      actions.append(role, confidence, remove);
+      header.append(titleGroup, actions);
 
-      return `
-        <div style="background:#fff; border:1px solid var(--border-subtle); border-radius:8px; padding:12px; box-shadow:0 1px 3px rgba(0,0,0,0.03);">
-          <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:6px;">
-            <div style="display:flex; align-items:center; gap:8px;">
-              <span style="background:${style.bg}; color:${style.text}; font-weight:700; font-size:0.72rem; padding:3px 8px; border-radius:4px; text-transform:uppercase;">
-                ${style.label}
-              </span>
-              <span style="font-weight:700; font-size:0.92rem; color:var(--primary);">${m.title}</span>
-            </div>
-            <div style="display:flex; align-items:center; gap:8px;">
-              <span style="font-size:0.72rem; color:var(--text-secondary); background:#f8fafc; padding:2px 6px; border-radius:4px;">
-                <i class="fa-solid fa-user-tie" style="font-size:0.68rem;"></i> ${m.agent_role || 'Agent'}
-              </span>
-              <span style="font-size:0.72rem; font-weight:600; color:#059669; background:#ecfdf5; padding:2px 6px; border-radius:4px;">
-                ${Math.round((m.confidence || 1.0) * 100)}% tin cậy
-              </span>
-              <button class="btn btn-secondary" style="padding:2px 6px; font-size:0.7rem; color:#dc2626;" title="Vô hiệu hóa hoặc Xóa" onclick="deleteMemoryUI('${m.id}')">
-                <i class="fa-solid fa-trash-can"></i>
-              </button>
-            </div>
-          </div>
-
-          <div style="font-size:0.83rem; color:var(--text-primary); line-height:1.45; white-space:pre-wrap; margin-bottom:8px; background:#fafafa; padding:8px 10px; border-radius:6px; border-left:3px solid ${style.text}; font-family:'JetBrains Mono', monospace, sans-serif;">${m.content}</div>
-
-          <div style="display:flex; justify-content:space-between; align-items:center; font-size:0.74rem; color:var(--text-secondary);">
-            <div style="display:flex; gap:4px; flex-wrap:wrap; align-items:center;">
-              <span style="font-weight:600;">Bank:</span> <b style="color:var(--primary);">${m.bank_id}</b>
-              <span style="margin:0 4px;">•</span>
-              ${tagsHtml}
-            </div>
-            <div>
-              Cập nhật: ${new Date(m.updated_at).toLocaleString('vi-VN')}
-            </div>
-          </div>
-        </div>
-      `;
-    }).join('');
+      const content = document.createElement('div');
+      content.style.cssText = `font-size:0.83rem; color:var(--text-primary); line-height:1.45; white-space:pre-wrap; margin-bottom:8px; background:#fafafa; padding:8px 10px; border-radius:6px; border-left:3px solid ${style.text}; font-family:'JetBrains Mono', monospace, sans-serif;`;
+      content.textContent = m.content || '';
+      const footer = document.createElement('div');
+      footer.style.cssText = 'display:flex; justify-content:space-between; align-items:center; font-size:0.74rem; color:var(--text-secondary);';
+      const bankTags = document.createElement('div');
+      bankTags.style.cssText = 'display:flex; gap:4px; flex-wrap:wrap; align-items:center;';
+      const bankLabel = document.createElement('span');
+      bankLabel.style.fontWeight = '600';
+      bankLabel.textContent = 'Bank:';
+      const bank = document.createElement('b');
+      bank.style.color = 'var(--primary)';
+      bank.textContent = m.bank_id || '';
+      bankTags.append(bankLabel, bank, document.createTextNode(' • '));
+      (m.tags || []).forEach(tag => {
+        const tagEl = document.createElement('span');
+        tagEl.style.cssText = "background:#f1f5f9; color:#475569; padding:2px 6px; border-radius:4px; font-size:0.7rem; font-family:'JetBrains Mono', monospace;";
+        tagEl.textContent = `#${tag}`;
+        bankTags.append(tagEl);
+      });
+      const updated = document.createElement('div');
+      updated.textContent = `Cập nhật: ${new Date(m.updated_at).toLocaleString('vi-VN')}`;
+      footer.append(bankTags, updated);
+      card.append(header, content, footer);
+      return card;
+    });
+    container.replaceChildren(...cards);
   } catch (err) {
-    container.innerHTML = `<div style="color:#dc2626; padding:20px; text-align:center;">Lỗi nạp ký ức: ${err.message}</div>`;
+    const error = document.createElement('div');
+    error.style.cssText = 'color:#dc2626; padding:20px; text-align:center;';
+    error.textContent = `Lỗi nạp ký ức: ${err.message}`;
+    container.replaceChildren(error);
   }
 }
 
 async function deleteMemoryUI(memId) {
   if (!confirm("Bạn có chắc chắn muốn xóa bản ghi ký ức này khỏi bộ nhớ dài hạn?")) return;
   try {
-    const res = await fetch(`/api/memory/${memId}`, { method: 'DELETE' });
+    const res = await fetch(`/api/memory/${encodeURIComponent(memId)}`, { method: 'DELETE' });
     if (!res.ok) throw new Error(await res.text());
     await renderMemoryBanksUI();
     await refreshMemoryListUI();

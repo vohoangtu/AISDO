@@ -1,6 +1,17 @@
 // AISDO Active RL Trainer Component (Microsoft Agent Lightning & verl compatible)
 let rlTrainerPollTimer = null;
 
+function escapeRlTrainerHtml(value) {
+  return String(value ?? '').replace(/[&<>"']/g, char => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  })[char]);
+}
+
+function rlTrainerNumber(value, fallback = 0) {
+  const n = Number(value);
+  return Number.isFinite(n) ? n : fallback;
+}
+
 async function openAgenticRlModal() {
   if (!currentProject) return;
   if (rlTrainerPollTimer) {
@@ -58,28 +69,11 @@ async function openAgenticRlModal() {
     const scoreColor = data.average_reward >= 0.8 ? '#107c41' : (data.average_reward >= 0.5 ? '#d97706' : '#d13438');
     const verdictBadge = data.verdict === 'OPTIMAL' ? 'badge-success' : (data.verdict === 'ACCEPTABLE' ? 'badge-warning' : 'badge-danger');
 
-    const tasksHtml = (data.evaluations || []).map(te => {
-      const comp = te.components || {};
-      return `
-        <tr>
-          <td style="font-weight:700; white-space:nowrap; padding:8px 10px;">${te.task_id}</td>
-          <td style="font-family:monospace; font-size:0.76rem; color:var(--primary); padding:8px 10px;">${te.module_name || '--'}</td>
-          <td style="padding:8px 10px;"><span class="badge ${te.verdict === 'OPTIMAL' ? 'badge-success' : (te.verdict === 'ACCEPTABLE' ? 'badge-warning' : 'badge-danger')}">${te.verdict}</span></td>
-          <td style="font-weight:700; color:${te.total_reward >= 0.8 ? '#107c41' : (te.total_reward >= 0.5 ? '#d97706' : '#d13438')}; padding:8px 10px;">${te.total_reward}</td>
-          <td style="font-size:0.75rem; padding:8px 10px;">
-            Unit: <b>${comp.unit_test ? comp.unit_test.score : '--'}</b> | 
-            SAST: <b>${comp.sast_security ? comp.sast_security.score : '--'}</b> | 
-            Iso: <b>${comp.subsystem_isolation ? comp.subsystem_isolation.score : '--'}</b> | 
-            Contract: <b>${comp.contract_conformance ? comp.contract_conformance.score : '--'}</b>
-            ${te.penalties && te.penalties.length ? `<div style="color:#d13438; font-size:0.72rem; margin-top:2px;"><i class="fa-solid fa-triangle-exclamation"></i> ${te.penalties.join('; ')}</div>` : ''}
-          </td>
-        </tr>
-      `;
-    }).join('') || '<tr><td colspan="5" style="text-align:center; padding:12px;">Chưa có task nào được đánh giá.</td></tr>';
+    const evaluations = Array.isArray(data.evaluations) ? data.evaluations : [];
 
     const activeAdapter = trainerData ? trainerData.active_adapter : null;
     const activeAdapterHtml = activeAdapter
-      ? `<span class="badge badge-success" style="font-size:0.75rem; word-break:break-all;"><i class="fa-solid fa-check"></i> ${activeAdapter.adapter_id}</span>`
+      ? `<span class="badge badge-success" style="font-size:0.75rem; word-break:break-all;"><i class="fa-solid fa-check"></i> ${escapeRlTrainerHtml(activeAdapter.adapter_id)}</span>`
       : `<span class="badge" style="background:#64748b; color:white; font-size:0.72rem;"><i class="fa-solid fa-microchip"></i> Base Foundation (Zero-Shot)</span>`;
 
     const checkpoints = (trainerData && trainerData.checkpoints) ? trainerData.checkpoints : [];
@@ -87,16 +81,16 @@ async function openAgenticRlModal() {
       const isCurrentActive = activeAdapter && activeAdapter.adapter_id === ck.checkpoint_id;
       return `
         <tr style="border-bottom:1px solid var(--border-subtle);">
-          <td style="padding:6px 10px; font-family:monospace; font-weight:700; font-size:0.76rem; color:var(--primary);">${ck.checkpoint_id}</td>
-          <td style="padding:6px 10px; text-align:center;">${ck.epoch || 3}</td>
-          <td style="padding:6px 10px; text-align:center; color:#107c41; font-weight:600;">${ck.dpo_pairs_count || '--'} pairs</td>
-          <td style="padding:6px 10px; text-align:center; font-family:monospace;">${(ck.loss || 0).toFixed(4)}</td>
-          <td style="padding:6px 10px; text-align:center; color:#0078d4; font-weight:700;">+${(ck.reward_margin || 0).toFixed(3)}</td>
-          <td style="padding:6px 10px; font-size:0.72rem; color:var(--text-secondary);">${ck.created_at ? ck.created_at.replace('T', ' ').slice(0, 19) : '--'}</td>
+          <td style="padding:6px 10px; font-family:monospace; font-weight:700; font-size:0.76rem; color:var(--primary);">${escapeRlTrainerHtml(ck.checkpoint_id)}</td>
+          <td style="padding:6px 10px; text-align:center;">${escapeRlTrainerHtml(ck.epoch || 3)}</td>
+          <td style="padding:6px 10px; text-align:center; color:#107c41; font-weight:600;">${escapeRlTrainerHtml(ck.dpo_pairs_count || '--')} pairs</td>
+          <td style="padding:6px 10px; text-align:center; font-family:monospace;">${rlTrainerNumber(ck.loss).toFixed(4)}</td>
+          <td style="padding:6px 10px; text-align:center; color:#0078d4; font-weight:700;">+${rlTrainerNumber(ck.reward_margin).toFixed(3)}</td>
+          <td style="padding:6px 10px; font-size:0.72rem; color:var(--text-secondary);">${escapeRlTrainerHtml(ck.created_at ? String(ck.created_at).replace('T', ' ').slice(0, 19) : '--')}</td>
           <td style="padding:6px 10px; text-align:center;">
             ${isCurrentActive 
               ? `<span class="badge badge-success"><i class="fa-solid fa-circle-check"></i> Đang Kích Hoạt</span>`
-              : `<button class="btn btn-secondary" style="padding:2px 8px; font-size:0.72rem;" onclick="activateRlAdapterUI('${ck.checkpoint_id}', this)"><i class="fa-solid fa-bolt"></i> Kích Hoạt</button>`
+              : `<button class="btn btn-secondary" data-adapter-id="${escapeRlTrainerHtml(ck.checkpoint_id)}" style="padding:2px 8px; font-size:0.72rem;" onclick="activateRlAdapterUI(this.dataset.adapterId, this)"><i class="fa-solid fa-bolt"></i> Kích Hoạt</button>`
             }
           </td>
         </tr>
@@ -115,12 +109,12 @@ async function openAgenticRlModal() {
         <div style="background:#fffbeb; border:1px solid #fef3c7; border-radius:8px; padding:12px 14px;">
           <div style="font-size:0.72rem; color:#92400e; text-transform:uppercase; font-weight:700;">Điểm Thưởng Trung Bình (R_avg)</div>
           <div style="font-size:1.6rem; font-weight:700; color:${scoreColor}; margin-top:2px;">
-            ${data.average_reward} &nbsp;<span class="badge ${verdictBadge}" style="font-size:0.72rem; vertical-align:middle;">${data.verdict}</span>
+            ${rlTrainerNumber(data.average_reward).toFixed(3)} &nbsp;<span class="badge ${verdictBadge}" style="font-size:0.72rem; vertical-align:middle;">${escapeRlTrainerHtml(data.verdict)}</span>
           </div>
         </div>
         <div style="background:#f8fafd; border:1px solid var(--border-subtle); border-radius:8px; padding:12px 14px;">
           <div style="font-size:0.72rem; color:var(--text-secondary); text-transform:uppercase; font-weight:700;">Rollout Trajectories</div>
-          <div style="font-size:1.6rem; font-weight:700; color:#0078d4; margin-top:2px;">${buffer.total_trajectories || data.trajectories_count} Mẫu</div>
+          <div style="font-size:1.6rem; font-weight:700; color:#0078d4; margin-top:2px;">${escapeRlTrainerHtml(buffer.total_trajectories || data.trajectories_count || 0)} Mẫu</div>
         </div>
         <div style="background:#f8fafd; border:1px solid var(--border-subtle); border-radius:8px; padding:12px 14px;">
           <div style="font-size:0.72rem; color:var(--text-secondary); text-transform:uppercase; font-weight:700;">Model Checkpoint Active</div>
@@ -156,14 +150,14 @@ async function openAgenticRlModal() {
           <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
             <div>
               Bộ Đệm Trajectory: 
-              <span class="badge" style="background:#e0f2fe; color:#0369a1; font-weight:700;">${buffer.total_trajectories} Tổng</span>
-              <span class="badge badge-success" style="margin-left:4px;">${buffer.optimal_samples} Optimal (Chosen)</span>
-              <span class="badge badge-warning" style="margin-left:4px;">${buffer.suboptimal_samples} Suboptimal (Rejected)</span>
-              <span style="color:var(--text-secondary); margin-left:6px;">(Ngưỡng tự học: ${buffer.threshold} mẫu tối ưu)</span>
+              <span class="badge" style="background:#e0f2fe; color:#0369a1; font-weight:700;">${escapeRlTrainerHtml(buffer.total_trajectories || 0)} Tổng</span>
+              <span class="badge badge-success" style="margin-left:4px;">${escapeRlTrainerHtml(buffer.optimal_samples || 0)} Optimal (Chosen)</span>
+              <span class="badge badge-warning" style="margin-left:4px;">${escapeRlTrainerHtml(buffer.suboptimal_samples || 0)} Suboptimal (Rejected)</span>
+              <span style="color:var(--text-secondary); margin-left:6px;">(Ngưỡng tự học: ${escapeRlTrainerHtml(buffer.threshold || 0)} mẫu tối ưu)</span>
             </div>
             <div id="rlTrainerJobBadge">
               ${job.status === 'TRAINING' 
-                ? `<span class="badge badge-info"><i class="fa-solid fa-spinner fa-spin"></i> TRAINING (${job.progress_percent}%)</span>`
+                ? `<span class="badge badge-info"><i class="fa-solid fa-spinner fa-spin"></i> TRAINING (${rlTrainerNumber(job.progress_percent)}%)</span>`
                 : (job.status === 'COMPLETED' 
                   ? `<span class="badge badge-success"><i class="fa-solid fa-check"></i> HOÀN TẤT GẦN NHẤT</span>`
                   : `<span class="badge" style="background:#e2e8f0; color:#475569;">IDLE</span>`)
@@ -173,17 +167,17 @@ async function openAgenticRlModal() {
 
           <div id="rlTrainerLiveProgress" style="${job.status === 'TRAINING' ? 'display:block;' : 'display:none;'} margin-top:8px;">
             <div style="background:#e2e8f0; border-radius:999px; height:8px; overflow:hidden; margin:4px 0;">
-              <div id="rlTrainerProgressBar" style="background:#0078d4; width:${job.progress_percent}%; height:100%; transition:width 0.3s;"></div>
+              <div id="rlTrainerProgressBar" style="background:#0078d4; width:${Math.max(0, Math.min(100, rlTrainerNumber(job.progress_percent)))}%; height:100%; transition:width 0.3s;"></div>
             </div>
             <div style="display:flex; justify-content:space-between; font-size:0.72rem; color:var(--text-secondary); margin-top:2px;">
-              <span id="rlTrainerStepText">Epoch ${job.current_epoch}/${job.total_epochs} (Bước ${job.current_step}/${job.total_steps})</span>
-              <span id="rlTrainerMetricText">Loss DPO: <b>${(job.loss || 0).toFixed(4)}</b> | Margin ΔR: <b>+${(job.reward_margin || 0).toFixed(3)}</b></span>
+              <span id="rlTrainerStepText">Epoch ${escapeRlTrainerHtml(job.current_epoch)}/${escapeRlTrainerHtml(job.total_epochs)} (Bước ${escapeRlTrainerHtml(job.current_step)}/${escapeRlTrainerHtml(job.total_steps)})</span>
+              <span id="rlTrainerMetricText">Loss DPO: <b>${rlTrainerNumber(job.loss).toFixed(4)}</b> | Margin ΔR: <b>+${rlTrainerNumber(job.reward_margin).toFixed(3)}</b></span>
             </div>
           </div>
 
           ${job.status === 'COMPLETED' && job.checkpoint_id ? `
             <div id="rlTrainerCompletedBanner" style="margin-top:6px; color:#107c41; font-weight:600;">
-              <i class="fa-solid fa-circle-check"></i> Checkpoint ${job.checkpoint_id} đã sẵn sàng với DPO Loss = ${(job.loss || 0).toFixed(4)}, Margin Gain = +${(job.reward_margin || 0).toFixed(3)}!
+              <i class="fa-solid fa-circle-check"></i> Checkpoint ${escapeRlTrainerHtml(job.checkpoint_id)} đã sẵn sàng với DPO Loss = ${rlTrainerNumber(job.loss).toFixed(4)}, Margin Gain = +${rlTrainerNumber(job.reward_margin).toFixed(3)}!
             </div>
           ` : ''}
         </div>
@@ -253,17 +247,82 @@ async function openAgenticRlModal() {
             <th style="padding:8px 10px;">Chi Tiết 5 Thành Phần</th>
           </tr>
         </thead>
-        <tbody>
-          ${tasksHtml}
+        <tbody id="rlEvaluationRows">
+          <tr id="rlEvaluationEmpty" style="display:none;"><td colspan="5" style="text-align:center; padding:12px;">Chưa có task nào được đánh giá.</td></tr>
         </tbody>
       </table>
     `;
+
+    const evaluationRows = contentDiv.querySelector('#rlEvaluationRows');
+    if (!evaluations.length) {
+      evaluationRows.querySelector('#rlEvaluationEmpty').style.display = '';
+    } else {
+      const appendCell = (row, value, cssText = '') => {
+        const cell = document.createElement('td');
+        if (cssText) cell.style.cssText = cssText;
+        cell.textContent = value == null ? '--' : String(value);
+        row.appendChild(cell);
+        return cell;
+      };
+      const renderComponentScore = (components, key) => {
+        const component = components && components[key];
+        return component && component.score != null ? component.score : '--';
+      };
+
+      evaluations.forEach(te => {
+        const row = document.createElement('tr');
+        appendCell(row, te.task_id, 'font-weight:700; white-space:nowrap; padding:8px 10px;');
+        appendCell(row, te.module_name || '--', 'font-family:monospace; font-size:0.76rem; color:var(--primary); padding:8px 10px;');
+
+        const verdictCell = document.createElement('td');
+        verdictCell.style.padding = '8px 10px';
+        const verdictBadge = document.createElement('span');
+        verdictBadge.className = `badge ${te.verdict === 'OPTIMAL' ? 'badge-success' : (te.verdict === 'ACCEPTABLE' ? 'badge-warning' : 'badge-danger')}`;
+        verdictBadge.textContent = te.verdict == null ? '--' : String(te.verdict);
+        verdictCell.appendChild(verdictBadge);
+        row.appendChild(verdictCell);
+
+        const reward = Number(te.total_reward);
+        const safeReward = Number.isFinite(reward) ? reward : 0;
+        appendCell(row, Number.isFinite(reward) ? String(reward) : '--', `font-weight:700; color:${safeReward >= 0.8 ? '#107c41' : (safeReward >= 0.5 ? '#d97706' : '#d13438')}; padding:8px 10px;`);
+
+        const detailsCell = document.createElement('td');
+        detailsCell.style.cssText = 'font-size:0.75rem; padding:8px 10px;';
+        const components = te.components || {};
+        detailsCell.append(
+          document.createTextNode('Unit: '),
+          Object.assign(document.createElement('b'), { textContent: String(renderComponentScore(components, 'unit_test')) }),
+          document.createTextNode(' | SAST: '),
+          Object.assign(document.createElement('b'), { textContent: String(renderComponentScore(components, 'sast_security')) }),
+          document.createTextNode(' | Iso: '),
+          Object.assign(document.createElement('b'), { textContent: String(renderComponentScore(components, 'subsystem_isolation')) }),
+          document.createTextNode(' | Contract: '),
+          Object.assign(document.createElement('b'), { textContent: String(renderComponentScore(components, 'contract_conformance')) })
+        );
+        if (Array.isArray(te.penalties) && te.penalties.length) {
+          const penalty = document.createElement('div');
+          penalty.style.cssText = 'color:#d13438; font-size:0.72rem; margin-top:2px;';
+          const icon = document.createElement('i');
+          icon.className = 'fa-solid fa-triangle-exclamation';
+          penalty.append(icon, document.createTextNode(` ${te.penalties.map(String).join('; ')}`));
+          detailsCell.appendChild(penalty);
+        }
+        row.appendChild(detailsCell);
+        evaluationRows.insertBefore(row, evaluationRows.querySelector('#rlEvaluationEmpty'));
+      });
+    }
 
     if (job.status === 'TRAINING') {
       startRlTrainerPolling(currentProject.id);
     }
   } catch (err) {
-    document.getElementById('rlLoading').innerHTML = `<span style="color:var(--danger);"><i class="fa-solid fa-circle-exclamation"></i> Lỗi: ${err.message}</span>`;
+    const loading = document.getElementById('rlLoading');
+    const error = document.createElement('span');
+    error.style.color = 'var(--danger)';
+    const icon = document.createElement('i');
+    icon.className = 'fa-solid fa-circle-exclamation';
+    error.append(icon, document.createTextNode(` Lỗi: ${err.message}`));
+    loading.replaceChildren(error);
   }
 }
 
@@ -296,10 +355,10 @@ function startRlTrainerPolling(projectId) {
 
       if (job.status === 'TRAINING') {
         if (liveProg) liveProg.style.display = 'block';
-        if (pBar) pBar.style.width = job.progress_percent + '%';
+        if (pBar) pBar.style.width = Math.max(0, Math.min(100, rlTrainerNumber(job.progress_percent))) + '%';
         if (stepTxt) stepTxt.innerText = `Epoch ${job.current_epoch}/${job.total_epochs} (Bước ${job.current_step}/${job.total_steps})`;
-        if (metricTxt) metricTxt.innerHTML = `Loss DPO: <b>${(job.loss || 0).toFixed(4)}</b> | Margin ΔR: <b>+${(job.reward_margin || 0).toFixed(3)}</b>`;
-        if (badge) badge.innerHTML = `<span class="badge badge-info"><i class="fa-solid fa-spinner fa-spin"></i> TRAINING (${job.progress_percent}%)</span>`;
+        if (metricTxt) metricTxt.innerHTML = `Loss DPO: <b>${rlTrainerNumber(job.loss).toFixed(4)}</b> | Margin ΔR: <b>+${rlTrainerNumber(job.reward_margin).toFixed(3)}</b>`;
+        if (badge) badge.innerHTML = `<span class="badge badge-info"><i class="fa-solid fa-spinner fa-spin"></i> TRAINING (${rlTrainerNumber(job.progress_percent)}%)</span>`;
         if (triggerBtn) {
           triggerBtn.disabled = true;
           triggerBtn.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> Đang Huấn Luyện DPO...`;
@@ -367,9 +426,9 @@ async function exportRlTrainingDatasetUI(btn) {
     if (noti) {
       noti.style.display = 'block';
       noti.innerHTML = `
-        <div style="font-weight:700;"><i class="fa-solid fa-circle-check"></i> Đã xuất ${data.total_samples} rollout trajectories chuẩn Agent Lightning / verl!</div>
-        <div style="font-family:monospace; margin-top:4px;">File: ${data.export_file}</div>
-        <div style="margin-top:2px;">Điểm thưởng trung bình: <b>${data.average_reward}</b> (${data.optimal_samples} mẫu tối ưu)</div>
+        <div style="font-weight:700;"><i class="fa-solid fa-circle-check"></i> Đã xuất ${escapeRlTrainerHtml(data.total_samples)} rollout trajectories chuẩn Agent Lightning / verl!</div>
+        <div style="font-family:monospace; margin-top:4px;">File: ${escapeRlTrainerHtml(data.export_file)}</div>
+        <div style="margin-top:2px;">Điểm thưởng trung bình: <b>${escapeRlTrainerHtml(data.average_reward)}</b> (${escapeRlTrainerHtml(data.optimal_samples)} mẫu tối ưu)</div>
       `;
     }
     showToast('Agentic RL', 'Đã xuất ' + data.total_samples + ' mẫu huấn luyện JSONL', 'success');

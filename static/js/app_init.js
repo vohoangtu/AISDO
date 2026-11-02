@@ -7,11 +7,56 @@
 if (typeof mermaid !== 'undefined') {
   mermaid.initialize({
     startOnLoad: false,
-    theme: 'dark',
-    securityLevel: 'loose',
-    fontFamily: 'Inter, system-ui, sans-serif'
+    theme: 'neutral',
+    securityLevel: 'strict',
+    secure: [
+      'themeCSS', 'themeVariables', 'fontFamily', 'altFontFamily', 'dompurifyConfig'
+    ],
+    fontFamily: 'Segoe UI, system-ui, sans-serif'
   });
 }
+
+// Authenticate API calls with a short-lived HttpOnly session cookie.
+const aisdoNativeFetch = window.fetch.bind(window);
+let aisdoLoginPromise = null;
+let aisdoLoginCooldownUntil = 0;
+
+async function ensureAisdoLogin() {
+  if (aisdoLoginPromise) return aisdoLoginPromise;
+  if (Date.now() < aisdoLoginCooldownUntil) return false;
+
+  aisdoLoginPromise = (async () => {
+    const token = window.prompt('Nhập AISDO admin token (đặt AISDO_ADMIN_TOKEN hoặc đọc data/.aisdo_admin_token trên máy chủ):');
+    if (!token) return false;
+    const response = await aisdoNativeFetch('/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token })
+    });
+    if (!response.ok) {
+      window.alert(response.status === 429
+        ? 'Đăng nhập tạm khóa do nhập sai nhiều lần.'
+        : 'Admin token không hợp lệ.');
+      return false;
+    }
+    return true;
+  })().catch(() => false).finally(() => {
+    aisdoLoginPromise = null;
+    aisdoLoginCooldownUntil = Date.now() + 5000;
+  });
+  return aisdoLoginPromise;
+}
+
+window.fetch = async (input, init) => {
+  const requestUrl = typeof input === 'string' ? input : input.url;
+  const firstResponse = await aisdoNativeFetch(input, init);
+  if (!requestUrl.includes('/api/') || firstResponse.status !== 401 ||
+      firstResponse.headers.get('X-AISDO-Auth') !== 'required') {
+    return firstResponse;
+  }
+  if (!await ensureAisdoLogin()) return firstResponse;
+  return aisdoNativeFetch(input, init);
+};
 
 // Global Key Listeners & Shortcuts
 window.addEventListener('keydown', (e) => {

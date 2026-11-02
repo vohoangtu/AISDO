@@ -28,17 +28,14 @@ class TestDAGWorkerPool(unittest.TestCase):
         wave2_ids = {t["task_id"] for t in waves[2]}
         self.assertEqual(wave2_ids, {"TSK-05", "TSK-06"})
 
-    def test_02_cycle_breaking(self):
+    def test_02_cycles_are_rejected(self):
         # A circular dependency: TSK-01 -> TSK-02 -> TSK-01
         cyclic_tasks = [
             {"task_id": "TSK-01", "depends_on": "TSK-02"},
             {"task_id": "TSK-02", "depends_on": "TSK-01"},
         ]
-        waves = dag_worker_pool.partition_into_waves(cyclic_tasks)
-        self.assertGreaterEqual(len(waves), 1)
-        all_ids = [t["task_id"] for w in waves for t in w]
-        self.assertIn("TSK-01", all_ids)
-        self.assertIn("TSK-02", all_ids)
+        with self.assertRaisesRegex(ValueError, "cycle"):
+            dag_worker_pool.partition_into_waves(cyclic_tasks)
 
     def test_03_execute_tasks_in_waves_concurrency(self):
         # Two independent tasks that each sleep 0.05s

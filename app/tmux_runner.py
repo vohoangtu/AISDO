@@ -7,15 +7,21 @@ Manages persistent agent "seats" in background tmux sessions, enabling:
 - Live terminal pane buffer capture and snapshot-and-restore
 """
 import os
+import json
 import re
-import shutil
+import shlex
 import subprocess
 import time
+import unicodedata
 from datetime import datetime
 from typing import Dict, Any, List, Optional
+from app.process_env import BASE_ENV_KEYS, agent_process_environment
+from app.command_runner import CommandOutputLimitExceeded, run_bounded_command
+from app.system_binaries import trusted_system_binary
 
 
 SESSION_PREFIX = "aisdo"
+MAX_TMUX_INPUT_BYTES = 40_000
 
 AGENT_SEAT_ROLES = {
     "alex_dev": {
@@ -61,33 +67,73 @@ class TmuxAgentHarness:
 
     def __init__(self, prefix: str = SESSION_PREFIX):
         self.prefix = prefix
-        self.tmux_bin = shutil.which("tmux") or "/usr/bin/tmux"
+        try:
+            self.tmux_bin = trusted_system_binary("tmux")
+        except (OSError, RuntimeError, ValueError):
+            self.tmux_bin = ""
+
+    def is_managed_session_name(self, session_name: str) -> bool:
+        return bool(
+            isinstance(session_name, str)
+            and re.fullmatch(rf"{re.escape(self.prefix)}_[A-Za-z0-9_-]+", session_name)
+        )
 
     def is_available(self) -> bool:
         """Returns True if tmux is installed and executable on the host."""
         if not self.tmux_bin:
             return False
         try:
-            res = subprocess.run([self.tmux_bin, "-V"], capture_output=True, text=True, timeout=2)
+            res = run_bounded_command(self._tmux_command("-V"), text=True, timeout=2)
             return res.returncode == 0
         except Exception:
             return False
 
+    def _tmux_command(self, *args: str) -> List[str]:
+        """Run tmux without loading user configuration or its startup hooks."""
+        if not self.tmux_bin:
+            raise RuntimeError("A protected tmux executable is unavailable")
+        return [self.tmux_bin, "-f", os.devnull, *args]
+
+    @staticmethod
+    def _project_allows_external_seats(project_id: Optional[str]) -> bool:
+        """Fail closed unless a project explicitly permits persistent external seats."""
+        if not project_id:
+            return True
+        try:
+            from app.storage import project_storage
+            return project_storage.get_project_privacy_mode(project_id) is False
+        except Exception:
+            return False
+
+    def send_project_status_line(
+        self, seat_id: str, project_id: Optional[str], text: str
+    ) -> bool:
+        """Write project-scoped status only when persisted policy permits tmux."""
+        if not self._project_allows_external_seats(project_id):
+            return False
+        return self.send_status_line(self.build_session_name(seat_id, project_id), text)
+
     def build_session_name(self, seat_id: str, project_id: Optional[str] = None) -> str:
         clean_seat = re.sub(r"[^a-zA-Z0-9_\-]", "_", seat_id.strip().lower())
         if project_id and project_id.strip():
-            clean_proj = re.sub(r"[^a-zA-Z0-9_\-]", "_", project_id.strip().lower())
+            # Project IDs are case-sensitive SQLite/filesystem keys. Preserve
+            # their case in session names so IDs such as "Fox" and "fox" do
+            # not share a persistent external-agent terminal.
+            clean_proj = re.sub(r"[^a-zA-Z0-9_\-]", "_", project_id.strip())
             return f"{self.prefix}_{clean_proj}_{clean_seat}"
         return f"{self.prefix}_{clean_seat}"
 
     def session_exists(self, session_name: str) -> bool:
-        if not self.is_available():
+        if not self.is_managed_session_name(session_name) or not self.is_available():
             return False
-        res = subprocess.run(
-            [self.tmux_bin, "has-session", "-t", session_name],
-            capture_output=True,
-            text=True
-        )
+        try:
+            res = run_bounded_command(
+                self._tmux_command("has-session", "-t", session_name),
+                text=True,
+                timeout=5
+            )
+        except (OSError, subprocess.TimeoutExpired, CommandOutputLimitExceeded):
+            return False
         return res.returncode == 0
 
     def ensure_session(
@@ -102,44 +148,100 @@ class TmuxAgentHarness:
         if self.session_exists(session_name):
             return True
 
-        cmd = [self.tmux_bin, "new-session", "-d", "-s", session_name]
+        source_env = {**os.environ, **(env or {})}
+        proc_env = agent_process_environment("tmux", source_env)
+        unsafe_names = set(source_env) - BASE_ENV_KEYS
+        try:
+            global_env = run_bounded_command(
+                self._tmux_command("show-environment", "-g"),
+                text=True, timeout=5,
+            )
+        except (OSError, subprocess.TimeoutExpired, CommandOutputLimitExceeded):
+            return False
+        if global_env.returncode != 0 and "no server running" not in (global_env.stderr or "").lower():
+            return False
+        if global_env.returncode == 0:
+            for line in global_env.stdout.splitlines():
+                name = line[1:].split("=", 1)[0] if line.startswith("-") else line.split("=", 1)[0]
+                if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) and name not in BASE_ENV_KEYS:
+                    unsafe_names.add(name)
+
+        cmd = self._tmux_command("new-session", "-d", "-s", session_name)
+        # A pre-existing tmux server can contribute its global environment to
+        # new sessions, independently of the sanitized client environment.
+        for name in sorted(unsafe_names):
+            if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+                cmd.extend(["-e", f"{name}="])
+        for name, value in proc_env.items():
+            cmd.extend(["-e", f"{name}={value}"])
         if cwd and os.path.isdir(cwd):
             cmd.extend(["-c", cwd])
 
-        proc_env = os.environ.copy()
-        if env:
-            proc_env.update(env)
-
-        res = subprocess.run(cmd, env=proc_env, capture_output=True, text=True)
+        try:
+            res = run_bounded_command(cmd, env=proc_env, text=True, timeout=10)
+        except (OSError, subprocess.TimeoutExpired, CommandOutputLimitExceeded):
+            return False
         return res.returncode == 0
 
     def send_keys(self, session_name: str, text: str, enter: bool = True) -> bool:
         """Sends keystrokes or commands into the designated tmux session pane."""
-        if not self.is_available() or not self.session_exists(session_name):
+        if not isinstance(text, str) or len(text.encode("utf-8", errors="replace")) > MAX_TMUX_INPUT_BYTES:
+            return False
+        if not self.is_managed_session_name(session_name) or not self.is_available() or not self.session_exists(session_name):
             return False
 
-        cmd = [self.tmux_bin, "send-keys", "-t", session_name, text]
+        cmd = self._tmux_command("send-keys", "-t", session_name, text)
         if enter:
             cmd.append("C-m")
 
-        res = subprocess.run(cmd, capture_output=True, text=True)
+        try:
+            res = run_bounded_command(cmd, text=True, timeout=10)
+        except (OSError, subprocess.TimeoutExpired, CommandOutputLimitExceeded):
+            return False
         return res.returncode == 0
+
+    def send_status_line(self, session_name: str, text: str) -> bool:
+        """Print untrusted status text without interpolating it into shell syntax."""
+        if not isinstance(text, str):
+            return False
+        clean_text = "".join(
+            " " if unicodedata.category(char) == "Cc" else char
+            for char in text
+        )
+        shell_command = f"printf '%s\\n' {shlex.quote(clean_text)}"
+        return self.send_keys(session_name, shell_command, enter=True)
 
     def capture_pane(self, session_name: str, lines: int = 120) -> str:
         """Captures recent output lines from the tmux session's active pane buffer."""
+        if not self.is_managed_session_name(session_name):
+            return "[Tmux] Session name is outside the AISDO namespace."
+        lines = max(1, min(int(lines), 1000))
         if not self.is_available() or not self.session_exists(session_name):
             return f"[Tmux] Session '{session_name}' is not currently running."
 
-        cmd = [self.tmux_bin, "capture-pane", "-pt", session_name, "-S", f"-{lines}"]
-        res = subprocess.run(cmd, capture_output=True, text=True)
+        cmd = self._tmux_command("capture-pane", "-pt", session_name, "-S", f"-{lines}")
+        try:
+            res = run_bounded_command(
+                cmd, text=True, encoding="utf-8", errors="replace",
+                timeout=10, max_output_bytes=1_000_000,
+            )
+        except CommandOutputLimitExceeded:
+            return "[Tmux] Pane output exceeded the 1 MB display limit."
+        except (OSError, subprocess.TimeoutExpired):
+            return "[Tmux Error] Pane capture did not complete safely."
         if res.returncode == 0:
             return res.stdout.rstrip()
         return f"[Tmux Error] Failed to capture pane: {res.stderr}"
 
     def kill_session(self, session_name: str) -> bool:
-        if not self.is_available() or not self.session_exists(session_name):
+        if not self.is_managed_session_name(session_name) or not self.is_available() or not self.session_exists(session_name):
             return False
-        res = subprocess.run([self.tmux_bin, "kill-session", "-t", session_name], capture_output=True, text=True)
+        try:
+            res = run_bounded_command(
+                self._tmux_command("kill-session", "-t", session_name), text=True, timeout=10
+            )
+        except (OSError, subprocess.TimeoutExpired, CommandOutputLimitExceeded):
+            return False
         return res.returncode == 0
 
     def kill_all_sessions(self) -> int:
@@ -157,15 +259,20 @@ class TmuxAgentHarness:
             return []
 
         # Query tmux for sessions formatted as name:created_timestamp:windows_count
-        cmd = [self.tmux_bin, "list-sessions", "-F", "#{session_name}|#{session_created}|#{session_windows}"]
-        res = subprocess.run(cmd, capture_output=True, text=True)
+        cmd = self._tmux_command(
+            "list-sessions", "-F", "#{session_name}|#{session_created}|#{session_windows}"
+        )
+        try:
+            res = run_bounded_command(cmd, text=True, timeout=10)
+        except (OSError, subprocess.TimeoutExpired, CommandOutputLimitExceeded):
+            return []
         if res.returncode != 0:
             return []
 
         out = []
         for line in res.stdout.strip().splitlines():
             parts = line.split("|")
-            if not parts or not parts[0].startswith(self.prefix):
+            if not parts or not self.is_managed_session_name(parts[0]):
                 continue
             s_name = parts[0]
             created_ts = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else int(time.time())
@@ -222,6 +329,13 @@ class TmuxAgentHarness:
     ) -> Dict[str, Any]:
         """Launches or injects a command into the persistent agent seat in tmux."""
         session_name = self.build_session_name(seat_id, project_id)
+        if not self._project_allows_external_seats(project_id):
+            return {
+                "session_name": session_name,
+                "seat_id": seat_id,
+                "dispatched": False,
+                "error": "Persistent external seats are disabled by project privacy policy.",
+            }
         self.ensure_session(session_name, cwd=cwd)
         success = self.send_keys(session_name, command, enter=True)
         return {
@@ -241,6 +355,14 @@ class TmuxAgentHarness:
         """Ensures the persistent agent seat is initialized in the target workspace/worktree,
         and broadcasts/logs the autonomous CLI mission into the seat pane buffer.
         """
+        if not self._project_allows_external_seats(project_id):
+            return {
+                "session_name": self.build_session_name(seat_id, project_id),
+                "seat_id": seat_id,
+                "workspace_path": "",
+                "dispatched": False,
+                "error": "Persistent external seats are disabled by project privacy policy.",
+            }
         session_name = self.build_session_name(seat_id, project_id)
         ws = getattr(mission, "workspace_path", "")
         self.ensure_session(session_name, cwd=ws if ws and os.path.isdir(ws) else None)
@@ -249,12 +371,18 @@ class TmuxAgentHarness:
         mod_name = getattr(mission, "module_name", "")
         role = AGENT_SEAT_ROLES.get(seat_id, {}).get("name", seat_id)
 
-        self.send_keys(session_name, "echo '=========================================================='", enter=True)
-        self.send_keys(session_name, f"echo '[Agent Seat {role}] DELEGATED AUTONOMOUS MISSION: {task_id} ({mod_name})'", enter=True)
-        self.send_keys(session_name, f"echo '[Workspace Path] {ws}'", enter=True)
-        self.send_keys(session_name, f"echo '[Mission] {task_title}'", enter=True)
-        self.send_keys(session_name, "echo '[Tool Execution] Autonomous Agent CLI operating directly on disk with self-healing...'", enter=True)
-        self.send_keys(session_name, "echo '=========================================================='", enter=True)
+        self.send_status_line(session_name, "==========================================================")
+        self.send_status_line(
+            session_name,
+            f"[Agent Seat {role}] DELEGATED AUTONOMOUS MISSION: {task_id} ({mod_name})",
+        )
+        self.send_status_line(session_name, f"[Workspace Path] {ws}")
+        self.send_status_line(session_name, f"[Mission] {task_title}")
+        self.send_status_line(
+            session_name,
+            "[Tool Execution] Autonomous Agent CLI operating directly on disk with self-healing...",
+        )
+        self.send_status_line(session_name, "==========================================================")
 
         return {
             "session_name": session_name,
@@ -273,11 +401,16 @@ class TmuxAgentHarness:
         duration_ms: float = 0.0,
         project_id: Optional[str] = None
     ) -> None:
+        if not self._project_allows_external_seats(project_id):
+            return
         session_name = self.build_session_name(seat_id, project_id)
         if self.session_exists(session_name):
             status_text = "PASSED & VERIFIED 100%" if success else "ATTENTION NEEDED"
             icon = "✅" if success else "⚠️"
-            self.send_keys(session_name, f"echo '{icon} [{seat_id}] Task {task_id}: {status_text} ({duration_ms}ms)'", enter=True)
+            self.send_status_line(
+                session_name,
+                f"{icon} [{seat_id}] Task {task_id}: {status_text} ({duration_ms}ms)",
+            )
 
 
     def generate_openrig_spec(self, project_id: str, project_name: str = "", workspace_path: str = "") -> str:
@@ -285,17 +418,19 @@ class TmuxAgentHarness:
         proj = project_id or "aisdo_project"
         p_name = project_name or proj
         ws = workspace_path or f"./workspaces/{proj}"
+        yaml_proj = json.dumps(proj, ensure_ascii=False)
+        yaml_workspace = json.dumps(ws, ensure_ascii=False)
 
         return f"""# =============================================================================
 # OpenRig Declarative Topology Specification (RigSpec)
 # Generated automatically by AISDO Enterprise Platform v3.0
 # =============================================================================
 version: "1.0"
-name: "{proj}"
-description: "Multi-agent collaborative SDLC team for {p_name}"
+name: {yaml_proj}
+description: {json.dumps(f"Multi-agent collaborative SDLC team for {p_name}", ensure_ascii=False)}
 
 workspace:
-  root: "{ws}"
+  root: {yaml_workspace}
 
 pods:
   - name: "sdlc-orchestration"
@@ -358,9 +493,9 @@ continuity:
   memory_bank: "dev_patterns"
 """
 
-    def snapshot_seats(self) -> Dict[str, Any]:
+    def snapshot_seats(self, active_sessions: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
         """Captures a snapshot of all active sessions and their terminal buffers."""
-        active = self.list_active_sessions()
+        active = self.list_active_sessions() if active_sessions is None else active_sessions
         snapshot_data = {
             "snapshot_id": f"snap_{int(time.time())}",
             "created_at": datetime.now().isoformat(),
@@ -384,7 +519,7 @@ continuity:
         cwd: Optional[str] = None
     ) -> List[str]:
         """Broadcasts live progress notifications to the assigned Agent Tmux Seats for the stage."""
-        if not self.is_available():
+        if not self._project_allows_external_seats(project_id) or not self.is_available():
             return []
 
         stage_seat_map = {
@@ -405,9 +540,7 @@ continuity:
         for s in seats:
             s_name = self.build_session_name(s, project_id)
             self.ensure_session(s_name, cwd=cwd)
-            # Send clean echo line to terminal
-            clean_msg = message.replace('"', '\\"').replace("'", "\\'")
-            self.send_keys(s_name, f'echo "[{now_str}][Stage 0{stage_id}] {clean_msg}"', enter=True)
+            self.send_status_line(s_name, f"[{now_str}][Stage 0{stage_id}] {message}")
             notified.append(s_name)
 
         return notified

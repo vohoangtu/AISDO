@@ -1,5 +1,15 @@
 // AISDO Project Level Modals (Settings, Branches, Diff, Docs Register, Change Requests, AI Engine)
 
+function escapeProjectModalHtml(value) {
+  return String(value ?? '').replace(/[&<>"']/g, char => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;'
+  })[char]);
+}
+
 function openNewProjectModal() {
   document.getElementById('newProjectModal').style.display = 'flex';
 }
@@ -91,7 +101,7 @@ async function openProductionSettingsModal() {
           </label>
           <label style="display:flex; align-items:center; gap:8px; font-size:0.84rem; cursor:pointer;">
             <input type="checkbox" id="psPrivacyMode" style="width:17px; height:17px;">
-            <span><b>Source Privacy Shield:</b> Ẩn thông tin nhạy cảm khi gọi Cloud LLM</span>
+            <span><b>Chế độ riêng tư nguồn:</b> Chỉ dùng LLM loopback và tắt agent CLI bên ngoài. Local gateway có thể tự chuyển tiếp dữ liệu theo cấu hình riêng.</span>
           </label>
         </div>
 
@@ -259,7 +269,7 @@ async function openVersionDiffModal() {
   modal.style.display = 'flex';
   const res = await fetch(`/api/projects/${currentProject.id}/stages/${selectedPhase}/diff`);
   const data = await res.json();
-  document.getElementById('diffMetaLabel').innerHTML = `So sánh <b>${data.from_version}</b> &rarr; <b>${data.to_version}</b> • <span style="color:#107c41; font-weight:700;">+${data.added_lines} dòng thêm</span> / <span style="color:#d13438; font-weight:700;">-${data.removed_lines} dòng bớt</span>`;
+  document.getElementById('diffMetaLabel').innerHTML = `So sánh <b>${escapeProjectModalHtml(data.from_version)}</b> &rarr; <b>${escapeProjectModalHtml(data.to_version)}</b> • <span style="color:#107c41; font-weight:700;">+${escapeProjectModalHtml(data.added_lines)} dòng thêm</span> / <span style="color:#d13438; font-weight:700;">-${escapeProjectModalHtml(data.removed_lines)} dòng bớt</span>`;
   const escaped = (data.diff_text || '').split('\n').map(line => {
     const safe = line.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
     if (safe.startsWith('+') && !safe.startsWith('+++')) {
@@ -356,24 +366,24 @@ async function openDocsRegisterModal() {
   document.getElementById('docsRegSub').textContent = `Chu kỳ hiện tại: ${data.release_version || 'v1.0'} (Sprint ${data.sprint_number || 1}) • Git Commit: #${data.git_commit || 'HEAD'} • Tự động đồng bộ vào workspaces/${currentProject.id}/docs/`;
   const rows = (data.documents || []).map(d => `
     <tr>
-      <td><b>${d.doc_id}</b></td>
-      <td style="font-family:monospace; font-size:0.8rem; color:var(--primary);">${d.path}</td>
-      <td>${d.title}</td>
-      <td><span class="badge badge-primary">${d.release_version} (${d.doc_version})</span></td>
-      <td><span class="badge ${d.status === 'COMPLETED' ? 'badge-success' : 'badge-warning'}">${d.status}</span></td>
-      <td><b>${d.score}/10</b></td>
-      <td style="font-family:monospace; font-size:0.75rem;">${d.sha256.slice(0, 14)}...</td>
-      <td><button class="btn btn-secondary" style="padding:3px 9px; font-size:0.74rem;" onclick="selectPhase(${d.stage_id}); document.getElementById('docsRegisterModal').style.display='none';">Mở Stage 0${d.stage_id}</button></td>
+      <td><b>${escapeProjectModalHtml(d.doc_id)}</b></td>
+      <td style="font-family:monospace; font-size:0.8rem; color:var(--primary);">${escapeProjectModalHtml(d.path)}</td>
+      <td>${escapeProjectModalHtml(d.title)}</td>
+      <td><span class="badge badge-primary">${escapeProjectModalHtml(d.release_version)} (${escapeProjectModalHtml(d.doc_version)})</span></td>
+      <td><span class="badge ${d.status === 'COMPLETED' ? 'badge-success' : 'badge-warning'}">${escapeProjectModalHtml(d.status)}</span></td>
+      <td><b>${escapeProjectModalHtml(d.score)}/10</b></td>
+      <td style="font-family:monospace; font-size:0.75rem;">${escapeProjectModalHtml(String(d.sha256 || '').slice(0, 14))}...</td>
+      <td><button class="btn btn-secondary" style="padding:3px 9px; font-size:0.74rem;" onclick="selectPhase(${Number.isInteger(Number(d.stage_id)) && Number(d.stage_id) >= 1 && Number(d.stage_id) <= 9 ? Number(d.stage_id) : 1}); document.getElementById('docsRegisterModal').style.display='none';">Mở Stage 0${escapeProjectModalHtml(d.stage_id)}</button></td>
     </tr>
   `).join('');
 
   const crRows = (data.change_requests || []).map(cr => `
     <tr>
-      <td><b>${cr.cr_id}</b></td>
-      <td><span class="badge badge-success">${cr.target_version} (Sprint ${cr.sprint_number})</span></td>
-      <td><b>${cr.title}</b> — ${cr.description}</td>
-      <td style="font-family:monospace; font-size:0.78rem;">+${cr.req_added}, +${cr.inv_added}, +${cr.task_added}</td>
-      <td style="font-family:monospace; font-size:0.78rem;">docs/${cr.filename}</td>
+      <td><b>${escapeProjectModalHtml(cr.cr_id)}</b></td>
+      <td><span class="badge badge-success">${escapeProjectModalHtml(cr.target_version)} (Sprint ${escapeProjectModalHtml(cr.sprint_number)})</span></td>
+      <td><b>${escapeProjectModalHtml(cr.title)}</b> — ${escapeProjectModalHtml(cr.description)}</td>
+      <td style="font-family:monospace; font-size:0.78rem;">+${escapeProjectModalHtml(cr.req_added)}, +${escapeProjectModalHtml(cr.inv_added)}, +${escapeProjectModalHtml(cr.task_added)}</td>
+      <td style="font-family:monospace; font-size:0.78rem;">docs/${escapeProjectModalHtml(cr.filename)}</td>
     </tr>
   `).join('') || `<tr><td colspan="5" style="text-align:center; color:var(--text-secondary);">Dự án đang ở chu kỳ cơ sở (Baseline v1.0). Bấm "+ Change Request (Sprint Mới)" để nâng cấp tính năng liên tục.</td></tr>`;
 
@@ -646,7 +656,9 @@ async function openEngineSettingsModal() {
 
     const oai = cfg.openai_compat || {};
     document.getElementById('cfgOaiUrl').value = oai.base_url || 'http://localhost:11434/v1';
-    document.getElementById('cfgOaiKey').value = oai.api_key || 'ollama';
+    const apiKeyInput = document.getElementById('cfgOaiKey');
+    apiKeyInput.value = '';
+    apiKeyInput.placeholder = oai.api_key_configured ? 'Đã cấu hình (để trống để giữ nguyên)' : 'API key (nếu cần)';
     document.getElementById('cfgOaiModel').value = oai.model || 'qwen2.5-coder:latest';
 
     document.getElementById('cfgClaudeBin').value = (cfg.claude_code && cfg.claude_code.binary_path) || '';

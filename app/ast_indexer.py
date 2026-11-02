@@ -7,21 +7,54 @@ import ast
 import os
 import re
 import json
+import stat
 from typing import Dict, Any, List, Optional
 
 
 class ASTSymbolIndexer:
     """Parses Python, PHP, Go, TypeScript and Rust files to extract lightweight module signatures."""
 
-    @classmethod
-    def parse_file_symbols(cls, file_path: str) -> Dict[str, Any]:
-        if not os.path.exists(file_path):
-            return {}
+    MAX_SOURCE_BYTES = 5_000_000
+    MAX_FILES = 10_000
+    MAX_TOTAL_SOURCE_BYTES = 100_000_000
 
+    @staticmethod
+    def _safe_workspace_path(workspace_path: str, relative_path: str) -> str:
+        root = os.path.realpath(workspace_path)
+        lexical = os.path.abspath(os.path.join(root, relative_path))
+        try:
+            if os.path.commonpath((root, lexical)) != root or lexical == root:
+                raise ValueError("AST index path escapes the workspace")
+        except ValueError as exc:
+            raise ValueError("AST index path escapes the workspace") from exc
+
+        current = root
+        for component in os.path.relpath(lexical, root).split(os.sep):
+            current = os.path.join(current, component)
+            if os.path.islink(current):
+                raise ValueError("AST index paths must not traverse workspace symlinks")
+        target = os.path.realpath(lexical)
+        try:
+            contained = os.path.commonpath((root, target)) == root
+        except ValueError:
+            contained = False
+        if not contained:
+            raise ValueError("AST index path escapes the workspace")
+        return target
+
+    @classmethod
+    def parse_file_symbols(cls, file_path: str, workspace_root: str) -> Dict[str, Any]:
         ext = os.path.splitext(file_path)[1].lower()
         try:
-            with open(file_path, "r", encoding="utf-8", errors="replace") as f:
-                source = f.read()
+            # Resolve and open every parent component relative to a pinned
+            # workspace directory; a concurrent symlink swap cannot redirect
+            # the source read outside the project.
+            from app.real_runner import real_runner
+            source, _size = real_runner._read_scan_file(
+                file_path, workspace_root=workspace_root
+            )
+        except (OSError, ValueError):
+            return {}
         except Exception:
             return {}
 
@@ -264,30 +297,92 @@ class ASTSymbolIndexer:
         valid_exts = {".py", ".php", ".go", ".ts", ".js", ".rs"}
 
         index: Dict[str, Any] = {"modules": {}}
+        workspace_root = os.path.realpath(workspace_path)
+        files_scanned = 0
+        bytes_scanned = 0
+        entries_scanned = 0
+        truncated = False
+        from app.real_runner import real_runner
+        max_tree_entries = 50_000
         for s_sub in scan_dirs:
-            target_dir = os.path.join(workspace_path, s_sub)
+            try:
+                target_dir = cls._safe_workspace_path(workspace_root, s_sub)
+            except ValueError:
+                continue
             if not os.path.exists(target_dir):
                 continue
-            for root, _, files in os.walk(target_dir):
-                for file in sorted(files):
-                    ext = os.path.splitext(file)[1].lower()
-                    if ext in valid_exts and not file.startswith("__") and not file.startswith("."):
-                        fpath = os.path.join(root, file)
-                        rel_from_sub = os.path.relpath(fpath, target_dir)
-                        mod_short = os.path.splitext(rel_from_sub)[0].replace(os.sep, ".")
-                        rel_from_ws = os.path.relpath(fpath, workspace_path)
-                        mod_full = os.path.splitext(rel_from_ws)[0].replace(os.sep, "/")
-                        syms = cls.parse_file_symbols(fpath)
-                        if syms:
-                            index["modules"][mod_short] = syms
-                            index["modules"][mod_full] = syms
+            pending_dirs = [s_sub]
+            while pending_dirs and not truncated:
+                relative_root = pending_dirs.pop()
+                directory_fd = None
+                try:
+                    directory_fd = real_runner._open_workspace_directory_fd(
+                        workspace_root, relative_root
+                    )
+                    with os.scandir(directory_fd) as entries:
+                        for entry in entries:
+                            entries_scanned += 1
+                            if entries_scanned > max_tree_entries:
+                                truncated = True
+                                break
+                            try:
+                                file_stat = entry.stat(follow_symlinks=False)
+                            except OSError:
+                                truncated = True
+                                break
+                            if stat.S_ISLNK(file_stat.st_mode):
+                                continue
+                            relative_entry = os.path.join(relative_root, entry.name)
+                            if stat.S_ISDIR(file_stat.st_mode):
+                                pending_dirs.append(relative_entry)
+                                continue
+                            ext = os.path.splitext(entry.name)[1].lower()
+                            if (not stat.S_ISREG(file_stat.st_mode) or ext not in valid_exts
+                                    or entry.name.startswith(("__", "."))):
+                                continue
+                            if (files_scanned >= cls.MAX_FILES
+                                    or file_stat.st_size > cls.MAX_SOURCE_BYTES
+                                    or bytes_scanned + file_stat.st_size > cls.MAX_TOTAL_SOURCE_BYTES):
+                                truncated = True
+                                break
+                            files_scanned += 1
+                            bytes_scanned += file_stat.st_size
+                            fpath = os.path.join(workspace_root, relative_entry)
+                            rel_from_sub = os.path.relpath(relative_entry, s_sub)
+                            mod_short = os.path.splitext(rel_from_sub)[0].replace(os.sep, ".")
+                            rel_from_ws = relative_entry
+                            mod_full = os.path.splitext(rel_from_ws)[0].replace(os.sep, "/")
+                            syms = cls.parse_file_symbols(fpath, workspace_root)
+                            if syms:
+                                index["modules"][mod_short] = syms
+                                index["modules"][mod_full] = syms
+                except (OSError, ValueError):
+                    truncated = True
+                finally:
+                    if directory_fd is not None:
+                        os.close(directory_fd)
+            if truncated:
+                break
+
+        index["truncated"] = truncated
 
         # Write symbol map cache
-        codemaps_dir = os.path.join(workspace_path, "docs", "CODEMAPS")
-        os.makedirs(codemaps_dir, exist_ok=True)
         try:
-            with open(os.path.join(codemaps_dir, "SYMBOLS.json"), "w", encoding="utf-8") as f:
-                json.dump(index, f, ensure_ascii=False, indent=2)
+            cls._safe_workspace_path(workspace_root, os.path.join("docs", "CODEMAPS"))
+            cls._safe_workspace_path(workspace_root, os.path.join("docs", "CODEMAPS", "SYMBOLS.json"))
+        except (OSError, ValueError):
+            return index
+        try:
+            # Share the descriptor-relative, symlink-safe workspace writer so
+            # a swapped docs/CODEMAPS directory cannot redirect this cache.
+            from app.real_runner import real_runner
+            cache_bytes = json.dumps(index, ensure_ascii=False, indent=2).encode("utf-8")
+            real_runner._atomic_write_workspace_bytes_safely(
+                workspace_root,
+                os.path.join("docs", "CODEMAPS", "SYMBOLS.json"),
+                cache_bytes,
+                max_bytes=200_000_000,
+            )
         except Exception:
             pass
 

@@ -3,6 +3,12 @@
 let _currentTmuxSession = '';
 let _tmuxPollInterval = null;
 
+function escapeTmuxHtml(value) {
+  return String(value ?? '').replace(/[&<>"']/g, char => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  })[char]);
+}
+
 async function openTmuxSeatsModal() {
   let modal = document.getElementById('tmuxSeatsModal');
   if (!modal) {
@@ -121,31 +127,31 @@ async function refreshTmuxSeatsUI() {
               <span class="badge ${isRunning ? 'badge-primary' : ''}" style="background:${isRunning ? '#dcfce7' : '#f1f5f9'}; color:${isRunning ? '#15803d' : '#64748b'}; font-size:0.7rem; font-weight:700;">
                 ${isRunning ? '● RUNNING' : '○ IDLE'}
               </span>
-              <span>${s.name} (${s.role})</span>
+              <span>${escapeTmuxHtml(s.name)} (${escapeTmuxHtml(s.role)})</span>
             </div>
             <span style="font-size:0.7rem; color:var(--text-secondary); font-family:'JetBrains Mono', monospace;">
-              ${s.default_harness}
+              ${escapeTmuxHtml(s.default_harness)}
             </span>
           </div>
 
           <div style="font-size:0.74rem; color:var(--text-secondary); line-height:1.35;">
-            ${s.description}
+            ${escapeTmuxHtml(s.description)}
           </div>
 
           <div style="font-family:'JetBrains Mono', monospace; font-size:0.7rem; color:#475569; background:#f8fafc; padding:3px 6px; border-radius:4px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
-            <code>${s.session_name}</code>
+            <code>${escapeTmuxHtml(s.session_name)}</code>
           </div>
 
           <div style="display:flex; gap:6px; margin-top:2px;">
             ${!isRunning ? `
-              <button class="btn btn-primary" style="padding:3px 8px; font-size:0.72rem;" onclick="startSeatSessionUI('${s.seat_id}', '${projId}')">
+              <button class="btn btn-primary" data-seat-id="${escapeTmuxHtml(s.seat_id)}" data-project-id="${escapeTmuxHtml(projId)}" style="padding:3px 8px; font-size:0.72rem;" onclick="startSeatSessionUI(this.dataset.seatId, this.dataset.projectId)">
                 <i class="fa-solid fa-play"></i> Bật Seat
               </button>
             ` : `
-              <button class="btn btn-secondary" style="padding:3px 8px; font-size:0.72rem; background:#ecfdf5; color:#15803d; border-color:#86efac;" onclick="selectSeatForTerminal('${s.session_name}')">
+              <button class="btn btn-secondary" data-session-name="${escapeTmuxHtml(s.session_name)}" style="padding:3px 8px; font-size:0.72rem; background:#ecfdf5; color:#15803d; border-color:#86efac;" onclick="selectSeatForTerminal(this.dataset.sessionName)">
                 <i class="fa-solid fa-eye"></i> Xem Live
               </button>
-              <button class="btn btn-secondary" style="padding:3px 8px; font-size:0.72rem; color:#dc2626;" onclick="killSeatSessionUI('${s.session_name}')">
+              <button class="btn btn-secondary" data-session-name="${escapeTmuxHtml(s.session_name)}" style="padding:3px 8px; font-size:0.72rem; color:#dc2626;" onclick="killSeatSessionUI(this.dataset.sessionName)">
                 <i class="fa-solid fa-stop"></i> Dừng
               </button>
             `}
@@ -159,7 +165,7 @@ async function refreshTmuxSeatsUI() {
       await refreshTerminalPaneUI();
     }
   } catch (err) {
-    container.innerHTML = `<div style="color:#dc2626; padding:15px; font-size:0.8rem;">Lỗi nạp Tmux seats: ${err.message}</div>`;
+    container.innerHTML = `<div style="color:#dc2626; padding:15px; font-size:0.8rem;">Lỗi nạp Tmux seats: ${escapeTmuxHtml(err.message)}</div>`;
   }
 }
 

@@ -285,7 +285,8 @@ class SpecGraphEngine:
             query=project_id,
             memory_type="WORLD_FACT",
             limit=20,
-            only_active=True
+            only_active=True,
+            project_ids=list(dict.fromkeys(["", project_id])),
         )
 
         rule_checks = [

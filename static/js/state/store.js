@@ -76,6 +76,56 @@ function copyMermaidCode(btn, code) {
   });
 }
 
+function escapeStoreHtml(value) {
+  return String(value ?? '').replace(/[&<>"']/g, char => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  })[char]);
+}
+
+function insertSanitizedMermaidSvg(container, svg) {
+  if (!container || typeof svg !== 'string') return false;
+  const parsed = new DOMParser().parseFromString(svg, 'image/svg+xml');
+  const root = parsed.documentElement;
+  if (root.localName !== 'svg' || root.namespaceURI !== 'http://www.w3.org/2000/svg' ||
+      parsed.querySelector('parsererror')) return false;
+
+  const forbiddenElements = new Set([
+    'script', 'foreignObject', 'iframe', 'object', 'embed', 'audio', 'video',
+    'animate', 'animateTransform', 'animateMotion', 'set'
+  ]);
+  const elements = [root, ...root.querySelectorAll('*')];
+  for (const element of elements) {
+    if (forbiddenElements.has(element.localName)) {
+      element.remove();
+      continue;
+    }
+    for (const attr of Array.from(element.attributes)) {
+      const name = attr.name.toLowerCase();
+      const value = attr.value.trim();
+      if (name.startsWith('on') || name === 'src' ||
+          ((name === 'href' || name.endsWith(':href')) && value && !value.startsWith('#')) ||
+          (/url\s*\(/i.test(value) && /url\s*\(\s*["']?(?!#)/i.test(value)) ||
+          /(?:javascript|vbscript)\s*:/i.test(value) || /expression\s*\(/i.test(value)) {
+        element.removeAttribute(attr.name);
+      }
+    }
+    if (element.localName === 'style') {
+      const css = element.textContent || '';
+      if (/@import|url\s*\(\s*["']?(?!#)|expression\s*\(|javascript\s*:/i.test(css)) element.remove();
+    }
+  }
+
+  // Keep Mermaid's generated stylesheet inside an SVG-only wrapper. Some
+  // Mermaid versions scope CSS with selectors that can escape to SVG siblings
+  // when callers insert the SVG directly into a mixed-content container.
+  const isolatedSvg = document.createElement('div');
+  isolatedSvg.className = 'mermaid-svg-isolation';
+  isolatedSvg.style.display = 'contents';
+  isolatedSvg.appendChild(document.importNode(root, true));
+  container.replaceChildren(isolatedSvg);
+  return true;
+}
+
 function sanitizeMermaid(raw) {
   if (!raw) return "";
   let text = raw.trim();
@@ -119,11 +169,68 @@ function cleanMarkdownTags(mdText) {
   return t.trim();
 }
 
+function sanitizeRenderedMarkdown(markdownHtml) {
+  const allowedTags = new Set([
+    'A', 'BLOCKQUOTE', 'BR', 'CODE', 'DEL', 'EM', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6',
+    'HR', 'IMG', 'LI', 'OL', 'P', 'PRE', 'STRONG', 'TABLE', 'TBODY', 'TD', 'TH',
+    'THEAD', 'TR', 'UL'
+  ]);
+  const template = document.createElement('template');
+  template.innerHTML = markdownHtml;
+
+  const cleanChildren = (parent) => {
+    Array.from(parent.childNodes).forEach(node => {
+      if (node.nodeType !== Node.ELEMENT_NODE) return;
+      const tag = node.tagName;
+      if (!allowedTags.has(tag)) {
+        if (['SCRIPT', 'STYLE', 'IFRAME', 'OBJECT', 'EMBED', 'SVG', 'MATH', 'FORM'].includes(tag)) {
+          node.remove();
+        } else {
+          cleanChildren(node);
+          node.replaceWith(...Array.from(node.childNodes));
+        }
+        return;
+      }
+
+      Array.from(node.attributes).forEach(attr => {
+        const name = attr.name.toLowerCase();
+        const permitted = (tag === 'A' && ['href', 'title'].includes(name)) ||
+          (tag === 'IMG' && ['src', 'alt', 'title'].includes(name)) ||
+          (['CODE', 'PRE'].includes(tag) && name === 'class');
+        if (!permitted) {
+          node.removeAttribute(attr.name);
+          return;
+        }
+        if (name === 'class' && !/^[a-zA-Z0-9 _-]*$/.test(attr.value)) {
+          node.removeAttribute(attr.name);
+        }
+        if (name === 'href' || name === 'src') {
+          try {
+            const url = new URL(attr.value, window.location.href);
+            const safeProtocol = ['http:', 'https:'].includes(url.protocol) ||
+              (name === 'href' && url.protocol === 'mailto:');
+            const safeImageSource = name !== 'src' ||
+              (url.origin === window.location.origin && url.pathname.startsWith('/static/'));
+            if (!safeProtocol || !safeImageSource) node.removeAttribute(attr.name);
+          } catch (_) {
+            node.removeAttribute(attr.name);
+          }
+        }
+      });
+      cleanChildren(node);
+    });
+  };
+
+  cleanChildren(template.content);
+  return template.content;
+}
+
 async function renderMarkdownWithMermaid(mdText) {
   const container = document.getElementById('markdownContent');
   if (!container) return;
   const cleanMd = cleanMarkdownTags(mdText);
-  container.innerHTML = marked.parse(cleanMd || '');
+  const safeContent = sanitizeRenderedMarkdown(marked.parse(cleanMd || ''));
+  container.replaceChildren(safeContent);
 
   if (typeof mermaid === 'undefined') return;
 
@@ -142,7 +249,7 @@ async function renderMarkdownWithMermaid(mdText) {
 
     try {
       const { svg } = await mermaid.render(chartId, cleanCode);
-      wrap.innerHTML = svg;
+      insertSanitizedMermaidSvg(wrap, svg);
     } catch (err) {
       console.warn('Mermaid render error:', err);
       let fallbackSuccess = false;
@@ -151,7 +258,7 @@ async function renderMarkdownWithMermaid(mdText) {
           const simpler = cleanCode.replace(/\[\("?(.*?)"?\)\]/g, '["$1"]').replace(/\|"?(.*?)"?\|/g, '');
           const fId = 'fb_' + Math.random().toString(36).substring(2, 9);
           const { svg: fbSvg } = await mermaid.render(fId, simpler);
-          wrap.innerHTML = fbSvg;
+          insertSanitizedMermaidSvg(wrap, fbSvg);
           fallbackSuccess = true;
         } catch (e2) {}
       }
@@ -161,7 +268,7 @@ async function renderMarkdownWithMermaid(mdText) {
             <div style="font-size:0.8rem; font-weight:600; color:var(--primary); margin-bottom:6px;">
               <i class="fa-solid fa-diagram-project"></i> Sơ đồ luồng (Mermaid Code):
             </div>
-            <pre style="background:#f9f9f9; padding:12px; border-radius:6px; font-size:0.78rem; text-align:left; overflow-x:auto; border:1px solid var(--border-subtle);"><code>${cleanCode}</code></pre>
+            <pre style="background:#f9f9f9; padding:12px; border-radius:6px; font-size:0.78rem; text-align:left; overflow-x:auto; border:1px solid var(--border-subtle);"><code>${escapeStoreHtml(cleanCode)}</code></pre>
           </div>
         `;
       }
@@ -193,10 +300,20 @@ function highlightCodeBlocks() {
 
       const headerBar = document.createElement('div');
       headerBar.className = 'code-header-bar';
-      headerBar.innerHTML = `
-        <span><i class="fa-solid fa-code"></i> ${lang}</span>
-        <button class="code-copy-btn" onclick="copyCode(this)"><i class="fa-regular fa-copy"></i> Sao chép</button>
-      `;
+      const languageLabel = document.createElement('span');
+      const languageIcon = document.createElement('i');
+      languageIcon.className = 'fa-solid fa-code';
+      languageLabel.append(languageIcon, document.createTextNode(` ${lang}`));
+
+      const copyButton = document.createElement('button');
+      copyButton.className = 'code-copy-btn';
+      copyButton.type = 'button';
+      copyButton.addEventListener('click', () => copyCode(copyButton));
+      const copyIcon = document.createElement('i');
+      copyIcon.className = 'fa-regular fa-copy';
+      copyButton.append(copyIcon, document.createTextNode(' Sao chép'));
+
+      headerBar.append(languageLabel, copyButton);
       pre.insertBefore(headerBar, pre.firstChild);
     }
   });
@@ -231,13 +348,21 @@ function showToast(title, message, type = 'info', duration = 4500) {
     error: 'fa-circle-xmark'
   };
   
-  toast.innerHTML = `
-    <div class="toast-icon"><i class="fa-solid ${iconMap[type] || 'fa-info'}"></i></div>
-    <div class="toast-content">
-      <div class="toast-title">${title}</div>
-      <div class="toast-msg">${message}</div>
-    </div>
-  `;
+  const iconWrap = document.createElement('div');
+  iconWrap.className = 'toast-icon';
+  const icon = document.createElement('i');
+  icon.className = `fa-solid ${iconMap[type] || 'fa-info'}`;
+  iconWrap.appendChild(icon);
+  const content = document.createElement('div');
+  content.className = 'toast-content';
+  const titleEl = document.createElement('div');
+  titleEl.className = 'toast-title';
+  titleEl.textContent = String(title ?? '');
+  const messageEl = document.createElement('div');
+  messageEl.className = 'toast-msg';
+  messageEl.textContent = String(message ?? '');
+  content.append(titleEl, messageEl);
+  toast.replaceChildren(iconWrap, content);
   container.appendChild(toast);
 
   setTimeout(() => {
@@ -301,10 +426,12 @@ function stopActivityPolling() {
 
 async function withLoading(btn, loadingText, asyncFn) {
   if (!btn) return asyncFn();
-  const origHtml = btn.innerHTML;
+  const originalChildren = Array.from(btn.childNodes, node => node.cloneNode(true));
   btn.disabled = true;
   btn.classList.add('is-loading');
-  btn.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> ${loadingText}`;
+  const loadingIcon = document.createElement('i');
+  loadingIcon.className = 'fa-solid fa-spinner fa-spin';
+  btn.replaceChildren(loadingIcon, document.createTextNode(` ${String(loadingText ?? '')}`));
 
   showToast("Tác Vụ Bắt Đầu", loadingText, "info", 3000);
   startActivityPolling();
@@ -320,7 +447,7 @@ async function withLoading(btn, loadingText, asyncFn) {
   } finally {
     btn.disabled = false;
     btn.classList.remove('is-loading');
-    btn.innerHTML = origHtml;
+    btn.replaceChildren(...originalChildren);
     stopActivityPolling();
   }
 }

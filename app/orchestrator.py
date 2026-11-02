@@ -1,7 +1,9 @@
 import os
+import hmac
 import re
 import json
 import subprocess
+import unicodedata
 from datetime import datetime
 from typing import Dict, Any, Optional, List
 from app.storage import project_storage
@@ -19,13 +21,63 @@ from app.agents import (
 from app.reviewer import auto_reviewer
 from app.circuit_breaker import circuit_breaker
 from app.templates import LIFECYCLE_STAGES, get_sections_for_stage
-from app.real_runner import real_runner
+from app.real_runner import real_runner, validate_git_remote_url
+from app.git_security import safe_git_command, safe_git_environment
+from app.command_runner import run_bounded_command
+from app.system_binaries import trusted_system_binary
 from app.worker_pool import dag_worker_pool
+
+
+class GateAuthenticationError(PermissionError):
+    """Raised only when a gate's configured PIN/TOTP credential is invalid."""
+
+
+def _project_id_base(name: str) -> str:
+    """Convert a display name into a stable, filesystem-safe ASCII project ID base."""
+    normalized = (name or "").translate(str.maketrans({"đ": "d", "Đ": "D"}))
+    normalized = unicodedata.normalize("NFKD", normalized)
+    ascii_name = "".join(char for char in normalized if not unicodedata.combining(char))
+    return re.sub(r"[^a-z0-9]+", "_", ascii_name.lower()).strip("_") or "project"
+
+
+def _validate_local_repo_root(path: str) -> str:
+    """Require local repo imports/workspaces to point at a safe Git root."""
+    expanded = os.path.expanduser((path or "").strip())
+    if not expanded:
+        raise ValueError("Đường dẫn repo phải là thư mục Git repository tồn tại")
+    clean_path = os.path.realpath(expanded)
+    if not os.path.isdir(clean_path):
+        raise ValueError("Đường dẫn repo phải là thư mục Git repository tồn tại")
+    application_root = os.path.realpath(os.path.join(os.path.dirname(__file__), os.pardir))
+    try:
+        contains_application = os.path.commonpath((clean_path, application_root)) == clean_path
+    except ValueError:
+        contains_application = False
+    if contains_application:
+        raise ValueError("Không thể dùng AISDO hoặc thư mục cha của ứng dụng làm repo nguồn")
+    try:
+        result = run_bounded_command(
+            safe_git_command(["-C", clean_path, "rev-parse", "--show-toplevel"], clean_path),
+            env=safe_git_environment(),
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=10,
+        )
+    except (OSError, subprocess.TimeoutExpired, RuntimeError) as exc:
+        raise ValueError("Không thể xác thực Git repository cho repo nguồn") from exc
+    if result.returncode != 0 or os.path.realpath(result.stdout.strip()) != clean_path:
+        raise ValueError("Đường dẫn repo phải trỏ chính xác tới gốc của Git repository")
+    return clean_path
 
 
 def send_desktop_notification(title: str, message: str):
     try:
-        subprocess.run(["notify-send", "-a", "AISDO Enterprise", title, message], timeout=2, check=False)
+        run_bounded_command(
+            [trusted_system_binary("notify-send"), "-a", "AISDO Enterprise", title, message],
+            timeout=2,
+            max_output_bytes=64_000,
+        )
     except Exception:
         pass
 
@@ -96,6 +148,7 @@ activity_tracker = ActivityTracker()
 
 
 import asyncio
+from app.async_work import run_blocking_operation
 
 GATE_REQUIRED_ROLES = {
     "gate_1": {"CTO", "PM"},
@@ -136,12 +189,47 @@ class SDCOrchestrator:
         strict_production_mode: bool = False,
         actor: str = "Human Approver (Fox)"
     ) -> Dict[str, Any]:
-        project_id = name.lower().strip().replace(" ", "_").replace("-", "_")
-        project_id = "".join(c for c in project_id if c.isalnum() or c == "_").strip("_") or f"proj_{int(datetime.now().timestamp())}"
+        base_id = _project_id_base(name)
+        project_id = project_storage.reserve_project_id(base_id, real_runner.workspaces_dir)
+        try:
+            return self._create_project_with_id(
+                project_id=project_id,
+                name=name,
+                idea=idea,
+                project_type=project_type,
+                privacy_mode=privacy_mode,
+                existing_repo_path=existing_repo_path,
+                in_place_repo=in_place_repo,
+                tech_stack=tech_stack,
+                scale_tier=scale_tier,
+                test_command=test_command,
+                strict_production_mode=strict_production_mode,
+                actor=actor,
+            )
+        finally:
+            project_storage.release_project_id(project_id)
+
+    def _create_project_with_id(
+        self,
+        project_id: str,
+        name: str,
+        idea: str,
+        project_type: str,
+        privacy_mode: bool,
+        existing_repo_path: str,
+        in_place_repo: bool,
+        tech_stack: str,
+        scale_tier: str,
+        test_command: str,
+        strict_production_mode: bool,
+        actor: str,
+    ) -> Dict[str, Any]:
         now_iso = datetime.now().isoformat()
 
         clean_repo = os.path.expanduser((existing_repo_path or "").strip())
-        use_in_place = bool(in_place_repo and clean_repo and os.path.isdir(clean_repo))
+        use_in_place = bool(in_place_repo)
+        if clean_repo:
+            clean_repo = _validate_local_repo_root(clean_repo)
         if use_in_place:
             real_runner.set_custom_workspace_path(project_id, clean_repo)
         else:
@@ -303,12 +391,15 @@ class SDCOrchestrator:
 
     async def run_stage(self, project_id: str, stage_id: int) -> Dict[str, Any]:
         """Executes the designated SDLC stage with real LLM reasoning, real workspace code/test execution, SAST & Circuit Breaker."""
+        if type(stage_id) is not int or stage_id not in range(1, 10):
+            raise ValueError("Stage ID must be between 1 and 9")
         lock = self._get_lock(project_id)
         if lock.locked():
             raise ValueError("Dự án đang được thực thi bởi một tiến trình/thành viên khác. Vui lòng đợi tác vụ hiện tại hoàn tất.")
 
         async with lock:
             project = project_storage.get_project(project_id)
+            pending_task_updates = []
             if not project:
                 raise ValueError(f"Project '{project_id}' not found")
             self._ensure_workspace_binding(project)
@@ -326,12 +417,47 @@ class SDCOrchestrator:
                         f"Không thể thực thi Giai đoạn 0{stage_id}: {p_name} chưa được thực thi hoàn tất hoặc cần được thực thi lại trước!"
                     )
 
-            if stage_id > 2 and project["workflow"]["gates"]["gate_1"]["status"] != "APPROVED":
+            if stage_id > 2 and not project_storage.verify_gate_approval(
+                project_id, project, "gate_1"
+            ):
                 raise ValueError("Không thể thực thi giai đoạn này: Gate 1 (PRD Approval) chưa được ký duyệt!")
-            if stage_id > 3 and project["workflow"]["gates"]["gate_2"]["status"] != "APPROVED":
+            if stage_id > 3 and not project_storage.verify_gate_approval(
+                project_id, project, "gate_2"
+            ):
                 raise ValueError("Không thể thực thi giai đoạn này: Gate 2 (Architecture Approval) chưa được ký duyệt!")
-            if stage_id > 7 and project["workflow"]["gates"]["gate_3"]["status"] != "APPROVED":
+            if stage_id > 7 and not project_storage.verify_gate_approval(
+                project_id, project, "gate_3"
+            ):
                 raise ValueError("Không thể thực thi giai đoạn này: Gate 3 (Release Approval) chưa được ký duyệt!")
+
+            execution_passed = True
+            implementation_details = {}
+            if stage_id in (5, 6, 7, 8, 9):
+                # A rerun can change files before returning or fail halfway.
+                # Persist revocation before invoking any runner, not at the
+                # end when the previous approval may already be stale.
+                reason = f"Giai đoạn 0{stage_id} bắt đầu chạy lại; chờ bằng chứng thực thi mới."
+                self._invalidate_downstream_stages(project, from_stage=stage_id, reason=reason)
+                stage = project["stages"][str(stage_id)]
+                stage.update(status="NEEDS_RERUN", needs_execution=True, execution_passed=False)
+                task_updates = []
+                if stage_id in (5, 6):
+                    tasks_to_revoke = project_storage.get_wbs_tasks(project_id)
+                    if stage_id == 6:
+                        implementation_details = {
+                            task["task_id"]: {key: task[key] for key in ("source_file", "test_file", "loc")}
+                            for task in tasks_to_revoke
+                        }
+                    task_updates = self._unverified_task_updates(tasks_to_revoke)
+                    self._sync_wbs_table_into_stage4_doc(project, sync_label=reason, tasks=task_updates)
+                if project.get("status") == "COMPLETED":
+                    project["status"] = "ACTIVE"
+                project["workflow"]["status"] = "RUNNING"
+                project_storage.append_audit_event(project, {
+                    "timestamp": datetime.now().isoformat(), "actor": "Workflow Engine",
+                    "action": "STAGE_EXECUTION_STARTED", "details": reason,
+                })
+                project_storage.save_project(project, task_updates=task_updates)
 
             stage_str = str(stage_id)
             st_info = next((s for s in LIFECYCLE_STAGES if s["id"] == stage_id), None)
@@ -358,7 +484,7 @@ class SDCOrchestrator:
             curr_content = stage_data.get("content", "")
 
             if stage_id == 1:  # Executive Discovery, Scope & Risk Intake (Reasoning Model)
-                ws_p = project.get("workspace_path") or real_runner.get_workspace_path(project_id)
+                ws_p = real_runner.get_workspace_path(project_id)
                 content_v1 = await pm_agent.generate_intake_dossier(
                     project["name"],
                     project["idea"],
@@ -381,7 +507,7 @@ class SDCOrchestrator:
                     if extracted_items:
                         project_storage.save_spec_items(project_id, extracted_items, version=1)
                 except Exception as _e:
-                    logger.warning(f"[Orchestrator] Failed extracting spec items for Stage 2: {_e}")
+                    logger.warning(f"[Orchestrator] Failed extracting spec items for Stage 2 ({type(_e).__name__})")
             elif stage_id == 3:  # System Architecture + ADR + SQL DDL + STRIDE (Reasoning Model)
                 prd_content = project.get("stages", {}).get("2", {}).get("content", "")
                 spec_items = project_storage.get_spec_items(project_id)
@@ -395,6 +521,12 @@ class SDCOrchestrator:
                         spec_items = []
 
                 prompt_text = "Thiết kế kiến trúc đầy đủ 6 phần theo chuẩn Enterprise"
+                prompt_text += (
+                    "\n\nRàng buộc cấu hình dự án: "
+                    f"tech_stack={json.dumps(project.get('tech_stack') or 'python-fastapi')}, "
+                    f"scale_tier={json.dumps(project.get('scale_tier') or '1k')}. "
+                    "Kiến trúc, lựa chọn runtime và thiết kế năng lực phải phù hợp các ràng buộc này."
+                )
                 if spec_items:
                     from app.spec_registry import build_prompt_context
                     prompt_text += "\n\n" + build_prompt_context(spec_items, stage_id=3)
@@ -403,7 +535,8 @@ class SDCOrchestrator:
                     {"title": "Kiến Trúc Giải Pháp Doanh Nghiệp", "prompt": prompt_text},
                     project["name"],
                     prd_content,
-                    idea=project.get("idea", "")
+                    idea=project.get("idea", ""),
+                    project_id=project_id,
                 )
             elif stage_id == 4:  # RTM Traceability Matrix, Sprint WBS & UAT Test Plan (Reasoning Model)
                 prd_c = project.get("stages", {}).get("2", {}).get("content", "")
@@ -438,6 +571,7 @@ class SDCOrchestrator:
                     wbs_md = project.get("stages", {}).get("4", {}).get("content", "")
                     tasks = planner_agent.extract_structured_tasks(wbs_md, project["name"], project["idea"])
                     project_storage.save_wbs_tasks(project_id, tasks)
+                    tasks = project_storage.get_wbs_tasks(project_id)
 
                 waves = dag_worker_pool.partition_into_waves(tasks)
                 activity_tracker.update(
@@ -466,6 +600,7 @@ class SDCOrchestrator:
                     new_status = exec_res.get("status") or ("VERIFIED" if exec_res.get("test_passed") else "IMPLEMENTED")
                     task_update = {
                         **task,
+                        "_expected_updated_at": task["updated_at"],
                         "status": new_status,
                         "source_file": exec_res["source_file"],
                         "test_file": exec_res["test_file"],
@@ -478,8 +613,10 @@ class SDCOrchestrator:
                 dev_results = await dag_worker_pool.execute_tasks_in_waves(
                     tasks=tasks,
                     worker_fn=execute_task_worker,
-                    max_concurrency=4
+                    max_concurrency=4,
+                    result_succeeded=lambda result: result.get("status") == "VERIFIED" and result.get("test_passed") is True,
                 )
+                self._sync_wbs_table_into_stage4_doc(project, sync_label="Thực thi Stage 05 hoàn tất")
 
                 mod_rows = "\n".join([
                     f"| **{r['task_id']}** | `{r.get('action_type', 'CREATE')}` | `{os.path.basename(r['source_file'])}` | `{os.path.basename(r['test_file'])}` | {r['lines_of_code']} LOC | `{r['git_commit']}` | {'Preserved (Verified)' if r.get('git_commit') == 'PRESERVED' else ('Strict Failed' if r.get('status') == 'FAILED' else ('Agent CLI (Self-Healed)' if r.get('self_healed') else ('Agent CLI Autonomous' if r.get('llm_generated') else 'Verified Template')))} |"
@@ -513,7 +650,10 @@ class SDCOrchestrator:
                     "Charlie đang chạy Test Suite & Quét bảo mật AST SAST/Secret...",
                     agent="Charlie (QA Lead)"
                 )
-                qa_res = real_runner.qa_run_tests(project_id, "ALL_WBS_TASKS", custom_test_command=custom_cmd)
+                qa_tasks = project_storage.get_wbs_tasks(project_id)
+                qa_res = await run_blocking_operation(
+                    real_runner.qa_run_tests, project_id, "ALL_WBS_TASKS", custom_test_command=custom_cmd,
+                )
                 attempt = 1
 
                 while qa_res["status"] != "PASSED" and attempt < 3:
@@ -532,24 +672,36 @@ class SDCOrchestrator:
                         agent="Alex & Charlie (Self-Healing)"
                     )
                     tasks = project_storage.get_wbs_tasks(project_id)
-                    await real_runner.dev_implement_wbs_tasks(
+                    healed_tasks = await real_runner.dev_implement_wbs_tasks(
                         project_id,
                         project["name"],
                         project["idea"],
                         tasks,
                         strict_production_mode=bool(project.get("strict_production_mode", False))
                     )
-                    qa_res = real_runner.qa_run_tests(project_id, "ALL_WBS_TASKS", custom_test_command=custom_cmd)
+                    for healed_task in healed_tasks or []:
+                        implementation_details[healed_task["task_id"]] = {
+                            "source_file": healed_task["source_file"], "test_file": healed_task["test_file"],
+                            "loc": healed_task["lines_of_code"],
+                        }
+                    qa_tasks = project_storage.get_wbs_tasks(project_id)
+                    qa_res = await run_blocking_operation(
+                        real_runner.qa_run_tests, project_id, "ALL_WBS_TASKS", custom_test_command=custom_cmd,
+                    )
 
                 if qa_res["status"] == "PASSED":
                     circuit_breaker.record_success(project_id)
                     project["circuit_breaker"]["failure_count"] = 0
                     project["circuit_breaker"]["is_tripped"] = False
                     project["circuit_breaker"]["state"] = "CLOSED"
-                    tasks = project_storage.get_wbs_tasks(project_id)
-                    for t in tasks:
-                        t["status"] = "VERIFIED"
-                    project_storage.save_wbs_tasks(project_id, tasks)
+                    pending_task_updates = [
+                        {**task, **implementation_details.get(task["task_id"], {}), "status": "VERIFIED",
+                         "git_commit": qa_res["git_commit"], "_expected_updated_at": task["updated_at"]}
+                        for task in qa_tasks
+                    ]
+                    self._sync_wbs_table_into_stage4_doc(
+                        project, sync_label="QA xác minh bằng chứng thực thi mới", tasks=pending_task_updates,
+                    )
                 else:
                     circuit_breaker.record_failure(project_id)
                     cb_state = circuit_breaker.get_state(project_id)
@@ -557,6 +709,7 @@ class SDCOrchestrator:
                     project["circuit_breaker"]["is_tripped"] = cb_state["is_tripped"]
                     project["circuit_breaker"]["state"] = "OPEN" if cb_state["is_tripped"] else "HALF_OPEN"
 
+                execution_passed = qa_res["status"] == "PASSED"
                 sast = qa_res["sast_scan"]
                 contract_res = qa_res.get("contract_conformance") or {}
                 event_res = contract_res.get("event_e2e") or {}
@@ -597,7 +750,8 @@ class SDCOrchestrator:
                 rel_ver_raw = project.get("release_version", "v1.0")
                 rel_tag = rel_ver_raw if rel_ver_raw.count(".") >= 2 else f"{rel_ver_raw}.0"
                 activity_tracker.update(project_id, 1, f"Workflow Engine đang đóng gói Release Artifact {rel_tag} (.tar.gz)...", agent="Workflow Engine")
-                pkg_res = real_runner.build_release_package(project_id, rel_tag)
+                pkg_res = await run_blocking_operation(real_runner.build_release_package, project_id, rel_tag)
+                execution_passed = pkg_res.get("status") == "PACKAGED"
                 audit_check = project_storage.verify_audit_chain(project_id)
                 content_v1 = f"""# HỒ SƠ PHÁT HÀNH DOANH NGHIỆP (ENTERPRISE RELEASE DOSSIER — {rel_tag})
 *Trạng thái: Đã đóng gói Artifact thật • Chờ Fox Ký Duyệt Mật Mã tại Gate 3*
@@ -618,7 +772,8 @@ class SDCOrchestrator:
 
             elif stage_id == 8:  # Real Deploy, Smoke Test & Enterprise Operations Runbook (DOC-08)
                 activity_tracker.update(project_id, 1, "DevOps Runner đang thực hiện Smoke Test & xuất Sổ tay Vận hành (Operations Runbook)...", agent="DevOps Runner")
-                smoke_res = real_runner.deploy_smoke_test(project_id)
+                smoke_res = await run_blocking_operation(real_runner.deploy_smoke_test, project_id)
+                execution_passed = smoke_res.get("status") == "HEALTHY" and smoke_res.get("smoke_test_passed") is True
                 mods_str = ", ".join([f"`src.{m}`" for m in smoke_res["modules_verified"]]) or "`core`"
                 rel_ver = project.get("release_version", "v1.0")
                 content_v1 = f"""# SỔ TAY VẬN HÀNH, GIÁM SÁT SLA & KỊCH BẢN XỬ LÝ SỰ CỐ (OPERATIONS RUNBOOK — {rel_ver})
@@ -758,9 +913,11 @@ Hãy viết **Hồ sơ Nghiệm thu & Tổng kết Dự án (Enterprise Close & 
             if stage_id in (1, 2, 3, 4):
                 stage_data["sections"] = parse_markdown_into_sections(final_content, stage_id)
             stage_data["review"] = final_rev
-            is_passed = final_rev.get("overall_score", 0) >= 8.0
-            stage_data["status"] = "COMPLETED" if is_passed else "REVISED"
+            is_passed = final_rev.get("overall_score", 0) >= 8.0 and execution_passed
+            stage_data["status"] = "COMPLETED" if is_passed else ("FAILED" if not execution_passed else "REVISED")
             stage_data["needs_execution"] = not is_passed
+            if stage_id in (5, 6, 7, 8, 9):
+                stage_data["execution_passed"] = execution_passed
             project["stages"][stage_str] = stage_data
             project["traceability"] = auto_reviewer.verify_cross_stage_traceability(
                 project.get("stages", {}).get("2", {}).get("content", ""),
@@ -773,7 +930,7 @@ Hãy viết **Hồ sơ Nghiệm thu & Tổng kết Dự án (Enterprise Close & 
                     from app.ui_prototyper import ui_prototyper
                     await ui_prototyper.generate_prototype(project)
                 except Exception as _e:
-                    logger.warning(f"Failed to auto-generate UI prototype: {_e}")
+                    logger.warning(f"Failed to auto-generate UI prototype ({type(_e).__name__})")
 
             if stage_id in (2, 3, 4):
                 try:
@@ -798,7 +955,7 @@ Hãy viết **Hồ sơ Nghiệm thu & Tổng kết Dự án (Enterprise Close & 
                         if links:
                             project_storage.save_spec_links(project_id, links)
                 except Exception as _e:
-                    logger.warning(f"[Orchestrator] Spec registry sync warning for Stage {stage_id}: {_e}")
+                    logger.warning(f"[Orchestrator] Spec registry sync warning for Stage {stage_id} ({type(_e).__name__})")
 
             # Invalidate downstream stages because stage_id document has been generated/regenerated
             self._invalidate_downstream_stages(
@@ -813,25 +970,26 @@ Hãy viết **Hồ sơ Nghiệm thu & Tổng kết Dự án (Enterprise Close & 
             elif stage_id in [2, 3, 7]:
                 project["workflow"]["status"] = "WAITING_APPROVAL"
                 project["workflow"]["current_stage"] = stage_id
-            elif stage_id == 9:
+            elif stage_id == 9 and is_passed:
                 project["workflow"]["status"] = "COMPLETED"
                 project["status"] = "COMPLETED"
             else:
                 project["workflow"]["status"] = "RUNNING"
 
             project["updated_at"] = datetime.now().isoformat()
-            project["audit_log"].append({
+            project_storage.append_audit_event(project, {
                 "timestamp": datetime.now().isoformat(),
                 "actor": "Auto-Reviewer",
                 "action": "STAGE_EVALUATED",
                 "details": f"Giai đoạn {st_name} thẩm định đạt {final_rev.get('overall_score', 9.0)}/10 ({final_rev.get('verdict', 'APPROVED')})."
             })
-            project_storage.save_project(project)
+            project_storage.save_project(project, task_updates=pending_task_updates)
             saved_proj = project_storage.get_project(project_id)
             real_runner.sync_project_docs_to_workspace(saved_proj)
 
-            activity_tracker.complete(project_id, f"Giai đoạn {st_name} hoàn tất ({final_rev.get('overall_score', 9.0)}/10)!")
-            send_desktop_notification(f"AISDO: {st_name} Hoàn Tất", f"Đạt điểm thẩm định {final_rev.get('overall_score', 9.0)}/10.")
+            outcome_label = "hoàn tất" if is_passed else "cần chạy lại"
+            activity_tracker.complete(project_id, f"Giai đoạn {st_name} {outcome_label} ({final_rev.get('overall_score', 0)}/10).")
+            send_desktop_notification(f"AISDO: {st_name} — {outcome_label}", f"Điểm thẩm định {final_rev.get('overall_score', 0)}/10; thực thi {'đạt' if execution_passed else 'thất bại'}.")
             return project_storage.get_project(project_id)
 
     async def generate_baseline_docs(self, project_id: str) -> Dict[str, Any]:
@@ -851,13 +1009,14 @@ Hãy viết **Hồ sơ Nghiệm thu & Tổng kết Dự án (Enterprise Close & 
         gate_key: str,
         decision: str = "APPROVED",
         comment: str = "",
-        signature_ref: str = "",
         actor_name: str = "Fox (CTO/PO)",
         actor_role: str = "CTO",
         gate_pin: str = "",
         totp_code: str = ""
     ) -> Dict[str, Any]:
         """Deterministic Gate Enforcement with Multi-Role RBAC, Gate PIN Verification & HMAC-SHA256 Cryptographic Signature."""
+        if decision not in {"APPROVED", "CHANGES_REQUESTED", "REJECTED"}:
+            raise ValueError("Gate decision must be APPROVED, CHANGES_REQUESTED, or REJECTED")
         project = project_storage.get_project(project_id)
         if not project:
             raise ValueError(f"Project '{project_id}' not found")
@@ -875,45 +1034,62 @@ Hãy viết **Hồ sơ Nghiệm thu & Tổng kết Dự án (Enterprise Close & 
                 f"Yêu cầu vai trò: {', '.join(sorted(allowed_roles))}."
             )
 
-        expected_pin = os.getenv("AISDO_GATE_PIN", "2026")
-        totp_secret = os.getenv("AISDO_TOTP_SECRET", "JBSWY3DPEHPK3PXP")
-        from app.totp import verify_totp
-
-        pin_clean = gate_pin.strip()
-        totp_clean = totp_code.strip()
-        pin_valid = (pin_clean == expected_pin)
-        totp_valid = verify_totp(totp_secret, totp_clean) if totp_clean else (len(pin_clean) == 6 and verify_totp(totp_secret, pin_clean))
-
-        if (project.get("strict_production_mode") or pin_clean or totp_clean):
-            if not pin_valid and not totp_valid:
-                raise PermissionError("Mã xác thực Gate PIN hoặc 2FA TOTP không hợp lệ! Vui lòng nhập đúng mã PIN (2026) hoặc mã OTP 6 số.")
-
         gate = gates[gate_key]
-        now_iso = datetime.now().isoformat()
-        stage_id_for_gate = str(gate.get("stage_id", project["workflow"]["current_stage"]))
-        stages_map = project.get("stages", {})
-        stage_data = stages_map.get(stage_id_for_gate) or stages_map.get(stage_id_for_gate.zfill(2)) or stages_map.get(stage_id_for_gate.lstrip("0")) or {}
-        stage_content = stage_data.get("content", "")
+        try:
+            gate_stage = int(gate.get("stage_id", project["workflow"]["current_stage"]))
+            current_stage = int(project["workflow"]["current_stage"])
+        except (TypeError, ValueError, KeyError) as exc:
+            raise ValueError("Gate workflow stage state is invalid") from exc
+        if current_stage != gate_stage:
+            raise ValueError(
+                f"Không thể xử lý {gate['name']}: workflow đang ở Giai đoạn 0{current_stage}, "
+                f"không phải Giai đoạn 0{gate_stage}."
+            )
 
-        if decision == "APPROVED":
-            if stage_data.get("needs_execution") or stage_data.get("status") != "COMPLETED":
-                st_info = next((s for s in LIFECYCLE_STAGES if str(s["id"]) == stage_id_for_gate), None)
-                st_name = st_info["name"] if st_info else f"Stage 0{stage_id_for_gate}"
-                raise ValueError(
-                    f"Không thể ký duyệt {gate['name']}: {st_name} chưa được thực thi hoàn tất hoặc đang cần thực thi lại!"
-                )
+        now_iso = datetime.now().isoformat()
+        stage_id_for_gate = str(gate_stage)
+        stages_map = project.get("stages", {})
+        stage_data = (stages_map.get(stage_id_for_gate)
+                      or stages_map.get(stage_id_for_gate.zfill(2))
+                      or stages_map.get(stage_id_for_gate.lstrip("0")) or {})
+        stage_content = stage_data.get("content", "")
+        if decision == "APPROVED" and (
+            stage_data.get("needs_execution") or stage_data.get("status") != "COMPLETED"
+        ):
+            st_info = next((s for s in LIFECYCLE_STAGES if str(s["id"]) == stage_id_for_gate), None)
+            st_name = st_info["name"] if st_info else f"Stage 0{stage_id_for_gate}"
+            raise ValueError(
+                f"Không thể ký duyệt {gate['name']}: {st_name} chưa được thực thi hoàn tất hoặc đang cần thực thi lại!"
+            )
+
+        expected_pin = os.getenv("AISDO_GATE_PIN", "").strip()
+        totp_secret = os.getenv("AISDO_TOTP_SECRET", "").strip()
+        from app.totp import consume_totp
+
+        pin_clean = (gate_pin or "").strip()
+        totp_clean = (totp_code or "").strip()
+        pin_valid = bool(
+            expected_pin and pin_clean and expected_pin.isascii() and pin_clean.isascii()
+            and hmac.compare_digest(pin_clean, expected_pin)
+        )
+        totp_valid = bool(not pin_valid and totp_secret and totp_clean and consume_totp(totp_secret, totp_clean))
+
+        if not pin_valid and not totp_valid:
+            raise GateAuthenticationError("Gate approval requires a valid AISDO_GATE_PIN or AISDO_TOTP_SECRET code configured on the server.")
 
         approver_display = f"{actor_name} [{norm_role}]" if norm_role not in actor_name else actor_name
         gate["status"] = decision
         gate["approver_id"] = approver_display
         gate["decided_at"] = now_iso
         gate["comment"] = comment or f"{approver_display} đã ký duyệt xác thực {gate['name']}."
-        gate["signature_ref"] = signature_ref or project_storage.generate_gate_hmac(
+        gate["signature_ref"] = project_storage.generate_gate_hmac(
             project_id=project_id,
             gate_key=gate_key,
             stage_content=stage_content,
             approver=approver_display,
-            timestamp=now_iso
+            timestamp=now_iso,
+            decision=decision,
+            comment=comment or ""
         )
 
         if decision == "APPROVED":
@@ -926,7 +1102,7 @@ Hãy viết **Hồ sơ Nghiệm thu & Tổng kết Dự án (Enterprise Close & 
                 project["stages"][st_key]["status"] = "COMPLETED"
                 project["stages"][st_key]["needs_execution"] = False
 
-            project["audit_log"].append({
+            project_storage.append_audit_event(project, {
                 "timestamp": now_iso,
                 "actor": approver_display,
                 "action": "GATE_APPROVED",
@@ -940,11 +1116,11 @@ Hãy viết **Hồ sơ Nghiệm thu & Tổng kết Dự án (Enterprise Close & 
                     if items:
                         project_storage.save_spec_items(project_id, items, version=1)
                 except Exception as _e:
-                    logger.warning(f"[Gate 1] Could not sync spec items to DB: {_e}")
+                    logger.warning(f"[Gate 1] Could not sync spec items to DB ({type(_e).__name__})")
             send_desktop_notification("AISDO: Gate Đã Ký Duyệt", f"{gate['name']} đã được ký duyệt [{gate['signature_ref']}]!")
         elif decision == "CHANGES_REQUESTED":
             project["workflow"]["status"] = "CHANGES_REQUESTED"
-            project["audit_log"].append({
+            project_storage.append_audit_event(project, {
                 "timestamp": now_iso,
                 "actor": approver_display,
                 "action": "GATE_CHANGES_REQUESTED",
@@ -956,7 +1132,7 @@ Hãy viết **Hồ sơ Nghiệm thu & Tổng kết Dự án (Enterprise Close & 
         elif decision == "REJECTED":
             project["workflow"]["status"] = "SUSPENDED"
             project["status"] = "ON_HOLD"
-            project["audit_log"].append({
+            project_storage.append_audit_event(project, {
                 "timestamp": now_iso,
                 "actor": approver_display,
                 "action": "GATE_REJECTED",
@@ -986,11 +1162,11 @@ Hãy viết **Hồ sơ Nghiệm thu & Tổng kết Dự án (Enterprise Close & 
                 raise ValueError(f"Không thể chuyển bước: {st_name} bắt buộc phải thực thi lại do hồ sơ giai đoạn trước đã được sinh lại!")
             raise ValueError(f"Không thể chuyển bước: {st_name} chưa được thực thi hoàn tất (trạng thái: {st_status}). Bạn phải thực thi giai đoạn này trước khi chuyển sang bước kế tiếp!")
 
-        if curr == 2 and project["workflow"]["gates"]["gate_1"]["status"] != "APPROVED":
+        if curr == 2 and not project_storage.verify_gate_approval(project_id, project, "gate_1"):
             raise ValueError("Không thể chuyển bước: Gate 1 (PRD Approval) chưa được Fox ký duyệt!")
-        if curr == 3 and project["workflow"]["gates"]["gate_2"]["status"] != "APPROVED":
+        if curr == 3 and not project_storage.verify_gate_approval(project_id, project, "gate_2"):
             raise ValueError("Không thể chuyển bước: Gate 2 (Architecture Approval) chưa được Fox ký duyệt!")
-        if curr == 7 and project["workflow"]["gates"]["gate_3"]["status"] != "APPROVED":
+        if curr == 7 and not project_storage.verify_gate_approval(project_id, project, "gate_3"):
             raise ValueError("Không thể phát hành: Gate 3 (Release Approval) chưa được Fox ký duyệt!")
 
         if curr < 9:
@@ -999,7 +1175,7 @@ Hãy viết **Hồ sơ Nghiệm thu & Tổng kết Dự án (Enterprise Close & 
             project["workflow"]["status"] = "RUNNING"
             project["stages"][str(curr)]["status"] = "COMPLETED"
             project["stages"][str(curr)]["needs_execution"] = False
-            project["audit_log"].append({
+            project_storage.append_audit_event(project, {
                 "timestamp": datetime.now().isoformat(),
                 "actor": "Workflow Engine",
                 "action": "STAGE_ADVANCED",
@@ -1063,14 +1239,14 @@ Hãy viết **Hồ sơ Nghiệm thu & Tổng kết Dự án (Enterprise Close & 
                 from app.ui_prototyper import ui_prototyper
                 await ui_prototyper.generate_prototype(project)
             except Exception as _e:
-                logger.warning(f"Failed to auto-generate UI prototype on section regenerate: {_e}")
+                logger.warning(f"Failed to auto-generate UI prototype on section regenerate ({type(_e).__name__})")
 
         self._invalidate_downstream_stages(
             project,
             from_stage=stage_id,
             reason=f"Giai đoạn 0{stage_id} ({st_name}) đã được hiệu chỉnh lại theo chỉ đạo."
         )
-        project["audit_log"].append({
+        project_storage.append_audit_event(project, {
             "timestamp": datetime.now().isoformat(),
             "actor": agent_name,
             "action": "STAGE_REVISED_BY_FEEDBACK",
@@ -1151,14 +1327,14 @@ Hãy viết **Hồ sơ Nghiệm thu & Tổng kết Dự án (Enterprise Close & 
                 from app.ui_prototyper import ui_prototyper
                 await ui_prototyper.generate_prototype(project)
             except Exception as _e:
-                logger.warning(f"Failed to auto-generate UI prototype on section regenerate: {_e}")
+                logger.warning(f"Failed to auto-generate UI prototype on section regenerate ({type(_e).__name__})")
 
         self._invalidate_downstream_stages(
             project,
             from_stage=stage_id,
             reason=f"Phần '{target_spec['title']}' của Giai đoạn 0{stage_id} đã được sinh lại."
         )
-        project["audit_log"].append({
+        project_storage.append_audit_event(project, {
             "timestamp": datetime.now().isoformat(),
             "actor": agent_name,
             "action": "SECTION_REGENERATED",
@@ -1173,6 +1349,8 @@ Hãy viết **Hồ sơ Nghiệm thu & Tổng kết Dự án (Enterprise Close & 
     def _invalidate_downstream_stages(self, project: Dict[str, Any], from_stage: int, reason: str = "") -> List[int]:
         """Invalidates all downstream stages (> from_stage) when a document at from_stage is regenerated or updated.
         Subsequent stages MUST be re-executed before the workflow can proceed."""
+        if type(from_stage) is not int or from_stage not in range(1, 10):
+            raise ValueError("Stage ID must be between 1 and 9")
         invalidated_stages: List[int] = []
         now_iso = datetime.now().isoformat()
         gates = project.get("workflow", {}).get("gates", {})
@@ -1183,6 +1361,8 @@ Hãy viết **Hồ sơ Nghiệm thu & Tổng kết Dự án (Enterprise Close & 
                 st_data = project["stages"][s_key]
                 st_data["status"] = "NEEDS_RERUN"
                 st_data["needs_execution"] = True
+                if s_id >= 5:
+                    st_data["execution_passed"] = False
                 st_data["summary"] = f"Bắt buộc thực thi lại do hồ sơ Giai đoạn 0{from_stage} đã được sinh lại."
                 invalidated_stages.append(s_id)
 
@@ -1243,7 +1423,7 @@ Hãy viết **Hồ sơ Nghiệm thu & Tổng kết Dự án (Enterprise Close & 
 
         if invalidated_stages:
             detail_msg = reason or f"Tài liệu Giai đoạn 0{from_stage} đã được sinh lại."
-            project.setdefault("audit_log", []).append({
+            project_storage.append_audit_event(project, {
                 "timestamp": now_iso,
                 "actor": "Workflow Engine",
                 "action": "DOWNSTREAM_STAGES_INVALIDATED",
@@ -1309,7 +1489,7 @@ Hãy viết **Hồ sơ Nghiệm thu & Tổng kết Dự án (Enterprise Close & 
         stage_data["review"] = rev
         self._record_stage_version(stage_data, hardened_content, rev, label="ARB Stress-Tested", author="Enterprise ARB")
         project["stages"][stage_str] = stage_data
-        project["audit_log"].append({
+        project_storage.append_audit_event(project, {
             "timestamp": datetime.now().isoformat(),
             "actor": "Enterprise ARB",
             "action": "ARB_STRESS_TEST_COMPLETED",
@@ -1371,7 +1551,7 @@ Hãy viết **Hồ sơ Nghiệm thu & Tổng kết Dự án (Enterprise Close & 
         stage_data["review"] = rev
         self._record_stage_version(stage_data, debated_content, rev, label="Multi-Agent Consensus", author="Multi-Agent Council")
         project["stages"][stage_str] = stage_data
-        project["audit_log"].append({
+        project_storage.append_audit_event(project, {
             "timestamp": datetime.now().isoformat(),
             "actor": "Multi-Agent Council",
             "action": "MULTI_AGENT_DEBATE_CONSENSUS",
@@ -1388,10 +1568,11 @@ Hãy viết **Hồ sơ Nghiệm thu & Tổng kết Dự án (Enterprise Close & 
         project = project_storage.get_project(project_id)
         if not project:
             raise ValueError("Project not found")
+        self._ensure_workspace_binding(project)
         prd_c = project.get("stages", {}).get("2", {}).get("content", "")
         arch_c = project.get("stages", {}).get("3", {}).get("content", "")
         wbs_c = project.get("stages", {}).get("4", {}).get("content", "")
-        ws_path = project.get("workspace_path") or real_runner.get_workspace_path(project_id)
+        ws_path = real_runner.get_workspace_path(project_id)
         res = auto_reviewer.verify_cross_stage_traceability(
             prd_c, arch_c, wbs_c, wbs_tasks=project.get("wbs_tasks", []), workspace_path=ws_path
         )
@@ -1424,11 +1605,18 @@ Hãy viết **Hồ sơ Nghiệm thu & Tổng kết Dự án (Enterprise Close & 
 
     def delete_project(self, project_id: str) -> Dict[str, Any]:
         """Deletes a project and safely moves its isolated Git workspace to the system trash (protects external in-place repos)."""
+        from app.rl_trainer import rl_trainer_engine
+        rl_trainer_engine.cancel_and_wait(project_id)
         project = project_storage.get_project(project_id)
-        if project and project.get("in_place_repo"):
+        if not project:
+            return {"deleted": False, "project_id": project_id, "workspace_trashed": False}
+        if project.get("in_place_repo"):
             real_runner.set_custom_workspace_path(project_id, "")
             return project_storage.delete_project(project_id, workspace_path="")
-        ws_path = (project.get("workspace_path") if project else None) or real_runner.get_workspace_path(project_id)
+        # Never trust the persisted workspace_path for a destructive operation.
+        # It may be stale or corrupted; the runner derives this path from the
+        # validated project ID and its pinned workspace root.
+        ws_path = real_runner.get_workspace_path(project_id)
         return project_storage.delete_project(project_id, workspace_path=ws_path)
 
     def export_solution_blueprint(self, project_id: str) -> str:
@@ -1488,7 +1676,7 @@ Hãy viết **Hồ sơ Nghiệm thu & Tổng kết Dự án (Enterprise Close & 
         now_iso = datetime.now().isoformat()
         project["workflow"]["current_stage"] = 7
         project["workflow"]["status"] = "WAITING_APPROVAL"
-        project["audit_log"].append({
+        project_storage.append_audit_event(project, {
             "timestamp": now_iso,
             "actor": "Human Approver (Fox)",
             "action": "BREAK_GLASS_TRIGGERED",
@@ -1508,6 +1696,8 @@ Hãy viết **Hồ sơ Nghiệm thu & Tổng kết Dự án (Enterprise Close & 
         commit_note: str = ""
     ) -> Dict[str, Any]:
         """Allows Fox to directly edit Markdown or restore a previous version snapshot, syncing immediately to Git docs/."""
+        if type(stage_id) is not int or stage_id not in range(1, 10):
+            raise ValueError("Stage ID must be between 1 and 9")
         project = project_storage.get_project(project_id)
         if not project:
             raise ValueError("Project not found")
@@ -1523,8 +1713,13 @@ Hãy viết **Hồ sơ Nghiệm thu & Tổng kết Dự án (Enterprise Close & 
         if stage_id in (1, 2, 3, 4):
             stage_data["sections"] = parse_markdown_into_sections(new_content, stage_id)
 
-        stage_data["status"] = "COMPLETED"
-        stage_data["needs_execution"] = False
+        requires_execution = stage_id in (5, 6, 7, 8, 9)
+        stage_data["status"] = "NEEDS_RERUN" if requires_execution else "COMPLETED"
+        stage_data["needs_execution"] = requires_execution
+        if requires_execution:
+            stage_data["execution_passed"] = False
+            if project.get("status") == "COMPLETED":
+                project["status"] = "ACTIVE"
         rev = stage_data.get("review", {"overall_score": 9.5, "verdict": "APPROVED"})
         label = commit_note or "Chỉnh sửa trực tiếp (Fox)"
         self._record_stage_version(stage_data, new_content, rev, label=label, author="Fox (CTO/PO)")
@@ -1541,14 +1736,14 @@ Hãy viết **Hồ sơ Nghiệm thu & Tổng kết Dự án (Enterprise Close & 
                 from app.ui_prototyper import ui_prototyper
                 await ui_prototyper.generate_prototype(project)
             except Exception as _e:
-                logger.warning(f"Failed to auto-generate UI prototype on section regenerate: {_e}")
+                logger.warning(f"Failed to auto-generate UI prototype on section regenerate ({type(_e).__name__})")
 
         self._invalidate_downstream_stages(
             project,
             from_stage=stage_id,
             reason=f"Giai đoạn 0{stage_id} ({st_name}) đã được Fox chỉnh sửa nội dung trực tiếp ({label})."
         )
-        project["audit_log"].append({
+        project_storage.append_audit_event(project, {
             "timestamp": datetime.now().isoformat(),
             "actor": "Human Approver (Fox)",
             "action": "DOCUMENT_DIRECT_EDIT",
@@ -1573,7 +1768,10 @@ Hãy viết **Hồ sơ Nghiệm thu & Tổng kết Dự án (Enterprise Close & 
 
         curr_sprint = int(project.get("sprint_number", 1))
         next_sprint = curr_sprint + 1
-        next_ver = target_version.strip() if target_version.strip() else f"v1.{next_sprint - 1}"
+        requested_version = (target_version or "").strip()
+        if requested_version and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,63}", requested_version):
+            raise ValueError("Target version chỉ được chứa chữ ASCII, số, dấu chấm, gạch dưới, cộng hoặc gạch ngang; tối đa 64 ký tự.")
+        next_ver = requested_version or f"v1.{next_sprint - 1}"
         crs = project.get("change_requests", [])
         cr_id = f"CR-0{len(crs) + 1}"
         now_iso = datetime.now().isoformat()
@@ -1679,8 +1877,8 @@ Hãy viết ngắn gọn Phân tích Tác động Kỹ thuật (Impact Analysis)
 
         # 5. Write standalone CR Impact Analysis file into workspace docs/
         cr_filename = f"{cr_id}_IMPACT_ANALYSIS_{next_ver}.md"
-        ws_docs = os.path.join(real_runner.get_workspace_path(project_id), "docs")
-        os.makedirs(ws_docs, exist_ok=True)
+        ws_path = real_runner.get_workspace_path(project_id)
+        real_runner._ensure_workspace_parent(ws_path, os.path.join("docs", cr_filename))
         cr_doc_content = f"""# HỒ SƠ YÊU CẦU THAY ĐỔI & ĐÁNH GIÁ TÁC ĐỘNG ({cr_id} — {next_ver})
 - **Dự án:** {project['name']} (`{project_id}`)
 - **Tiêu đề thay đổi:** {cr_title}
@@ -1699,8 +1897,9 @@ Hãy viết ngắn gọn Phân tích Tác động Kỹ thuật (Impact Analysis)
 - **Architecture (DOC-03):** Đã bổ sung bản vẽ module `src/{mod_slug}.py` + `tests/test_{mod_slug}.py`.
 - **Multi-Sprint WBS (DOC-04):** Đã thêm `{tsk_code}` vào `Sprint {next_sprint}` (Giữ nguyên {len(existing_tasks)} task của các Sprint trước).
 """
-        with open(os.path.join(ws_docs, cr_filename), "w", encoding="utf-8") as f:
-            f.write(cr_doc_content)
+        real_runner._write_workspace_text_safely(
+            ws_path, os.path.join("docs", cr_filename), cr_doc_content
+        )
 
         crs.append({
             "cr_id": cr_id,
@@ -1732,7 +1931,7 @@ Hãy viết ngắn gọn Phân tích Tác động Kỹ thuật (Impact Analysis)
             project["stages"]["3"]["content"],
             project["stages"]["4"]["content"]
         )
-        project["audit_log"].append({
+        project_storage.append_audit_event(project, {
             "timestamp": now_iso,
             "actor": "Human Approver (Fox)",
             "action": "CHANGE_REQUEST_APPLIED",
@@ -1799,9 +1998,13 @@ Hãy viết ngắn gọn Phân tích Tác động Kỹ thuật (Impact Analysis)
 {end_marker}"""
         return cleaned + sync_block
 
-    def _sync_wbs_table_into_stage4_doc(self, project: Dict[str, Any], sync_label: str = "Đồng bộ WBS Backlog") -> None:
+    def _sync_wbs_table_into_stage4_doc(
+        self, project: Dict[str, Any], sync_label: str = "Đồng bộ WBS Backlog",
+        tasks: Optional[List[Dict[str, Any]]] = None,
+    ) -> None:
         pid = project["id"]
-        tasks = project_storage.get_wbs_tasks(pid)
+        tasks = project_storage.get_wbs_tasks(pid) if tasks is None else tasks
+        project["wbs_tasks"] = [{key: value for key, value in task.items() if not key.startswith("_")} for task in tasks]
         st4 = project.get("stages", {}).get("4", {})
         new_md = self._build_synced_stage4_markdown(st4.get("content", ""), tasks)
         st4["content"] = new_md
@@ -1853,9 +2056,14 @@ Hãy viết ngắn gọn Phân tích Tác động Kỹ thuật (Impact Analysis)
 
         sprint_ver = str(task_data.get("sprint_version") or (prev.get("sprint_version") if prev else project.get("release_version", "v1.0"))).strip()
         dep_on = str(task_data.get("depends_on") if task_data.get("depends_on") is not None else (prev.get("depends_on") if prev else "")).strip().upper()
-        status_val = str(task_data.get("status") or ("PENDING" if action_type in ("MODIFY", "BUGFIX", "REFACTOR") and not task_data.get("status") else (prev.get("status") if prev else "PENDING"))).strip().upper()
+        requested_status = str(task_data.get("status") or "").strip().upper()
+        if requested_status and requested_status not in {"PENDING", "READY", "BACKLOG", "BLOCKED"} and (
+            prev is None or requested_status != prev.get("status")
+        ):
+            raise ValueError("Execution status may only be assigned by the task runner")
+        status_val = requested_status or (prev.get("status") if prev else "PENDING")
 
-        upserted = project_storage.upsert_single_wbs_task(project_id, {
+        proposed = {
             "task_id": raw_id,
             "title": title,
             "module_name": mod_slug,
@@ -1871,18 +2079,49 @@ Hãy viết ngắn gọn Phân tích Tác động Kỹ thuật (Impact Analysis)
             "source_file": prev.get("source_file", "") if prev else "",
             "test_file": prev.get("test_file", "") if prev else "",
             "loc": prev.get("loc", 0) if prev else 0,
-            "git_commit": prev.get("git_commit", "") if prev else ""
-        })
+            "git_commit": prev.get("git_commit", "") if prev else "",
+            "tdd_workflow": str(task_data.get("tdd_workflow") or (prev.get("tdd_workflow") if prev else "two_agent")),
+            "subsystem_id": str(task_data.get("subsystem_id") or (prev.get("subsystem_id") if prev else "core")),
+            "epic_id": str(task_data.get("epic_id") or (prev.get("epic_id") if prev else "")),
+        }
+        if proposed["tdd_workflow"] not in {"two_agent", "classic", "single_agent"}:
+            raise ValueError("Unsupported TDD workflow")
+        specification_fields = ("title", "module_name", "action_type", "depends_on", "description",
+                                "acceptance_criteria", "sprint_version", "tdd_workflow", "subsystem_id")
+        changed = prev is None or any(proposed.get(field) != prev.get(field) for field in specification_fields)
+        reset = changed or (prev is not None and status_val != prev.get("status"))
+        updates = {raw_id: proposed}
+        if prev is not None:
+            proposed["_expected_updated_at"] = prev["updated_at"]
+        if reset:
+            impacted = {raw_id}
+            while True:
+                dependents = {task["task_id"] for task in existing_tasks
+                              if dag_worker_pool.dependency_ids(task.get("depends_on")) & impacted}
+                if dependents <= impacted:
+                    break
+                impacted.update(dependents)
+            for task in existing_tasks:
+                if task["task_id"] in impacted and task["task_id"] != raw_id:
+                    updates[task["task_id"]] = {**task, "_expected_updated_at": task["updated_at"]}
+            for update in updates.values():
+                update.update(status="PENDING", source_file="", test_file="", loc=0, git_commit="", _clear_verification=True)
+        planned_tasks = [updates.get(task["task_id"], task) for task in existing_tasks]
+        if prev is None:
+            planned_tasks.append(proposed)
+        dag_worker_pool.partition_into_waves(planned_tasks)
 
         op_label = "Cập nhật Task" if prev else "Thêm Task mới"
-        self._sync_wbs_table_into_stage4_doc(project, sync_label=f"{op_label} {raw_id} ({sprint_ver})")
-        project["audit_log"].append({
+        self._sync_wbs_table_into_stage4_doc(project, sync_label=f"{op_label} {raw_id} ({sprint_ver})", tasks=planned_tasks)
+        if reset:
+            self._invalidate_downstream_stages(project, from_stage=4, reason=f"Đặc tả task {raw_id} đã thay đổi.")
+        project_storage.append_audit_event(project, {
             "timestamp": datetime.now().isoformat(),
             "actor": "Human Approver (Fox)",
             "action": "WBS_TASK_UPSERTED",
             "details": f"{op_label} `{raw_id}` [{action_type}] — '{title}' (`src/{mod_slug}.py`, chu kỳ `{sprint_ver}`)."
         })
-        project_storage.save_project(project)
+        project_storage.save_project(project, task_updates=list(updates.values()))
         saved_proj = project_storage.get_project(project_id)
         real_runner.sync_project_docs_to_workspace(saved_proj)
         return saved_proj
@@ -1894,30 +2133,91 @@ Hãy viết ngắn gọn Phân tích Tác động Kỹ thuật (Impact Analysis)
             raise ValueError("Project not found")
 
         clean_tid = task_id.strip().upper()
-        deleted_task = project_storage.delete_single_wbs_task(project_id, clean_tid)
+        deleted_task = project_storage.get_single_wbs_task(project_id, clean_tid)
         if not deleted_task:
             raise ValueError(f"Task '{clean_tid}' không tồn tại trong dự án.")
 
-        trashed_paths: List[str] = []
-        if trash_files and deleted_task.get("module_name"):
-            # Only trash module files if no other remaining task shares the same module_name
-            remaining = project_storage.get_wbs_tasks(project_id)
-            still_used = any(t.get("module_name") == deleted_task["module_name"] for t in remaining)
-            if not still_used:
-                trashed_paths = real_runner.trash_task_module_files(project_id, deleted_task["module_name"])
-
-        self._sync_wbs_table_into_stage4_doc(project, sync_label=f"Xóa Task {clean_tid}")
-        trash_note = f" (Đã chuyển {len(trashed_paths)} file vào Trash)" if trashed_paths else " (Giữ nguyên file trên đĩa)"
-        project["audit_log"].append({
+        remaining = [task for task in project_storage.get_wbs_tasks(project_id) if task["task_id"] != clean_tid]
+        references = [task["task_id"] for task in remaining
+                      if clean_tid in dag_worker_pool.dependency_ids(task.get("depends_on"))]
+        if references:
+            raise ValueError(f"Task {clean_tid} is required by: {', '.join(references)}")
+        self._sync_wbs_table_into_stage4_doc(project, sync_label=f"Xóa Task {clean_tid}", tasks=remaining)
+        self._invalidate_downstream_stages(project, from_stage=4, reason=f"Task {clean_tid} đã bị xóa.")
+        trash_note = " (Yêu cầu chuyển file vào Trash)" if trash_files else " (Giữ nguyên file trên đĩa)"
+        project_storage.append_audit_event(project, {
             "timestamp": datetime.now().isoformat(),
             "actor": "Human Approver (Fox)",
             "action": "WBS_TASK_REMOVED",
             "details": f"Đã xóa Task `{clean_tid}` ('{deleted_task.get('title', '')}') khỏi Backlog{trash_note}."
         })
-        project_storage.save_project(project)
+        project_storage.save_project(project, task_deletions=[deleted_task])
+        if trash_files and deleted_task.get("module_name") and not any(
+            task.get("module_name") == deleted_task["module_name"] for task in remaining
+        ):
+            real_runner.trash_task_module_files(project_id, deleted_task["module_name"])
         saved_proj = project_storage.get_project(project_id)
         real_runner.sync_project_docs_to_workspace(saved_proj)
         return saved_proj
+
+    @staticmethod
+    def _affected_task_ids(all_tasks: List[Dict[str, Any]], roots: set) -> set:
+        dependents = {item["task_id"].upper(): [] for item in all_tasks}
+        for item in all_tasks:
+            for dependency in dag_worker_pool.dependency_ids(item.get("depends_on")):
+                dependents[dependency].append(item["task_id"].upper())
+        impacted = {task_id.upper() for task_id in roots}
+        pending = list(impacted)
+        while pending:
+            for dependent in dependents[pending.pop()]:
+                if dependent not in impacted:
+                    impacted.add(dependent)
+                    pending.append(dependent)
+        return impacted
+
+    def _begin_task_code_change(
+        self, project: Dict[str, Any], task: Dict[str, Any], all_tasks: List[Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        """Commit revocation of this task and its dependents before any writes."""
+        impacted = self._affected_task_ids(all_tasks, {task["task_id"]})
+        updates = self._unverified_task_updates([item for item in all_tasks if item["task_id"].upper() in impacted])
+        by_id = {item["task_id"]: item for item in updates}
+        planned = [by_id.get(item["task_id"], item) for item in all_tasks]
+        reason = f"Bắt đầu thay đổi mã nguồn task {task['task_id']}; chờ bằng chứng kiểm chứng mới."
+        self._sync_wbs_table_into_stage4_doc(project, sync_label=reason, tasks=planned)
+        self._invalidate_downstream_stages(project, from_stage=5, reason=reason)
+        project["stages"].setdefault("5", {}).update(
+            status="NEEDS_RERUN", needs_execution=True, execution_passed=False,
+        )
+        if project.get("status") == "COMPLETED":
+            project["status"] = "ACTIVE"
+        project["workflow"]["status"] = "RUNNING"
+        project_storage.append_audit_event(project, {
+            "timestamp": datetime.now().isoformat(), "actor": "Task Runner",
+            "action": "TASK_EXECUTION_STARTED", "details": reason,
+        })
+        project_storage.save_project(project, task_updates=updates)
+        return project_storage.get_single_wbs_task(project["id"], task["task_id"])
+
+    @staticmethod
+    def _task_execution_status(result: Dict[str, Any], *, require_sast: bool = False) -> str:
+        tested = result.get("test_passed") is True
+        scanned = not require_sast or result.get("sast_passed") is True
+        commit = str(result.get("git_commit") or "").strip()
+        if (tested and scanned and result.get("status") in (None, "VERIFIED")
+                and commit.upper() not in {"", "NONE", "HEAD", "PRESERVED"}):
+            return "VERIFIED"
+        return "FAILED" if not tested or result.get("status") == "FAILED" else "IMPLEMENTED"
+
+    def _record_task_execution_stage(
+        self, project: Dict[str, Any], tasks: List[Dict[str, Any]], entry: str, label: str, author: str,
+    ) -> None:
+        stage = project["stages"].setdefault("5", {})
+        stage["content"] = stage.get("content", "").rstrip() + entry
+        complete = bool(tasks) and all(task.get("status") == "VERIFIED" for task in tasks)
+        stage.update(status="COMPLETED" if complete else "NEEDS_RERUN",
+                     needs_execution=not complete, execution_passed=complete)
+        self._record_stage_version(stage, stage["content"], stage.get("review", {}), label=label, author=author)
 
     async def run_single_wbs_task(self, project_id: str, task_id: str) -> Dict[str, Any]:
         """Targeted Single-Task Execution: Runs Alex (Dev) + Charlie (Unit Test & Self-Heal) for a single WBS task without re-running the entire pipeline."""
@@ -1932,6 +2232,15 @@ Hãy viết ngắn gọn Phân tích Tác động Kỹ thuật (Impact Analysis)
             if not task:
                 raise ValueError(f"Task '{clean_tid}' không tồn tại.")
 
+            all_tasks = project_storage.get_wbs_tasks(project_id)
+            dag_worker_pool.partition_into_waves(all_tasks)
+            statuses = {item["task_id"].upper(): item.get("status") for item in all_tasks}
+            blocked = [dependency for dependency in dag_worker_pool.dependency_ids(task.get("depends_on"))
+                       if statuses.get(dependency) != "VERIFIED"]
+            if blocked:
+                raise ValueError(f"Task '{clean_tid}' requires VERIFIED dependencies: {', '.join(sorted(blocked))}")
+
+            task = self._begin_task_code_change(project, task, all_tasks)
             activity_tracker.start(project_id, f"Thực thi Task {clean_tid} ({task['module_name']}.py)", total_steps=2)
             activity_tracker.update(
                 project_id, 1,
@@ -1950,37 +2259,35 @@ Hãy viết ngắn gọn Phân tích Tác động Kỹ thuật (Impact Analysis)
                 strict_production_mode=bool(project.get("strict_production_mode", False))
             )
 
-            new_status = exec_res.get("status") or ("VERIFIED" if exec_res.get("test_passed") else "IMPLEMENTED")
-            project_storage.upsert_single_wbs_task(project_id, {
+            new_status = self._task_execution_status(exec_res)
+            task_update = {
                 **task,
+                "_expected_updated_at": task["updated_at"],
                 "status": new_status,
                 "source_file": exec_res["source_file"],
                 "test_file": exec_res["test_file"],
                 "loc": exec_res["lines_of_code"],
                 "git_commit": exec_res["git_commit"]
-            })
+            }
 
             # Append incremental execution log entry to Stage 05
-            st5 = project.get("stages", {}).get("5", {})
-            st5_curr = st5.get("content", "")
             inc_entry = (
-                f"\n- [x] **[{datetime.now().strftime('%H:%M:%S')}] Targeted Run `{clean_tid}`:** "
+                f"\n- [{'x' if new_status == 'VERIFIED' else ' '}] **[{datetime.now().strftime('%H:%M:%S')}] Targeted Run `{clean_tid}`:** "
                 f"{exec_res['evidence']}"
             )
-            if st5_curr:
-                st5["content"] = st5_curr.rstrip() + inc_entry
-                st5["status"] = "COMPLETED"
-                self._record_stage_version(st5, st5["content"], st5.get("review", {"overall_score": 9.5, "verdict": "APPROVED"}), label=f"Run {clean_tid}", author="Alex (Senior Dev)")
-                project["stages"]["5"] = st5
 
-            self._sync_wbs_table_into_stage4_doc(project, sync_label=f"Thực thi {clean_tid} -> {new_status}")
-            project["audit_log"].append({
+            planned_tasks = [task_update if item["task_id"] == clean_tid else item
+                             for item in project_storage.get_wbs_tasks(project_id)]
+            self._record_task_execution_stage(project, planned_tasks, inc_entry, f"Run {clean_tid}", "Alex (Senior Dev)")
+            self._sync_wbs_table_into_stage4_doc(project, sync_label=f"Thực thi {clean_tid} -> {new_status}", tasks=planned_tasks)
+            self._invalidate_downstream_stages(project, from_stage=5, reason=f"Mã nguồn task {clean_tid} đã được chạy lại.")
+            project_storage.append_audit_event(project, {
                 "timestamp": datetime.now().isoformat(),
                 "actor": "Alex & Charlie (Targeted Runner)",
                 "action": "SINGLE_TASK_EXECUTED",
                 "details": exec_res["evidence"]
             })
-            project_storage.save_project(project)
+            project_storage.save_project(project, task_updates=[task_update])
             saved_proj = project_storage.get_project(project_id)
             real_runner.sync_project_docs_to_workspace(saved_proj)
             activity_tracker.complete(project_id, f"Hoàn tất `{clean_tid}` (`{new_status}`, {exec_res['lines_of_code']} LOC, commit `{exec_res['git_commit']}`)!")
@@ -2020,6 +2327,12 @@ Hãy viết ngắn gọn Phân tích Tác động Kỹ thuật (Impact Analysis)
         if not task:
             raise ValueError(f"Task '{clean_tid}' không tồn tại.")
 
+        all_tasks = project_storage.get_wbs_tasks(project_id)
+        dag_worker_pool.partition_into_waves(all_tasks)
+        statuses = {item["task_id"].upper(): item.get("status") for item in all_tasks}
+        prerequisites_verified = all(statuses.get(dependency) == "VERIFIED"
+                                     for dependency in dag_worker_pool.dependency_ids(task.get("depends_on")))
+        task = self._begin_task_code_change(project, task, all_tasks)
         res = real_runner.save_and_verify_task_code(
             project_id=project_id,
             project_name=project["name"],
@@ -2028,18 +2341,29 @@ Hãy viết ngắn gọn Phân tích Tác động Kỹ thuật (Impact Analysis)
             test_code=test_code,
             commit_note=commit_note
         )
+        res = {**res, "status": self._task_execution_status(res, require_sast=True)}
+        if res["status"] == "VERIFIED" and not prerequisites_verified:
+            res["status"] = "IMPLEMENTED"
 
-        project_storage.upsert_single_wbs_task(project_id, {
+        task_update = {
             **task,
+            "_expected_updated_at": task["updated_at"],
             "status": res["status"],
             "source_file": res["source_file"],
             "test_file": res["test_file"],
             "loc": res["lines_of_code"],
             "git_commit": res["git_commit"]
-        })
+        }
 
-        self._sync_wbs_table_into_stage4_doc(project, sync_label=f"Chỉnh sửa Code {clean_tid} -> {res['status']}")
-        project["audit_log"].append({
+        planned_tasks = [task_update if item["task_id"] == clean_tid else item
+                         for item in project_storage.get_wbs_tasks(project_id)]
+        self._record_task_execution_stage(
+            project, planned_tasks, f"\n- [{'x' if res['status'] == 'VERIFIED' else ' '}] Code `{clean_tid}`: {res['status']}.",
+            f"Chỉnh sửa code {clean_tid}", "Fox (CTO/PO)",
+        )
+        self._sync_wbs_table_into_stage4_doc(project, sync_label=f"Chỉnh sửa Code {clean_tid} -> {res['status']}", tasks=planned_tasks)
+        self._invalidate_downstream_stages(project, from_stage=5, reason=f"Mã nguồn task {clean_tid} đã được sửa trực tiếp.")
+        project_storage.append_audit_event(project, {
             "timestamp": datetime.now().isoformat(),
             "actor": "Human Approver (Fox)",
             "action": "TASK_CODE_DIRECT_UPDATED",
@@ -2049,7 +2373,7 @@ Hãy viết ngắn gọn Phân tích Tác động Kỹ thuật (Impact Analysis)
                 f"SAST: `{'PASS' if res['sast_passed'] else 'VIOLATION'}` [Commit: `{res['git_commit']}`]."
             )
         })
-        project_storage.save_project(project)
+        project_storage.save_project(project, task_updates=[task_update])
         saved_proj = project_storage.get_project(project_id)
         real_runner.sync_project_docs_to_workspace(saved_proj)
         return {
@@ -2074,13 +2398,28 @@ Hãy viết ngắn gọn Phân tích Tác động Kỹ thuật (Impact Analysis)
         if not candidates:
             return project
 
+        # A pending prerequisite will invalidate previously verified descendants
+        # as soon as it starts. Include those descendants in this plan and do
+        # not count affected tasks outside the selected scope as completed.
+        dag_worker_pool.partition_into_waves(all_tasks)
+        affected = self._affected_task_ids(all_tasks, {task["task_id"] for task in candidates})
+        candidates = [task for task in all_tasks if task["task_id"].upper() in affected
+                      and (not sprint_version or sprint_version == "ALL" or task.get("sprint_version") == sprint_version)
+                      and (not subsystem_id or subsystem_id == "ALL" or task.get("subsystem_id") == subsystem_id)]
+
         async def worker(task: Dict[str, Any]) -> Any:
-            return await self.run_single_wbs_task(project_id, task["task_id"])
+            result = await self.run_single_wbs_task(project_id, task["task_id"])
+            saved_task = project_storage.get_single_wbs_task(project_id, task["task_id"])
+            if not saved_task or saved_task.get("status") != "VERIFIED":
+                raise ValueError(f"Task {task['task_id']} failed; dependent tasks were not executed")
+            return result
 
         await dag_worker_pool.execute_tasks_in_waves(
             tasks=candidates,
             worker_fn=worker,
-            max_concurrency=4
+            max_concurrency=4,
+            completed_task_ids={t["task_id"] for t in all_tasks
+                                if t.get("status") == "VERIFIED" and t["task_id"].upper() not in affected},
         )
 
         return project_storage.get_project(project_id)
@@ -2092,6 +2431,12 @@ Hãy viết ngắn gọn Phân tích Tác động Kỹ thuật (Impact Analysis)
             raise ValueError("Project not found")
         self._ensure_workspace_binding(project)
 
+        prior = {
+            "tech_stack": str(project.get("tech_stack") or "php-laravel13").strip(),
+            "scale_tier": str(project.get("scale_tier") or "1k").strip(),
+            "test_command": str(project.get("test_command") or "").strip(),
+            "strict_production_mode": bool(project.get("strict_production_mode", False)),
+        }
         if "tech_stack" in settings and settings["tech_stack"] is not None:
             project["tech_stack"] = str(settings["tech_stack"]).strip() or "php-laravel13"
         if "scale_tier" in settings and settings["scale_tier"] is not None:
@@ -2103,7 +2448,19 @@ Hãy viết ngắn gọn Phân tích Tác động Kỹ thuật (Impact Analysis)
         if "privacy_mode" in settings and settings["privacy_mode"] is not None:
             project["privacy_mode"] = bool(settings["privacy_mode"])
 
-        project["audit_log"].append({
+        changed = [key for key, value in prior.items()
+                   if key in settings and settings[key] is not None and project[key] != value]
+        task_updates = []
+        if changed:
+            reason = f"Cấu hình kiểm chứng đã thay đổi: {', '.join(changed)}."
+            earliest_stage = 3 if {"tech_stack", "scale_tier"}.intersection(changed) else 4
+            task_updates = self._invalidate_execution_evidence(project, reason, earliest_stage)
+            project_storage.append_audit_event(project, {
+                "timestamp": datetime.now().isoformat(), "actor": actor,
+                "action": "SETTINGS_EVIDENCE_INVALIDATED", "details": reason,
+            })
+
+        project_storage.append_audit_event(project, {
             "timestamp": datetime.now().isoformat(),
             "actor": actor,
             "action": "PROJECT_SETTINGS_UPDATED",
@@ -2113,8 +2470,49 @@ Hãy viết ngắn gọn Phân tích Tác động Kỹ thuật (Impact Analysis)
                 f"strict_production_mode=`{project.get('strict_production_mode')}`."
             )
         })
-        project_storage.save_project(project)
+        project_storage.save_project(project, privacy_mode=settings.get("privacy_mode"), task_updates=task_updates)
         return project_storage.get_project(project_id)
+
+    @staticmethod
+    def _unverified_task_updates(tasks: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        return [{**task, "status": "PENDING", "source_file": "", "test_file": "", "loc": 0,
+                 "git_commit": "", "_clear_verification": True, "_expected_updated_at": task["updated_at"]}
+                for task in tasks]
+
+    def _invalidate_execution_evidence(
+        self, project: Dict[str, Any], reason: str, from_stage: int = 4,
+    ) -> List[Dict[str, Any]]:
+        """Plan task and workflow revocation for the caller's atomic project save."""
+        if from_stage not in (1, 2, 3, 4):
+            raise ValueError("Invalid evidence invalidation stage")
+        tasks = project_storage.get_wbs_tasks(project["id"])
+        updates = self._unverified_task_updates(tasks)
+        self._sync_wbs_table_into_stage4_doc(project, sync_label=reason, tasks=updates)
+        self._invalidate_downstream_stages(project, from_stage=from_stage, reason=reason)
+        if from_stage < 4:
+            stage = project.get("stages", {}).get(str(from_stage))
+            if stage is not None:
+                stage["status"] = "NEEDS_RERUN"
+                stage["needs_execution"] = True
+                if project.get("workflow", {}).get("current_stage") == from_stage:
+                    project["workflow"]["status"] = "RUNNING"
+        if project.get("status") == "COMPLETED":
+            project["status"] = "ACTIVE"
+        return updates
+
+    def invalidate_workspace_evidence(self, project_id: str, reason: str, from_stage: int = 4) -> Dict[str, Any]:
+        """Revoke proofs before a user-directed workspace mutation can begin."""
+        project = project_storage.get_project(project_id)
+        if not project:
+            raise ValueError("Project not found")
+        self._ensure_workspace_binding(project)
+        updates = self._invalidate_execution_evidence(project, reason, from_stage)
+        project_storage.append_audit_event(project, {
+            "timestamp": datetime.now().isoformat(), "actor": "Workspace Editor",
+            "action": "WORKSPACE_EVIDENCE_INVALIDATED", "details": reason,
+        })
+        project_storage.save_project(project, task_updates=updates)
+        return project
 
     def get_project_git_info(self, project_id: str) -> Dict[str, Any]:
         """Returns live Git branch, remotes, dirty files, and recent commits for the project workspace."""
@@ -2144,7 +2542,7 @@ Hãy viết ngắn gọn Phân tích Tác động Kỹ thuật (Impact Analysis)
             raise ValueError(res.get("error", "Không thể chuyển nhánh Git"))
 
         project["git_branch"] = res["current_branch"]
-        project["audit_log"].append({
+        project_storage.append_audit_event(project, {
             "timestamp": datetime.now().isoformat(),
             "actor": actor,
             "action": "GIT_BRANCH_SWITCHED",
@@ -2176,7 +2574,7 @@ Hãy viết ngắn gọn Phân tích Tác động Kỹ thuật (Impact Analysis)
             action=action,
             branch=branch
         )
-        project["audit_log"].append({
+        project_storage.append_audit_event(project, {
             "timestamp": datetime.now().isoformat(),
             "actor": actor,
             "action": f"GIT_REMOTE_{action.upper()}",
@@ -2200,7 +2598,7 @@ Hãy viết ngắn gọn Phân tích Tác động Kỹ thuật (Impact Analysis)
         tasks = project_storage.get_wbs_tasks(project_id)
         res = real_runner.split_into_subsystem_repos(project_id, project["name"], subsystems, tasks)
         project["repo_mode"] = "multirepo"
-        project["audit_log"].append({
+        project_storage.append_audit_event(project, {
             "timestamp": datetime.now().isoformat(),
             "actor": actor,
             "action": "MULTIREPO_SPLIT",
@@ -2227,6 +2625,7 @@ Hãy viết ngắn gọn Phân tích Tác động Kỹ thuật (Impact Analysis)
         for sid, url in (remote_urls or {}).items():
             if sid not in valid_ids:
                 raise ValueError(f"Phân hệ không tồn tại: {sid}")
+            url = validate_git_remote_url(url)
             project_storage.set_subsystem_repo_url(project_id, sid, url)
 
         results = []
@@ -2239,7 +2638,7 @@ Hãy viết ngắn gọn Phân tích Tác động Kỹ thuật (Impact Analysis)
             )
             r["subsystem_id"] = sid
             results.append(r)
-        project["audit_log"].append({
+        project_storage.append_audit_event(project, {
             "timestamp": datetime.now().isoformat(),
             "actor": actor,
             "action": f"MULTIREPO_{action.upper()}",
@@ -2261,7 +2660,7 @@ Hãy viết ngắn gọn Phân tích Tác động Kỹ thuật (Impact Analysis)
             subsystems=subsystems,
             contracts=contracts
         )
-        project["audit_log"].append({
+        project_storage.append_audit_event(project, {
             "timestamp": datetime.now().isoformat(),
             "actor": actor,
             "action": "MONOREPO_TOOLING_GENERATED",
@@ -2305,7 +2704,7 @@ Hãy viết ngắn gọn Phân tích Tác động Kỹ thuật (Impact Analysis)
             "reports": reports
         }
         if total_breaking > 0:
-            project["audit_log"].append({
+            project_storage.append_audit_event(project, {
                 "timestamp": datetime.now().isoformat(),
                 "actor": actor,
                 "action": "CONTRACT_BREAKING_CHANGES_DETECTED",
@@ -2445,14 +2844,12 @@ Hãy viết ngắn gọn Phân tích Tác động Kỹ thuật (Impact Analysis)
             tst_code = ""
             if os.path.exists(src_path):
                 try:
-                    with open(src_path, "r", encoding="utf-8") as f:
-                        src_code = f.read()
+                    src_code, _ = real_runner._read_scan_file(src_path, workspace_root=real_runner.get_workspace_path(project_id))
                 except Exception:
                     pass
             if os.path.exists(tst_path):
                 try:
-                    with open(tst_path, "r", encoding="utf-8") as f:
-                        tst_code = f.read()
+                    tst_code, _ = real_runner._read_scan_file(tst_path, workspace_root=real_runner.get_workspace_path(project_id))
                 except Exception:
                     pass
 

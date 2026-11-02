@@ -91,12 +91,21 @@ function openTaskEditorModal(taskId) {
 
   const dl = document.getElementById('existingModulesList');
   if (dl) {
-    dl.innerHTML = existingModules.map(m => `<option value="${m}">`).join('');
+    dl.replaceChildren(...existingModules.map(moduleName => {
+      const option = document.createElement('option');
+      option.value = moduleName;
+      return option;
+    }));
   }
 
-  document.getElementById('tskModalTitle').innerHTML = existing
-    ? `<i class="fa-solid fa-pen-to-square" style="color:var(--primary);"></i> Chỉnh Sửa Task ${existing.task_id}`
-    : `<i class="fa-solid fa-plus-circle" style="color:var(--success);"></i> Thêm Task Mới Vào Backlog Dự Án`;
+  const taskTitle = document.getElementById('tskModalTitle');
+  const titleIcon = document.createElement('i');
+  titleIcon.className = existing ? 'fa-solid fa-pen-to-square' : 'fa-solid fa-plus-circle';
+  titleIcon.style.color = existing ? 'var(--primary)' : 'var(--success)';
+  taskTitle.replaceChildren(
+    titleIcon,
+    document.createTextNode(existing ? ` Chỉnh Sửa Task ${existing.task_id}` : ' Thêm Task Mới Vào Backlog Dự Án'),
+  );
 
   document.getElementById('tskIdInput').value = existing ? existing.task_id : '';
   document.getElementById('tskIdInput').readOnly = !!existing;
@@ -226,7 +235,11 @@ async function openTaskCodeIdeModal(taskId) {
   const res = await fetch(`/api/projects/${currentProject.id}/tasks/${encodeURIComponent(taskId)}/code`);
   const data = await res.json();
   const t = data.task || {};
-  document.getElementById('ideModalTitle').innerHTML = `<i class="fa-solid fa-laptop-code" style="color:var(--primary);"></i> Live Task IDE — ${taskId}: ${t.title || ''}`;
+  const ideTitle = document.getElementById('ideModalTitle');
+  const ideIcon = document.createElement('i');
+  ideIcon.className = 'fa-solid fa-laptop-code';
+  ideIcon.style.color = 'var(--primary)';
+  ideTitle.replaceChildren(ideIcon, document.createTextNode(` Live Task IDE — ${taskId}: ${t.title || ''}`));
   document.getElementById('ideModalSub').textContent = `Chu kỳ: ${t.sprint_version || 'v1.0'} • Chế độ: ${t.action_type || 'CREATE'} • Trạng thái: ${t.status || 'PENDING'}`;
   document.getElementById('ideSrcLabel').textContent = data.source_path || `src/${data.module_name}.py`;
   document.getElementById('ideTestLabel').textContent = data.test_path || `tests/test_${data.module_name}.py`;

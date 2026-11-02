@@ -82,7 +82,7 @@ def get_enterprise_seed() -> Dict[str, Any]:
   - Vòng lặp kiểm thử Maker-Checker có Circuit Breaker ngắt mạch tự động sau 3 lần lỗi liên tiếp.
   - Workspace cục bộ cô lập, tạo file mã nguồn thật và chạy kiểm thử tự động thật.
 - **Workflow Template áp dụng:** `enterprise_sdlc_v1.yaml`
-- **Chính sách an toàn nguồn:** Source Code Privacy Shield (On-premise / Local OmniRoute Gateway Zero Retention).""",
+- **Chính sách xử lý dữ liệu:** Privacy mode chỉ gửi tới endpoint LLM loopback và tắt agent CLI bên ngoài; local gateway có thể chuyển tiếp dữ liệu theo cấu hình riêng.""",
                     "review": {
                         "overall_score": 9.6,
                         "verdict": "APPROVED",
@@ -303,7 +303,7 @@ graph TD
 | :--- | :--- | :--- | :--- |
 | **Frontend** | Vanilla ES6+ SPA, Marked, Mermaid, Highlight.js | Marked v18.1.1, Mermaid v12.2.0, hljs v11.12.0 | Giao diện Mica Acrylic Fluent 2 mượt mà, render đồ họa vector SVG trực tiếp không cần node runtime build. |
 | **Backend Core** | FastAPI + Uvicorn | FastAPI 0.143+, Python 3.11+ | Hiệu năng xử lý bất đồng bộ cao (AsyncIO), hỗ trợ SSE streaming sự kiện thời gian thực. |
-| **Local LLM Router**| OmniRoute AI Gateway | v3.8.51+ (Port 20128) | Điều hướng thông minh, fallback linh hoạt, kiểm soát token và bảo mật On-premise Zero Data Retention. |
+| **Local LLM Router**| OmniRoute AI Gateway | Port 20128 | Endpoint loopback; việc gateway chuyển tiếp tới provider nào và lưu trữ dữ liệu ra sao phụ thuộc cấu hình riêng của gateway. |
 | **Môi trường Test** | Python Unittest & Pytest | Python 3.11 stdlib | Chạy kiểm thử tự động độc lập trong workspace cô lập, đo code coverage thực tế. |
 | **Lưu Trữ Dữ Liệu** | JSON WAL Document Store / PostgreSQL DDL | Append-only mode | Bảo toàn lịch sử kiểm toán bất biến, hỗ trợ khôi phục trạng thái sau sự cố. |
 

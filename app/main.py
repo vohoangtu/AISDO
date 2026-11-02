@@ -1,23 +1,443 @@
+import asyncio
 import os
+import hmac
+import hashlib
+import logging
+import re
+import secrets
+import tempfile
+import threading
+import time
+import stat
+import errno
+from urllib.parse import urlsplit
 from datetime import datetime
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse, Response
-from pydantic import BaseModel
-from typing import Dict, Any, Optional, List
+from starlette.background import BackgroundTask
+from pydantic import BaseModel, Field
+from typing import Dict, Any, Optional, List, Literal
+
+from app.process_security import protect_process_credentials_from_ptrace
+from app.privacy import set_project_privacy_mode, reset_project_privacy_mode
+from app.async_work import run_blocking_operation
+
+protect_process_credentials_from_ptrace()
 
 from app.storage import project_storage
-from app.orchestrator import orchestrator, activity_tracker
+from app.orchestrator import orchestrator, activity_tracker, GateAuthenticationError
 from app.live_stream import live_stream
-from app.real_runner import real_runner, RELEASES_ROOT
+from app.real_runner import (
+    real_runner, RELEASES_ROOT, WorkspaceFileTooLargeError, validate_git_remote_url
+)
 from app.templates import STAGE_SECTIONS
 
 app = FastAPI(title="AISDO Enterprise Platform — Company Production Edition", version="3.0.0")
+
+
+class RequestBodyLimitMiddleware:
+    """Bound API request buffering before FastAPI parses JSON bodies."""
+
+    BODY_READ_TIMEOUT_SECONDS = 60
+    LOGIN_BODY_READ_TIMEOUT_SECONDS = 10
+    MAX_CONCURRENT_BUFFERED_REQUESTS = 4
+    MAX_CONCURRENT_LOGIN_BUFFERED_REQUESTS = 2
+
+    def __init__(self, app, max_bytes: int):
+        self.app = app
+        self.max_bytes = max_bytes
+        self._buffer_lock = threading.Lock()
+        self._buffered_requests = 0
+        self._buffered_login_requests = 0
+
+    async def __call__(self, scope, receive, send):
+        if (scope.get("type") != "http" or not scope.get("path", "").startswith("/api/")
+                or scope.get("method") not in {"POST", "PUT", "PATCH", "DELETE"}):
+            await self.app(scope, receive, send)
+            return
+
+        # The per-request byte limit does not bound aggregate memory use.
+        # Reject excess readers before buffering so unauthenticated clients
+        # cannot multiply the body ceiling across many concurrent requests.
+        is_login = scope.get("path") == "/api/auth/login"
+        with self._buffer_lock:
+            if is_login:
+                admitted = (
+                    self._buffered_login_requests
+                    < self.MAX_CONCURRENT_LOGIN_BUFFERED_REQUESTS
+                )
+                if admitted:
+                    self._buffered_login_requests += 1
+            else:
+                admitted = self._buffered_requests < self.MAX_CONCURRENT_BUFFERED_REQUESTS
+                if admitted:
+                    self._buffered_requests += 1
+        if not admitted:
+            await self._too_many_buffered_requests(send)
+            return
+
+        try:
+            await self._buffer_and_dispatch(scope, receive, send)
+        finally:
+            with self._buffer_lock:
+                if is_login:
+                    self._buffered_login_requests -= 1
+                else:
+                    self._buffered_requests -= 1
+
+    async def _buffer_and_dispatch(self, scope, receive, send):
+
+        # Login is intentionally reachable without a session, so keep its
+        # pre-authentication buffering ceiling close to the token schema size.
+        max_bytes = 4096 if scope.get("path") == "/api/auth/login" else self.max_bytes
+
+        headers = {key.lower(): value for key, value in scope.get("headers", [])}
+        declared_length = headers.get(b"content-length", b"")
+        try:
+            if declared_length and int(declared_length) > max_bytes:
+                await self._too_large(send)
+                return
+        except ValueError:
+            # Let the ASGI body parser reject malformed lengths while the stream
+            # limit below still applies to chunked requests.
+            pass
+
+        buffered = bytearray()
+        body_timeout = (
+            self.LOGIN_BODY_READ_TIMEOUT_SECONDS
+            if scope.get("path") == "/api/auth/login"
+            else self.BODY_READ_TIMEOUT_SECONDS
+        )
+        deadline = time.monotonic() + body_timeout
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                await self._request_timeout(send)
+                return
+            try:
+                message = await asyncio.wait_for(receive(), timeout=remaining)
+            except asyncio.TimeoutError:
+                await self._request_timeout(send)
+                return
+            if message["type"] == "http.disconnect":
+                return
+            buffered.extend(message.get("body", b""))
+            if len(buffered) > max_bytes:
+                await self._too_large(send)
+                return
+            if not message.get("more_body", False):
+                break
+
+        body = bytes(buffered)
+        replayed = False
+
+        async def replay_receive():
+            nonlocal replayed
+            if not replayed:
+                replayed = True
+                return {"type": "http.request", "body": body, "more_body": False}
+            return await receive()
+
+        await self.app(scope, replay_receive, send)
+
+    async def _too_many_buffered_requests(self, send):
+        body = b'{"detail":"Too many request bodies are being processed"}'
+        await send({
+            "type": "http.response.start",
+            "status": 503,
+            "headers": [
+                (b"content-type", b"application/json"),
+                (b"content-length", str(len(body)).encode("ascii")),
+                (b"retry-after", b"1"),
+                (b"connection", b"close"),
+            ],
+        })
+        await send({"type": "http.response.body", "body": body, "more_body": False})
+
+    async def _too_large(self, send):
+        body = b'{"detail":"Request body exceeds the 32 MiB limit"}'
+        await send({
+            "type": "http.response.start",
+            "status": 413,
+            "headers": [
+                (b"content-type", b"application/json"),
+                (b"content-length", str(len(body)).encode("ascii")),
+                (b"connection", b"close"),
+            ],
+        })
+        await send({"type": "http.response.body", "body": body, "more_body": False})
+
+    async def _request_timeout(self, send):
+        body = b'{"detail":"Request body read timed out"}'
+        await send({
+            "type": "http.response.start",
+            "status": 408,
+            "headers": [
+                (b"content-type", b"application/json"),
+                (b"content-length", str(len(body)).encode("ascii")),
+                (b"connection", b"close"),
+            ],
+        })
+        await send({"type": "http.response.body", "body": body, "more_body": False})
+
+
+app.add_middleware(RequestBodyLimitMiddleware, max_bytes=32 * 1024 * 1024)
+
+_logger = logging.getLogger("aisdo.auth")
+_DATA_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data")
+_ADMIN_TOKEN_PATH = os.path.join(_DATA_DIR, ".aisdo_admin_token")
+
+
+def _load_admin_token() -> str:
+    configured = os.getenv("AISDO_ADMIN_TOKEN", "").strip()
+    if configured:
+        if len(configured.encode("utf-8")) < 32:
+            raise RuntimeError("AISDO_ADMIN_TOKEN must contain at least 32 bytes")
+        if len(configured.encode("utf-8")) > 4096:
+            raise RuntimeError("AISDO_ADMIN_TOKEN must not exceed 4096 bytes")
+        return configured
+
+    if os.name == "nt":
+        raise RuntimeError(
+            "Set AISDO_ADMIN_TOKEN on Windows; AISDO cannot verify owner-only ACLs "
+            "for an automatically generated token file."
+        )
+
+    if os.path.islink(_DATA_DIR):
+        raise RuntimeError("AISDO data directory must not be a symlink")
+    os.makedirs(_DATA_DIR, mode=0o700, exist_ok=True)
+    if os.name == "posix":
+        directory_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+        try:
+            directory_fd = os.open(_DATA_DIR, directory_flags)
+        except OSError as exc:
+            raise RuntimeError("Could not safely open the AISDO data directory") from exc
+        try:
+            directory_stat = os.fstat(directory_fd)
+            current_uid = os.geteuid() if hasattr(os, "geteuid") else directory_stat.st_uid
+            if not stat.S_ISDIR(directory_stat.st_mode) or directory_stat.st_uid != current_uid:
+                raise RuntimeError("AISDO data directory must be owned by the service user")
+            if directory_stat.st_mode & 0o077:
+                try:
+                    os.fchmod(directory_fd, 0o700)
+                except OSError as exc:
+                    raise RuntimeError("Could not restrict AISDO data directory permissions") from exc
+                directory_stat = os.fstat(directory_fd)
+                if directory_stat.st_mode & 0o077:
+                    raise RuntimeError("AISDO data directory permissions are not private")
+        finally:
+            os.close(directory_fd)
+    try:
+        if os.path.islink(_ADMIN_TOKEN_PATH):
+            raise RuntimeError("Stored admin token must not be a symlink")
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        fd = os.open(_ADMIN_TOKEN_PATH, flags)
+    except FileNotFoundError:
+        generated = secrets.token_urlsafe(32)
+        temp_fd, temp_path = tempfile.mkstemp(prefix=".aisdo-admin-token.", dir=_DATA_DIR)
+        try:
+            with os.fdopen(temp_fd, "w", encoding="utf-8") as token_file:
+                token_file.write(generated)
+                token_file.flush()
+                os.fsync(token_file.fileno())
+            try:
+                os.link(temp_path, _ADMIN_TOKEN_PATH)
+            except FileExistsError:
+                pass
+        finally:
+            if os.path.exists(temp_path):
+                os.unlink(temp_path)
+        if os.path.islink(_ADMIN_TOKEN_PATH):
+            raise RuntimeError("Stored admin token must not be a symlink")
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        fd = os.open(_ADMIN_TOKEN_PATH, flags)
+
+    with os.fdopen(fd, "r", encoding="utf-8") as token_file:
+        token_stat = os.fstat(token_file.fileno())
+        if not stat.S_ISREG(token_stat.st_mode):
+            raise RuntimeError("Stored admin token must be a regular file")
+        if os.name == "posix":
+            current_uid = os.geteuid() if hasattr(os, "geteuid") else token_stat.st_uid
+            if token_stat.st_uid != current_uid or token_stat.st_nlink != 1:
+                raise RuntimeError(
+                    "Stored admin token must be owned by the service user and have no hard links"
+                )
+            if token_stat.st_mode & 0o077:
+                try:
+                    os.fchmod(token_file.fileno(), 0o600)
+                except OSError as exc:
+                    raise RuntimeError("Could not restrict stored admin token permissions") from exc
+                token_stat = os.fstat(token_file.fileno())
+                if token_stat.st_mode & 0o077:
+                    raise RuntimeError("Stored admin token permissions are not private")
+        token = token_file.read(4097).strip()
+    if len(token.encode("utf-8")) > 4096:
+        raise RuntimeError("Stored admin token is too large")
+    if len(token.encode("utf-8")) < 32:
+        raise RuntimeError("Stored admin token is invalid; configure AISDO_ADMIN_TOKEN")
+    return token
+
+
+_admin_token = _load_admin_token()
+_admin_auth_epoch = hashlib.sha256(_admin_token.encode("utf-8")).hexdigest()
+_SESSION_TTL_SECONDS = 8 * 60 * 60
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STATIC_DIR = os.path.join(BASE_DIR, "static")
 
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
+
+@app.middleware("http")
+async def require_admin_session(request: Request, call_next):
+    # Match the path FastAPI routes on. Avoid a reconstructed request URL here:
+    # Host/request-target parsing bugs in framework versions must not change
+    # which paths bypass authentication or body-source checks.
+    path = request.scope.get("path", "")
+    # Reject arbitrary Host headers before CSRF origin checks. Otherwise a
+    # DNS-rebinding host can make its Origin compare equal to the supplied
+    # Host even though the request reached this local service. Deployments
+    # behind a reverse proxy should explicitly list their public hostnames.
+    host_header = request.headers.get("host", "")
+    try:
+        parsed_host = urlsplit(f"//{host_header}")
+        request_host = parsed_host.hostname
+        # Accessing .port also validates malformed/out-of-range ports.
+        _request_port = parsed_host.port
+        if (parsed_host.username is not None or parsed_host.password is not None
+                or parsed_host.path or parsed_host.query or parsed_host.fragment):
+            request_host = None
+    except ValueError:
+        request_host = None
+    allowed_hosts = {"localhost", "127.0.0.1", "::1"}
+    allowed_hosts.update(
+        host.strip().strip("[]").rstrip(".").lower()
+        for host in os.getenv("AISDO_ALLOWED_HOSTS", "").split(",")
+        if host.strip()
+    )
+    if not request_host or request_host.rstrip(".").lower() not in allowed_hosts:
+        return JSONResponse({"detail": "Unrecognized Host header"}, status_code=400)
+
+    protected_docs = path in {"/docs", "/redoc", "/openapi.json", "/docs/oauth2-redirect"}
+    if path.startswith("/api/") and request.method in {"POST", "PUT", "PATCH", "DELETE"}:
+        origin = request.headers.get("origin")
+        referer = request.headers.get("referer")
+        source = origin or referer
+        fetch_site = request.headers.get("sec-fetch-site", "").lower()
+        if fetch_site not in {"", "same-origin", "none"}:
+            return JSONResponse({"detail": "Cross-origin request rejected"}, status_code=403)
+        if not source and path != "/api/auth/login":
+            return JSONResponse({"detail": "Request origin is required"}, status_code=403)
+        if source:
+            try:
+                source_parts = urlsplit(source)
+                host_header = request.headers.get("host", "")
+                host_parts = urlsplit(f"//{host_header}")
+                request_scheme = request.url.scheme.lower()
+                source_scheme = source_parts.scheme.lower()
+                source_port = source_parts.port or (443 if source_scheme == "https" else 80)
+                request_port = host_parts.port or (443 if request_scheme == "https" else 80)
+                same_origin = (
+                    source_scheme in {"http", "https"}
+                    and source_scheme == request_scheme
+                    and source_parts.hostname is not None
+                    and source_parts.username is None
+                    and source_parts.password is None
+                    and source_parts.path in {"", "/"}
+                    and not source_parts.query
+                    and not source_parts.fragment
+                    and source_parts.hostname.lower() == (host_parts.hostname or "").lower()
+                    and source_port == request_port
+                )
+            except ValueError:
+                same_origin = False
+            if not same_origin:
+                return JSONResponse({"detail": "Cross-origin request rejected"}, status_code=403)
+    if ((path.startswith("/api/") and path not in {"/api/health", "/api/auth/login"})
+            or protected_docs):
+        session = request.cookies.get("aisdo_session", "")
+        if not project_storage.auth_session_is_valid(session, auth_epoch=_admin_auth_epoch):
+            return JSONResponse(
+                {"detail": "Authentication required"},
+                status_code=401,
+                headers={"X-AISDO-Auth": "required"}
+            )
+    privacy_token = None
+    project_path_parts = path.split("/")
+    if path.startswith("/api/projects/") and len(project_path_parts) >= 4:
+        project_id = project_path_parts[3]
+        if project_id and not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", project_id):
+            return JSONResponse({"detail": "Project not found"}, status_code=404)
+        if project_id:
+            privacy_mode = project_storage.get_project_privacy_mode(project_id)
+            if privacy_mode is None:
+                return JSONResponse({"detail": "Project not found"}, status_code=404)
+            privacy_token = set_project_privacy_mode(privacy_mode, project_id=project_id)
+    try:
+        return await call_next(request)
+    finally:
+        if privacy_token is not None:
+            reset_project_privacy_mode(privacy_token)
+
+
+@app.middleware("http")
+async def add_browser_security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    if request.url.path.startswith("/api/"):
+        response.headers.setdefault("Cache-Control", "no-store")
+
+    # The generated prototype is intentionally rendered inside a sandboxed
+    # iframe. Keep it frameable by the dashboard while preventing every other
+    # application page from being embedded by an untrusted origin.
+    is_prototype_document = bool(re.fullmatch(r"/api/projects/[^/]+/prototype", request.url.path))
+    if is_prototype_document:
+        response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+    else:
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Content-Security-Policy", "frame-ancestors 'none'")
+    return response
+
+
+class AdminLoginPayload(BaseModel):
+    token: str = Field(min_length=1, max_length=4096)
+
+
+@app.post("/api/auth/login")
+async def admin_login(payload: AdminLoginPayload, request: Request, response: Response):
+    client_key = request.client.host if request.client else "unknown"
+    allowed, _blocked_until = project_storage.begin_auth_attempt("admin_login", client_key)
+    if not allowed:
+        raise HTTPException(status_code=429, detail="Too many login attempts; try again later")
+    if not hmac.compare_digest(payload.token.encode("utf-8"), _admin_token.encode("utf-8")):
+        raise HTTPException(status_code=401, detail="Invalid admin token")
+
+    project_storage.clear_auth_failures("admin_login", client_key)
+    now = time.time()
+    session = secrets.token_urlsafe(32)
+    project_storage.create_auth_session(
+        session, now + _SESSION_TTL_SECONDS, auth_epoch=_admin_auth_epoch
+    )
+    response.set_cookie(
+        "aisdo_session",
+        session,
+        max_age=_SESSION_TTL_SECONDS,
+        httponly=True,
+        secure=os.getenv("AISDO_COOKIE_SECURE", "1").strip().lower() not in {"0", "false", "no", "off"},
+        samesite="strict",
+        path="/"
+    )
+    return {"authenticated": True, "expires_in": _SESSION_TTL_SECONDS}
+
+
+@app.post("/api/auth/logout")
+async def admin_logout(request: Request, response: Response):
+    project_storage.revoke_auth_session(request.cookies.get("aisdo_session", ""))
+    response.delete_cookie("aisdo_session", path="/", httponly=True, samesite="strict")
+    return {"authenticated": False}
 
 
 @app.on_event("startup")
@@ -27,128 +447,165 @@ async def on_startup():
 
 
 class CreateProjectRequest(BaseModel):
-    name: str
-    idea: str
-    project_type: str = "enterprise"
+    name: str = Field(min_length=1, max_length=128)
+    idea: str = Field(min_length=1, max_length=20000)
+    project_type: str = Field(default="enterprise", max_length=64)
     privacy_mode: bool = True
-    existing_repo_path: Optional[str] = ""
+    existing_repo_path: Optional[str] = Field(default="", max_length=4096)
     in_place_repo: bool = False
-    tech_stack: str = "php-laravel13"
-    scale_tier: str = "1k"
-    test_command: Optional[str] = ""
+    tech_stack: str = Field(default="php-laravel13", max_length=128)
+    scale_tier: str = Field(default="1k", max_length=32)
+    test_command: Optional[str] = Field(default="", max_length=2048)
     strict_production_mode: bool = False
 
 
 class GateDecisionRequest(BaseModel):
-    decision: str = "APPROVED"  # APPROVED, CHANGES_REQUESTED, REJECTED
-    comment: Optional[str] = None
-    signature_ref: Optional[str] = None
-    actor_name: Optional[str] = "Fox"
-    actor_role: Optional[str] = "CTO"
-    gate_pin: Optional[str] = "2026"
-    totp_code: Optional[str] = None
+    decision: Literal["APPROVED", "CHANGES_REQUESTED", "REJECTED"] = "APPROVED"
+    comment: Optional[str] = Field(default=None, max_length=20000)
+    actor_name: Optional[str] = Field(default="Fox", max_length=128)
+    actor_role: Optional[str] = Field(default="CTO", max_length=64)
+    gate_pin: Optional[str] = Field(default=None, max_length=128)
+    totp_code: Optional[str] = Field(default=None, max_length=128)
 
 
 class ProjectSettingsPayload(BaseModel):
-    tech_stack: Optional[str] = None
-    scale_tier: Optional[str] = None
-    test_command: Optional[str] = None
+    tech_stack: Optional[str] = Field(default=None, max_length=128)
+    scale_tier: Optional[str] = Field(default=None, max_length=32)
+    test_command: Optional[str] = Field(default=None, max_length=2048)
     strict_production_mode: Optional[bool] = None
     privacy_mode: Optional[bool] = None
-    actor: Optional[str] = "Fox (CTO)"
+    actor: Optional[str] = Field(default="Fox (CTO)", max_length=128)
 
 
 class GitBranchPayload(BaseModel):
-    branch_name: str
+    branch_name: str = Field(min_length=1, max_length=255)
     create_new: bool = False
-    actor: Optional[str] = "Fox (CTO)"
+    actor: Optional[str] = Field(default="Fox (CTO)", max_length=128)
 
 
 class GitRemotePayload(BaseModel):
-    remote_url: Optional[str] = ""
-    action: str = "status"  # status, push, pull
-    branch: Optional[str] = ""
-    actor: Optional[str] = "Fox (CTO)"
+    remote_url: Optional[str] = Field(default="", max_length=2048)
+    action: Literal["status", "set_remote", "push", "pull"] = "status"
+    branch: Optional[str] = Field(default="", max_length=255)
+    actor: Optional[str] = Field(default="Fox (CTO)", max_length=128)
 
 
 class BreakGlassRequest(BaseModel):
-    reason: str
+    reason: str = Field(min_length=1, max_length=20000)
 
 
 class ReviseStageRequest(BaseModel):
-    feedback: str
+    feedback: str = Field(min_length=1, max_length=20000)
 
 
 class DirectEditStageRequest(BaseModel):
-    content: str
-    commit_note: Optional[str] = "Chỉnh sửa trực tiếp (Fox)"
+    content: str = Field(max_length=1_000_000)
+    commit_note: Optional[str] = Field(default="Chỉnh sửa trực tiếp (Fox)", max_length=512)
 
 
 class ChangeRequestPayload(BaseModel):
-    title: str
-    description: str
-    target_version: Optional[str] = ""
+    title: str = Field(min_length=1, max_length=256)
+    description: str = Field(min_length=1, max_length=20000)
+    target_version: Optional[str] = Field(default="", max_length=64)
 
 
 class WbsTaskPayload(BaseModel):
-    task_id: Optional[str] = ""
-    title: str
-    module_name: Optional[str] = ""
-    action_type: Optional[str] = "CREATE"  # CREATE, MODIFY, BUGFIX, REFACTOR
-    depends_on: Optional[str] = ""
-    assignee: Optional[str] = "Alex (Dev)"
-    priority: Optional[str] = "P0"
-    points: Optional[int] = 5
-    sprint_version: Optional[str] = ""
-    status: Optional[str] = ""
-    description: Optional[str] = ""
-    acceptance_criteria: Optional[str] = ""
-    subsystem_id: Optional[str] = "core"
-    epic_id: Optional[str] = ""
+    task_id: Optional[str] = Field(default="", max_length=128)
+    title: str = Field(min_length=1, max_length=512)
+    module_name: Optional[str] = Field(default="", max_length=512)
+    action_type: Optional[str] = Field(default="CREATE", max_length=32)  # CREATE, MODIFY, BUGFIX, REFACTOR
+    depends_on: Optional[str] = Field(default="", max_length=2048)
+    assignee: Optional[str] = Field(default="Alex (Dev)", max_length=128)
+    priority: Optional[str] = Field(default="P0", max_length=32)
+    points: Optional[int] = Field(default=5, ge=0, le=1000)
+    sprint_version: Optional[str] = Field(default="", max_length=64)
+    status: Optional[str] = Field(default="", max_length=64)
+    description: Optional[str] = Field(default="", max_length=20000)
+    acceptance_criteria: Optional[str] = Field(default="", max_length=20000)
+    subsystem_id: Optional[str] = Field(default="core", max_length=128)
+    epic_id: Optional[str] = Field(default="", max_length=128)
 
 
 class TaskCodeUpdatePayload(BaseModel):
-    source_code: str
-    test_code: str
-    commit_note: Optional[str] = ""
+    source_code: str = Field(max_length=5_000_000)
+    test_code: str = Field(max_length=5_000_000)
+    commit_note: Optional[str] = Field(default="", max_length=512)
+
+
+class WorkspaceFileUpdatePayload(BaseModel):
+    path: str = Field(min_length=1, max_length=4096)
+    content: str = Field(max_length=5_000_000)
+    commit_msg: Optional[str] = Field(default="", max_length=512)
+
+
+class WorkspaceRunTestPayload(BaseModel):
+    test_path: str = Field(min_length=1, max_length=1024)
+
+
+class PrototypeGeneratePayload(BaseModel):
+    custom_feedback: str = Field(default="", max_length=20000)
+
+
+class RLTrainerTriggerPayload(BaseModel):
+    epochs: int = Field(default=3, ge=1, le=100)
+    learning_rate: float = Field(default=5e-5, gt=0, le=1, allow_inf_nan=False)
+    adapter_name: Optional[str] = Field(default=None, max_length=64)
+
+
+class WorkspaceDiscardPayload(BaseModel):
+    path: Optional[str] = Field(default="", max_length=4096)
 
 
 class EngineConfigPayload(BaseModel):
-    active_engine: Optional[str] = None
-    antigravity_model: Optional[str] = None
-    antigravity_bin: Optional[str] = None
-    openai_base_url: Optional[str] = None
-    openai_api_key: Optional[str] = None
-    openai_model: Optional[str] = None
-    claude_bin: Optional[str] = None
-    codex_bin: Optional[str] = None
-    codex_model: Optional[str] = None
-    orca_bin: Optional[str] = None
+    active_engine: Optional[Literal["antigravity", "openai_compat", "claude_code", "codex", "orca", "mock"]] = None
+    antigravity_model: Optional[str] = Field(default=None, max_length=256)
+    antigravity_bin: Optional[str] = Field(default=None, max_length=4096)
+    openai_base_url: Optional[str] = Field(default=None, max_length=2048)
+    openai_api_key: Optional[str] = Field(default=None, max_length=4096)
+    openai_model: Optional[str] = Field(default=None, max_length=256)
+    claude_bin: Optional[str] = Field(default=None, max_length=4096)
+    codex_bin: Optional[str] = Field(default=None, max_length=4096)
+    codex_model: Optional[str] = Field(default=None, max_length=256)
+    orca_bin: Optional[str] = Field(default=None, max_length=4096)
 
 
 class EngineTestPayload(BaseModel):
-    engine_kind: Optional[str] = None
+    engine_kind: Optional[Literal["antigravity", "openai_compat", "claude_code", "codex", "orca", "mock"]] = None
+
+
+class TmuxSeatStartPayload(BaseModel):
+    seat_id: str = Field(default="alex_dev", min_length=1, max_length=64)
+    project_id: str = Field(default="", max_length=128, pattern=r"^[A-Za-z0-9_-]*$")
+
+
+class TmuxSeatInputPayload(BaseModel):
+    command: str = Field(min_length=1, max_length=10000)
+
+
+class MemoryConsolidatePayload(BaseModel):
+    bank_id: Optional[str] = Field(default=None, max_length=128)
+    min_group_size: int = Field(default=2, ge=2, le=200, strict=True)
 
 
 class RetainMemoryPayload(BaseModel):
-    bank_id: Optional[str] = "global"
-    memory_type: Optional[str] = "WORLD_FACT"
-    agent_role: Optional[str] = "User"
-    title: str
-    content: str
-    tags: Optional[List[str]] = []
-    project_id: Optional[str] = ""
+    bank_id: Optional[str] = Field(default="global", max_length=128)
+    memory_type: Optional[str] = Field(default="WORLD_FACT", max_length=64)
+    agent_role: Optional[str] = Field(default="User", max_length=128)
+    title: str = Field(min_length=1, max_length=512)
+    content: str = Field(min_length=1, max_length=50000)
+    tags: Optional[List[str]] = Field(default_factory=list, max_length=100)
+    project_id: Optional[str] = Field(default="", max_length=128)
     metadata: Optional[Dict[str, Any]] = {}
-    confidence: Optional[float] = 1.0
-    supersedes_id: Optional[str] = None
+    confidence: Optional[float] = Field(default=1.0, ge=0, le=1, allow_inf_nan=False)
+    supersedes_id: Optional[str] = Field(default=None, max_length=128)
     auto_resolve_contradiction: Optional[bool] = False
 
 
 class ReflectMemoryPayload(BaseModel):
-    bank_id: Optional[str] = "global"
-    query: str
-    agent_role: Optional[str] = None
-    limit: Optional[int] = 3
+    bank_id: Optional[str] = Field(default="global", max_length=128)
+    query: str = Field(min_length=1, max_length=2000)
+    agent_role: Optional[str] = Field(default=None, max_length=128)
+    limit: Optional[int] = Field(default=3, ge=1, le=20)
 
 
 @app.get("/")
@@ -158,16 +615,16 @@ async def root():
 
 @app.get("/api/health")
 async def health():
-    from app.engines.router import engine_router
-    status = engine_router.get_status()
+    # This endpoint is intentionally unauthenticated for load balancers and
+    # container health checks. Keep it to liveness data; engine selection and
+    # installed CLI details are available only through the authenticated
+    # /api/settings/engine endpoint.
     return {
         "status": "ok",
         "app": "AISDO Enterprise",
         "version": "3.1.0",
         "sdlc_stages": 9,
         "storage_engine": "SQLite WAL + SHA-256 Hash Chain",
-        "active_engine": status.get("active_engine"),
-        "available_engines": [k for k, v in status.get("engines", {}).items() if v.get("available")]
     }
 
 
@@ -196,7 +653,7 @@ async def update_engine_settings(payload: EngineConfigPayload):
         oai = engine_router.config.get("openai_compat", {}).copy()
         if payload.openai_base_url is not None:
             oai["base_url"] = payload.openai_base_url
-        if payload.openai_api_key is not None:
+        if payload.openai_api_key is not None and payload.openai_api_key.strip():
             oai["api_key"] = payload.openai_api_key
         if payload.openai_model is not None:
             oai["model"] = payload.openai_model
@@ -245,25 +702,37 @@ async def get_project(project_id: str):
     return p
 
 
+def _require_project(project_id: str) -> Dict[str, Any]:
+    project = project_storage.get_project(project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    return project
+
+
 @app.post("/api/projects")
 async def create_project(req: CreateProjectRequest):
-    return orchestrator.create_project(
-        name=req.name,
-        idea=req.idea,
-        project_type=req.project_type,
-        privacy_mode=req.privacy_mode,
-        existing_repo_path=req.existing_repo_path or "",
-        in_place_repo=req.in_place_repo,
-        tech_stack=req.tech_stack,
-        scale_tier=req.scale_tier,
-        test_command=req.test_command or "",
-        strict_production_mode=req.strict_production_mode
-    )
+    try:
+        return orchestrator.create_project(
+            name=req.name,
+            idea=req.idea,
+            project_type=req.project_type,
+            privacy_mode=req.privacy_mode,
+            existing_repo_path=req.existing_repo_path or "",
+            in_place_repo=req.in_place_repo,
+            tech_stack=req.tech_stack,
+            scale_tier=req.scale_tier,
+            test_command=req.test_command or "",
+            strict_production_mode=req.strict_production_mode
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.delete("/api/projects/{project_id}")
 async def delete_project(project_id: str):
-    res = orchestrator.delete_project(project_id)
+    # Wait for local stage/task execution before moving its workspace to trash.
+    async with orchestrator._get_lock(project_id):
+        res = await run_blocking_operation(orchestrator.delete_project, project_id)
     if not res.get("deleted"):
         raise HTTPException(status_code=404, detail="Project not found")
     return res
@@ -348,16 +817,16 @@ async def get_project_ast_symbols(project_id: str):
 async def get_memory_banks():
     """Returns summaries and statistics for all cognitive memory banks."""
     from app.memory_engine import cognitive_memory
-    return cognitive_memory.list_banks()
+    return cognitive_memory.list_banks(project_id=None)
 
 
 @app.get("/api/memory/search")
 async def search_memory(
-    bank_id: Optional[str] = None,
-    query: str = "",
-    memory_type: Optional[str] = None,
-    agent_role: Optional[str] = None,
-    limit: int = 10,
+    bank_id: Optional[str] = Query(default=None, max_length=128),
+    query: str = Query(default="", max_length=2000),
+    memory_type: Optional[str] = Query(default=None, max_length=64),
+    agent_role: Optional[str] = Query(default=None, max_length=128),
+    limit: int = Query(default=10, ge=1, le=100),
     only_active: bool = True
 ):
     """Hybrid lexical (FTS5 BM25) + temporal recall of memories."""
@@ -368,7 +837,8 @@ async def search_memory(
         memory_type=memory_type,
         agent_role=agent_role,
         limit=limit,
-        only_active=only_active
+        only_active=only_active,
+        project_id=None,
     )
 
 
@@ -385,7 +855,7 @@ async def retain_memory(payload: RetainMemoryPayload):
         tags=payload.tags or [],
         project_id=payload.project_id or "",
         metadata=payload.metadata or {},
-        confidence=payload.confidence or 1.0,
+        confidence=payload.confidence if payload.confidence is not None else 1.0,
         supersedes_id=payload.supersedes_id,
         auto_resolve_contradiction=bool(payload.auto_resolve_contradiction)
     )
@@ -399,18 +869,17 @@ async def reflect_memory(payload: ReflectMemoryPayload):
         bank_id=payload.bank_id or "global",
         query=payload.query,
         agent_role=payload.agent_role,
-        limit=payload.limit or 3
+        limit=payload.limit or 3,
+        project_id=None,
     )
 
 
 @app.post("/api/memory/consolidate")
-async def consolidate_memory(payload: Dict[str, Any] = None):
+async def consolidate_memory(payload: Optional[MemoryConsolidatePayload] = None):
     """Triggers memory consolidation routine (Sleep/Dreaming cycle to synthesize Mental Models)."""
     from app.memory_engine import cognitive_memory
-    p = payload or {}
-    bank_id = p.get("bank_id")
-    min_size = int(p.get("min_group_size") or 2)
-    return cognitive_memory.consolidate_memories(bank_id=bank_id, min_group_size=min_size)
+    p = payload or MemoryConsolidatePayload()
+    return cognitive_memory.consolidate_memories(bank_id=p.bank_id, min_group_size=p.min_group_size)
 
 
 @app.post("/api/memory/{memory_id}/invalidate")
@@ -448,20 +917,66 @@ async def mcp_http_endpoint(req: Dict[str, Any]):
 async def get_tmux_status(project_id: Optional[str] = None):
     """Returns status of tmux multiplexer and all standard persistent agent seats."""
     from app.tmux_runner import tmux_harness
+    if project_id and project_storage.get_project_privacy_mode(project_id) is not False:
+        raise HTTPException(
+            status_code=403,
+            detail="Persistent external agent seats require a confirmed non-private project",
+        )
+    active_sessions = [
+        session for session in tmux_harness.list_active_sessions()
+        if not _is_private_project_tmux_session(session.get("session_name"))
+    ]
     return {
         "tmux_available": tmux_harness.is_available(),
         "seats": tmux_harness.get_seats_status(project_id=project_id),
-        "active_sessions": tmux_harness.list_active_sessions()
+        "active_sessions": active_sessions
     }
 
 
+def _is_private_project_tmux_session(session_name: str) -> bool:
+    """Identify a persistent external CLI seat bound to a privacy-mode project."""
+    from app.tmux_runner import AGENT_SEAT_ROLES
+
+    if not isinstance(session_name, str):
+        return False
+    for seat_id in AGENT_SEAT_ROLES:
+        suffix = f"_{seat_id}"
+        if session_name.startswith("aisdo_") and session_name.endswith(suffix):
+            project_id = session_name[len("aisdo_"):-len(suffix)]
+            if re.fullmatch(r"[A-Za-z0-9_-]{1,128}", project_id):
+                # A removed or unreadable project has no persisted policy to
+                # authorize disclosure of a still-running terminal session.
+                return project_storage.get_project_privacy_mode(project_id) is not False
+            return False
+    return False
+
+
+def _reject_private_project_tmux_session(session_name: str) -> None:
+    """Do not expose, modify, or feed data through private-project CLI seats."""
+    if _is_private_project_tmux_session(session_name):
+        raise HTTPException(
+            status_code=403,
+            detail="Persistent external agent seats are disabled for projects in privacy mode",
+        )
+
+
 @app.post("/api/tmux/seats/start")
-async def start_tmux_seat(payload: Dict[str, Any]):
+async def start_tmux_seat(payload: TmuxSeatStartPayload):
     """Starts or ensures a persistent tmux seat for an agent."""
-    from app.tmux_runner import tmux_harness
-    seat_id = payload.get("seat_id", "alex_dev")
-    project_id = payload.get("project_id", "")
-    cwd = payload.get("cwd") or (real_runner.get_workspace_path(project_id) if project_id else None)
+    from app.tmux_runner import AGENT_SEAT_ROLES, tmux_harness
+    seat_id = payload.seat_id
+    if not isinstance(seat_id, str) or seat_id not in AGENT_SEAT_ROLES:
+        raise HTTPException(status_code=400, detail="Unknown AISDO agent seat")
+    project_id = payload.project_id
+    if project_id and project_storage.get_project_privacy_mode(project_id) is not False:
+        raise HTTPException(
+            status_code=403,
+            detail="Persistent external agent seats require a confirmed non-private project",
+        )
+    try:
+        cwd = real_runner.get_workspace_path(project_id) if project_id else None
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     s_name = tmux_harness.build_session_name(seat_id, project_id)
     success = tmux_harness.ensure_session(s_name, cwd=cwd)
     return {
@@ -472,9 +987,10 @@ async def start_tmux_seat(payload: Dict[str, Any]):
 
 
 @app.get("/api/tmux/seats/{session_name}/output")
-async def get_tmux_seat_output(session_name: str, lines: int = 100):
+async def get_tmux_seat_output(session_name: str, lines: int = Query(default=100, ge=1, le=1000)):
     """Captures the live terminal buffer of an active agent seat."""
     from app.tmux_runner import tmux_harness
+    _reject_private_project_tmux_session(session_name)
     output = tmux_harness.capture_pane(session_name, lines=lines)
     return {
         "session_name": session_name,
@@ -484,10 +1000,11 @@ async def get_tmux_seat_output(session_name: str, lines: int = 100):
 
 
 @app.post("/api/tmux/seats/{session_name}/send")
-async def send_tmux_seat_input(session_name: str, payload: Dict[str, Any]):
+async def send_tmux_seat_input(session_name: str, payload: TmuxSeatInputPayload):
     """Sends keystrokes or a prompt into an active agent seat."""
     from app.tmux_runner import tmux_harness
-    cmd = payload.get("command", "")
+    _reject_private_project_tmux_session(session_name)
+    cmd = payload.command
     success = tmux_harness.send_keys(session_name, cmd, enter=True)
     return {"session_name": session_name, "sent": success}
 
@@ -495,6 +1012,7 @@ async def send_tmux_seat_input(session_name: str, payload: Dict[str, Any]):
 @app.delete("/api/tmux/seats/{session_name}")
 async def kill_tmux_seat(session_name: str):
     from app.tmux_runner import tmux_harness
+    _reject_private_project_tmux_session(session_name)
     success = tmux_harness.kill_session(session_name)
     return {"session_name": session_name, "killed": success}
 
@@ -503,7 +1021,11 @@ async def kill_tmux_seat(session_name: str):
 async def snapshot_tmux_seats():
     """Captures a snapshot of all active tmux sessions and buffers."""
     from app.tmux_runner import tmux_harness
-    return tmux_harness.snapshot_seats()
+    active_sessions = [
+        session for session in tmux_harness.list_active_sessions()
+        if not _is_private_project_tmux_session(session.get("session_name"))
+    ]
+    return tmux_harness.snapshot_seats(active_sessions=active_sessions)
 
 
 @app.get("/api/openrig/spec")
@@ -512,8 +1034,15 @@ async def get_openrig_spec(project_id: Optional[str] = None):
     from app.tmux_runner import tmux_harness
     pid = project_id or "aisdo_enterprise"
     p = project_storage.get_project(pid) if pid else None
+    if p is not None and project_storage.get_project_privacy_mode(pid) is not False:
+        raise HTTPException(
+            status_code=403,
+            detail="External OpenRig specifications require a confirmed non-private project",
+        )
+    if project_id and p is None:
+        raise HTTPException(status_code=404, detail="Project not found")
     p_name = p.get("name", pid) if p else pid
-    ws = real_runner.get_workspace_path(pid) if pid else ""
+    ws = real_runner.get_workspace_path(pid) if p else ""
     yaml_text = tmux_harness.generate_openrig_spec(pid, p_name, ws)
     return Response(content=yaml_text, media_type="text/yaml")
 
@@ -567,35 +1096,67 @@ async def get_all_stage_sections():
 
 @app.get("/api/projects/{project_id}/prototype")
 async def get_project_prototype(project_id: str):
-    from app.ui_prototyper import ui_prototyper
-    proto_path = ui_prototyper.get_prototype_file_path(project_id)
-    if os.path.exists(proto_path):
-        with open(proto_path, "r", encoding="utf-8") as f:
-            html_content = f.read()
-    else:
-        project = project_storage.get_project(project_id)
-        if not project:
-            raise HTTPException(status_code=404, detail="Project not found")
-        html_content = await ui_prototyper.generate_prototype(project)
-    return Response(content=html_content, media_type="text/html; charset=utf-8")
+    from app.ui_prototyper import PrototypeFileTooLargeError, ui_prototyper
+    project = project_storage.get_project(project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    try:
+        html_content = ui_prototyper.read_prototype_file(project_id)
+    except PrototypeFileTooLargeError as e:
+        raise HTTPException(status_code=413, detail=str(e))
+    except FileNotFoundError as e:
+        raise HTTPException(status_code=404, detail="Prototype has not been generated") from e
+    except ValueError as e:
+        raise HTTPException(status_code=403, detail=str(e))
+    return Response(
+        content=html_content,
+        media_type="text/html; charset=utf-8",
+        headers={
+            "Content-Security-Policy": (
+                "sandbox allow-scripts; default-src 'none'; "
+                # Prototype HTML is agent-generated and runs with scripts in
+                # an opaque-origin sandbox. Do not let it issue authenticated
+                # same-origin subresource requests (for example, via img/src).
+                "script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+                "font-src data:; img-src data:; media-src data:; "
+                "connect-src 'none'; frame-ancestors 'self'; "
+                "frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
+            )
+        }
+    )
+
+
+@app.post("/api/projects/{project_id}/prototype/ensure")
+async def ensure_project_prototype(project_id: str):
+    from app.ui_prototyper import PrototypeFileTooLargeError, ui_prototyper
+    project = project_storage.get_project(project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    try:
+        try:
+            html_content = ui_prototyper.read_prototype_file(project_id)
+        except FileNotFoundError:
+            html_content = await ui_prototyper.generate_prototype(project)
+    except PrototypeFileTooLargeError as e:
+        raise HTTPException(status_code=413, detail=str(e)) from e
+    except ValueError as e:
+        raise HTTPException(status_code=403, detail=str(e)) from e
+    return {"status": "READY", "project_id": project_id, "file_size": len(html_content)}
 
 
 @app.post("/api/projects/{project_id}/prototype/generate")
-async def generate_project_prototype(project_id: str, request: Request = None):
-    from app.ui_prototyper import ui_prototyper
+async def generate_project_prototype(project_id: str, req: Optional[PrototypeGeneratePayload] = None):
+    from app.ui_prototyper import PrototypeFileTooLargeError, ui_prototyper
     project = project_storage.get_project(project_id)
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
 
-    custom_feedback = ""
-    if request:
-        try:
-            body = await request.json()
-            custom_feedback = body.get("custom_feedback", "")
-        except Exception:
-            pass
+    custom_feedback = req.custom_feedback if req else ""
 
-    html_content = await ui_prototyper.generate_prototype(project, custom_feedback=custom_feedback)
+    try:
+        html_content = await ui_prototyper.generate_prototype(project, custom_feedback=custom_feedback)
+    except PrototypeFileTooLargeError as e:
+        raise HTTPException(status_code=413, detail=str(e)) from e
     return {
         "status": "SUCCESS",
         "project_id": project_id,
@@ -611,8 +1172,10 @@ async def scaffold_project_react(project_id: str):
     project = project_storage.get_project(project_id)
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
-    res = ui_prototyper.scaffold_react_project(project)
-    return res
+    def scaffold():
+        return ui_prototyper.scaffold_react_project(project_storage.get_project(project_id))
+
+    return await _mutate_project_workspace(project_id, scaffold, whole_workspace=False)
 
 
 @app.post("/api/projects/{project_id}/stages/advance")
@@ -624,19 +1187,26 @@ async def advance_stage(project_id: str):
 
 
 @app.post("/api/projects/{project_id}/gates/{gate_key}/decision")
-async def decide_gate(project_id: str, gate_key: str, req: GateDecisionRequest):
+async def decide_gate(project_id: str, gate_key: str, req: GateDecisionRequest, request: Request):
+    client_key = request.client.host if request.client else "unknown"
+    allowed, _blocked_until = project_storage.begin_auth_attempt("gate_approval", client_key)
+    if not allowed:
+        raise HTTPException(status_code=429, detail="Too many invalid gate credentials; try again later")
     try:
-        return await orchestrator.approve_gate(
+        result = await orchestrator.approve_gate(
             project_id=project_id,
             gate_key=gate_key,
             decision=req.decision,
             comment=req.comment or "",
-            signature_ref=req.signature_ref or "",
             actor_name=req.actor_name or "Fox",
             actor_role=req.actor_role or "CTO",
-            gate_pin=req.gate_pin or "2026",
+            gate_pin=req.gate_pin or "",
             totp_code=req.totp_code or ""
         )
+        project_storage.clear_auth_failures("gate_approval", client_key)
+        return result
+    except GateAuthenticationError as e:
+        raise HTTPException(status_code=401, detail=str(e)) from e
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
 
@@ -664,7 +1234,8 @@ async def get_project_git_info(project_id: str):
 @app.post("/api/projects/{project_id}/git/branch")
 async def switch_or_create_git_branch(project_id: str, req: GitBranchPayload):
     try:
-        return orchestrator.switch_or_create_git_branch(
+        return await _mutate_project_workspace(
+            project_id, orchestrator.switch_or_create_git_branch, whole_workspace=True,
             project_id=project_id,
             branch_name=req.branch_name,
             create_new=req.create_new,
@@ -677,7 +1248,9 @@ async def switch_or_create_git_branch(project_id: str, req: GitBranchPayload):
 @app.post("/api/projects/{project_id}/git/remote")
 async def sync_project_git_remote(project_id: str, req: GitRemotePayload):
     try:
-        return orchestrator.sync_project_git_remote(
+        operation = _mutate_project_workspace if req.action == "pull" else _run_project_git_operation
+        return await operation(
+            project_id, orchestrator.sync_project_git_remote,
             project_id=project_id,
             remote_url=req.remote_url or "",
             action=req.action,
@@ -689,20 +1262,21 @@ async def sync_project_git_remote(project_id: str, req: GitRemotePayload):
 
 
 class MultiRepoSyncPayload(BaseModel):
-    remote_urls: Optional[Dict[str, str]] = None  # subsystem_id -> remote URL
-    action: str = "status"  # status, push, pull
-    actor: Optional[str] = "Fox (CTO)"
+    remote_urls: Optional[Dict[str, str]] = Field(default=None, max_length=100)  # subsystem_id -> remote URL
+    action: Literal["status", "push", "pull"] = "status"
+    actor: Optional[str] = Field(default="Fox (CTO)", max_length=128)
 
 
 class SubsystemRepoPayload(BaseModel):
-    repo_url: str
+    repo_url: str = Field(min_length=1, max_length=2048)
 
 
 @app.post("/api/projects/{project_id}/subsystems/{subsystem_id}/repo")
 async def update_subsystem_repo(project_id: str, subsystem_id: str, req: SubsystemRepoPayload):
     try:
-        project_storage.set_subsystem_repo_url(project_id, subsystem_id, req.repo_url)
-        return {"status": "SUCCESS", "subsystem_id": subsystem_id, "repo_url": req.repo_url}
+        repo_url = validate_git_remote_url(req.repo_url)
+        project_storage.set_subsystem_repo_url(project_id, subsystem_id, repo_url)
+        return {"status": "SUCCESS", "subsystem_id": subsystem_id, "repo_url": repo_url}
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
 
@@ -710,7 +1284,10 @@ async def update_subsystem_repo(project_id: str, subsystem_id: str, req: Subsyst
 @app.post("/api/projects/{project_id}/repos/split")
 async def split_project_repos(project_id: str):
     try:
-        return orchestrator.split_project_into_repos(project_id)
+        return await _mutate_project_workspace(
+            project_id, orchestrator.split_project_into_repos, whole_workspace=False,
+            project_id=project_id,
+        )
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
 
@@ -718,8 +1295,14 @@ async def split_project_repos(project_id: str):
 @app.post("/api/projects/{project_id}/repos/sync")
 async def sync_project_repos(project_id: str, req: MultiRepoSyncPayload):
     try:
-        return orchestrator.sync_project_multirepo(
-            project_id, remote_urls=req.remote_urls, action=req.action, actor=req.actor or "Fox (CTO)"
+        remote_urls = {
+            sid: validate_git_remote_url(url)
+            for sid, url in (req.remote_urls or {}).items()
+        }
+        operation = _mutate_project_workspace if req.action == "pull" else _run_project_git_operation
+        return await operation(
+            project_id, orchestrator.sync_project_multirepo,
+            project_id=project_id, remote_urls=remote_urls, action=req.action, actor=req.actor or "Fox (CTO)"
         )
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -728,13 +1311,16 @@ async def sync_project_repos(project_id: str, req: MultiRepoSyncPayload):
 @app.post("/api/projects/{project_id}/repos/monorepo-tooling")
 async def setup_monorepo_tooling_api(project_id: str):
     try:
-        return orchestrator.setup_monorepo_tooling(project_id)
+        return await _mutate_project_workspace(
+            project_id, orchestrator.setup_monorepo_tooling, whole_workspace=False,
+            project_id=project_id,
+        )
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
 
 
 class ContractAuditPayload(BaseModel):
-    proposed_contracts: Optional[List[Dict[str, Any]]] = None
+    proposed_contracts: Optional[List[Dict[str, Any]]] = Field(default=None, max_length=1000)
 
 
 class ContractDiffPayload(BaseModel):
@@ -770,8 +1356,9 @@ async def evaluate_rl_rewards(project_id: str):
 
 
 @app.get("/api/projects/{project_id}/rl/trajectories")
-async def get_rl_trajectories(project_id: str, limit: int = 50):
+async def get_rl_trajectories(project_id: str, limit: int = Query(default=50, ge=1, le=1000)):
     try:
+        _require_project(project_id)
         return orchestrator.get_rl_trajectories(project_id, limit=limit)
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -780,6 +1367,7 @@ async def get_rl_trajectories(project_id: str, limit: int = 50):
 @app.post("/api/projects/{project_id}/rl/export")
 async def export_rl_dataset(project_id: str):
     try:
+        _require_project(project_id)
         return orchestrator.export_rl_training_dataset(project_id)
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -788,6 +1376,7 @@ async def export_rl_dataset(project_id: str):
 @app.get("/api/projects/{project_id}/rl-trainer/status")
 async def get_rl_trainer_status(project_id: str):
     try:
+        _require_project(project_id)
         from app.rl_trainer import rl_trainer_engine
         return rl_trainer_engine.get_trainer_status(project_id)
     except Exception as e:
@@ -795,16 +1384,18 @@ async def get_rl_trainer_status(project_id: str):
 
 
 @app.post("/api/projects/{project_id}/rl-trainer/trigger")
-async def trigger_rl_trainer(project_id: str, payload: Optional[Dict[str, Any]] = None):
+async def trigger_rl_trainer(project_id: str, payload: Optional[RLTrainerTriggerPayload] = None):
     try:
         from app.rl_trainer import rl_trainer_engine
-        p = payload or {}
-        return await rl_trainer_engine.trigger_training_job(
-            project_id=project_id,
-            total_epochs=int(p.get("epochs", 3)),
-            learning_rate=float(p.get("learning_rate", 5e-5)),
-            target_adapter_name=p.get("adapter_name")
-        )
+        p = payload or RLTrainerTriggerPayload()
+        async with orchestrator._get_lock(project_id):
+            _require_project(project_id)
+            return await rl_trainer_engine.trigger_training_job(
+                project_id=project_id,
+                total_epochs=p.epochs,
+                learning_rate=p.learning_rate,
+                target_adapter_name=p.adapter_name
+            )
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
 
@@ -812,6 +1403,7 @@ async def trigger_rl_trainer(project_id: str, payload: Optional[Dict[str, Any]] 
 @app.post("/api/projects/{project_id}/rl-trainer/activate-adapter")
 async def activate_rl_adapter(project_id: str, payload: Dict[str, Any]):
     try:
+        _require_project(project_id)
         from app.rl_trainer import rl_trainer_engine
         adapter_id = payload.get("adapter_id", "BASE_MODEL")
         return rl_trainer_engine.activate_adapter(project_id, adapter_id)
@@ -850,7 +1442,14 @@ async def get_activity(project_id: str):
 async def stream_project_events(project_id: str, request: Request):
     """Server-Sent Events (SSE) stream for real-time activity, logs, and stage transitions."""
     return StreamingResponse(
-        live_stream.event_generator(project_id, request),
+        live_stream.event_generator(
+            project_id,
+            request,
+            auth_check=lambda: project_storage.auth_session_is_valid(
+                request.cookies.get("aisdo_session", ""),
+                auth_epoch=_admin_auth_epoch,
+            ),
+        ),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache, no-transform",
@@ -874,17 +1473,125 @@ async def get_compliance_pack(project_id: str, format: str = "json"):
 
 @app.get("/api/projects/{project_id}/workspace")
 async def get_workspace_overview(project_id: str):
-    return real_runner.list_workspace_files(project_id)
+    return await run_blocking_operation(real_runner.list_workspace_files, project_id)
 
 
 @app.get("/api/projects/{project_id}/workspace/file")
-async def get_workspace_file(project_id: str, path: str = Query(...)):
+async def get_workspace_file(project_id: str, path: str = Query(..., min_length=1, max_length=4096)):
     try:
         return real_runner.read_workspace_file(project_id, path)
+    except WorkspaceFileTooLargeError as e:
+        raise HTTPException(status_code=413, detail=str(e))
     except FileNotFoundError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=403, detail=str(e))
+
+
+async def _run_project_git_operation(context_project_id: str, operation, **kwargs):
+    async with orchestrator._get_lock(context_project_id):
+        return await run_blocking_operation(operation, **kwargs)
+
+
+async def _mutate_project_workspace(
+    context_project_id: str, operation, *, affected_path: str = "", whole_workspace: bool = True, **kwargs,
+):
+    """Commit proof revocation before starting a potentially partial workspace write."""
+    from app.templates import STAGE_DOC_REGISTRY
+    earliest_stage = 1 if whole_workspace else 4
+    if affected_path:
+        canonical_path = "/".join(real_runner._workspace_file_components(affected_path))
+        for stage_id in (1, 2, 3):
+            if canonical_path == f"docs/{STAGE_DOC_REGISTRY[stage_id]['filename']}":
+                earliest_stage = min(earliest_stage, stage_id)
+                break
+    async with orchestrator._get_lock(context_project_id):
+        orchestrator.invalidate_workspace_evidence(
+            context_project_id,
+            reason=f"Workspace sẽ thay đổi: {affected_path or getattr(operation, '__name__', 'workspace operation')}",
+            from_stage=earliest_stage,
+        )
+        return await run_blocking_operation(operation, **kwargs)
+
+
+@app.put("/api/projects/{project_id}/workspace/file")
+async def update_workspace_file(project_id: str, req: WorkspaceFileUpdatePayload):
+    try:
+        return await _mutate_project_workspace(
+            project_id, real_runner.write_workspace_file, affected_path=req.path, whole_workspace=False,
+            project_id=project_id,
+            rel_path=req.path,
+            content=req.content,
+            commit_msg=req.commit_msg or ""
+        )
+    except WorkspaceFileTooLargeError as e:
+        raise HTTPException(status_code=413, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=403, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.delete("/api/projects/{project_id}/workspace/file")
+async def delete_workspace_file_endpoint(
+    project_id: str,
+    path: str = Query(..., min_length=1, max_length=4096),
+    commit_msg: Optional[str] = Query(default=None, max_length=512),
+):
+    try:
+        return await _mutate_project_workspace(
+            project_id, real_runner.delete_workspace_file, affected_path=path, whole_workspace=False,
+            project_id=project_id, rel_path=path, commit_msg=commit_msg or f"delete {path}",
+        )
+    except FileNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=403, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.post("/api/projects/{project_id}/workspace/run-test")
+async def run_workspace_test(project_id: str, payload: WorkspaceRunTestPayload):
+    try:
+        return await _mutate_project_workspace(
+            project_id, real_runner.run_single_test_file, affected_path=payload.test_path, whole_workspace=False,
+            project_id=project_id, test_filename=payload.test_path,
+        )
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.get("/api/projects/{project_id}/workspace/git-details")
+async def get_workspace_git_details_endpoint(
+    project_id: str,
+    commit: Optional[str] = Query(default=None, max_length=64),
+    path: Optional[str] = Query(default=None, max_length=4096),
+):
+    try:
+        return real_runner.get_workspace_git_details(project_id, commit_hash=commit or "", rel_path=path or "")
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.get("/api/projects/{project_id}/workspace/search")
+async def search_workspace_endpoint(project_id: str, q: str = Query(..., min_length=2, max_length=1000)):
+    try:
+        return real_runner.search_workspace_content(project_id, query=q)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.post("/api/projects/{project_id}/workspace/discard")
+async def discard_workspace_endpoint(project_id: str, payload: WorkspaceDiscardPayload):
+    try:
+        return await _mutate_project_workspace(
+            project_id, real_runner.discard_workspace_changes,
+            affected_path=payload.path or "", whole_workspace=not bool(payload.path),
+            project_id=project_id, rel_path=payload.path or "",
+        )
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
 
 @app.get("/api/projects/{project_id}/audit/verify")
@@ -892,9 +1599,9 @@ async def verify_project_audit_chain(project_id: str):
     return project_storage.verify_audit_chain(project_id)
 
 
-@app.get("/api/projects/{project_id}/sast")
+@app.post("/api/projects/{project_id}/sast")
 async def run_project_sast(project_id: str):
-    return real_runner.run_sast_and_secret_scan(project_id)
+    return await run_blocking_operation(real_runner.run_sast_and_secret_scan, project_id)
 
 
 @app.post("/api/projects/{project_id}/stages/{stage_id}/stress-test")
@@ -916,16 +1623,14 @@ async def run_stage_multi_agent_debate(project_id: str, stage_id: int):
 
 @app.get("/api/auth/totp/setup")
 async def get_totp_setup():
-    """Lấy thông tin cấu hình 2FA TOTP cho Human Approver (Fox CTO)."""
-    from app.totp import get_totp_token
-    totp_secret = os.getenv("AISDO_TOTP_SECRET", "JBSWY3DPEHPK3PXP")
-    current_code = get_totp_token(totp_secret)
+    """Report whether TOTP is configured without exposing its secret or live code."""
+    configured = bool(os.getenv("AISDO_TOTP_SECRET", "").strip())
     return {
         "issuer": "AISDO Enterprise",
         "account": "fox@nextech.corp",
-        "secret": totp_secret,
-        "current_code": current_code,
-        "step_seconds": 30
+        "configured": configured,
+        "step_seconds": 30,
+        "message": "Set AISDO_TOTP_SECRET on the server to enable TOTP." if not configured else "TOTP is configured."
     }
 
 
@@ -967,11 +1672,12 @@ async def sync_project_spec_items(project_id: str):
             raise HTTPException(status_code=404, detail="Project not found")
         prd_content = project.get("stages", {}).get("2", {}).get("content", "")
         if not prd_content:
-            from app.runner import real_runner
-            prd_path = os.path.join(real_runner.get_workspace_path(project_id), "docs", "02_PRD_SPECIFICATION.md")
-            if os.path.exists(prd_path):
-                with open(prd_path, "r", encoding="utf-8") as f:
-                    prd_content = f.read()
+            try:
+                prd_content = real_runner.read_workspace_file(project_id, "docs/02_PRD_SPECIFICATION.md").get("content", "")
+            except FileNotFoundError:
+                pass
+            except WorkspaceFileTooLargeError as e:
+                raise HTTPException(status_code=413, detail=str(e)) from e
         if not prd_content:
             raise HTTPException(status_code=400, detail="No PRD content found for Stage 02")
         from app.spec_registry import extract_spec_items
@@ -1026,7 +1732,7 @@ async def create_change_request(project_id: str, req: ChangeRequestPayload):
 @app.post("/api/projects/{project_id}/tasks")
 async def add_or_update_project_task(project_id: str, req: WbsTaskPayload):
     try:
-        return orchestrator.add_or_update_wbs_task(project_id, req.model_dump())
+        return orchestrator.add_or_update_wbs_task(project_id, req.model_dump(exclude_unset=True))
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
 
@@ -1034,7 +1740,7 @@ async def add_or_update_project_task(project_id: str, req: WbsTaskPayload):
 @app.put("/api/projects/{project_id}/tasks/{task_id}")
 async def update_project_task(project_id: str, task_id: str, req: WbsTaskPayload):
     try:
-        payload = req.model_dump()
+        payload = req.model_dump(exclude_unset=True)
         payload["task_id"] = task_id
         return orchestrator.add_or_update_wbs_task(project_id, payload)
     except Exception as e:
@@ -1076,13 +1782,15 @@ async def get_single_task_code(project_id: str, task_id: str):
 @app.put("/api/projects/{project_id}/tasks/{task_id}/code")
 async def update_single_task_code(project_id: str, task_id: str, req: TaskCodeUpdatePayload):
     try:
-        return orchestrator.update_task_code(
-            project_id=project_id,
-            task_id=task_id,
-            source_code=req.source_code,
-            test_code=req.test_code,
-            commit_note=req.commit_note or ""
-        )
+        async with orchestrator._get_lock(project_id):
+            return await run_blocking_operation(
+                orchestrator.update_task_code,
+                project_id=project_id,
+                task_id=task_id,
+                source_code=req.source_code,
+                test_code=req.test_code,
+                commit_note=req.commit_note or ""
+            )
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
 
@@ -1090,8 +1798,10 @@ async def update_single_task_code(project_id: str, task_id: str, req: TaskCodeUp
 @app.get("/api/projects/{project_id}/export-blueprint")
 async def export_project_blueprint(project_id: str):
     try:
+        _require_project(project_id)
         md_text = orchestrator.export_solution_blueprint(project_id)
-        headers = {"Content-Disposition": f'attachment; filename="{project_id}_solution_blueprint.md"'}
+        safe_project_id = re.sub(r"[^A-Za-z0-9_-]", "_", project_id)[:128] or "project"
+        headers = {"Content-Disposition": f'attachment; filename="{safe_project_id}_solution_blueprint.md"'}
         return PlainTextResponse(content=md_text, headers=headers, media_type="text/markdown; charset=utf-8")
     except Exception as e:
         raise HTTPException(status_code=404, detail=str(e))
@@ -1099,8 +1809,59 @@ async def export_project_blueprint(project_id: str):
 
 @app.get("/api/projects/{project_id}/releases/{filename}")
 async def download_release_artifact(project_id: str, filename: str):
-    safe_name = os.path.basename(filename)
-    full_path = os.path.join(RELEASES_ROOT, safe_name)
-    if not os.path.exists(full_path):
+    _require_project(project_id)
+    if not re.fullmatch(
+        re.escape(project_id) + r"(?:_[A-Za-z0-9][A-Za-z0-9._+-]{0,63}"
+        r"|\.release-[A-Za-z0-9][A-Za-z0-9._+-]{0,63}-[a-f0-9]{32})\.tar\.gz", filename,
+    ):
         raise HTTPException(status_code=404, detail="Release artifact not found")
-    return FileResponse(full_path, filename=safe_name, media_type="application/gzip")
+    release_root = os.path.realpath(RELEASES_ROOT)
+    if os.path.islink(RELEASES_ROOT) or not os.path.isdir(release_root):
+        raise HTTPException(status_code=404, detail="Release artifact not found")
+    file_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    directory_fd = None
+    file_fd = None
+    try:
+        if os.open in getattr(os, "supports_dir_fd", set()) and getattr(os, "O_DIRECTORY", 0):
+            directory_fd = os.open(
+                release_root,
+                os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0),
+            )
+            file_fd = os.open(filename, file_flags, dir_fd=directory_fd)
+        else:
+            full_path = os.path.join(release_root, filename)
+            if os.path.islink(full_path):
+                raise FileNotFoundError
+            file_fd = os.open(full_path, file_flags)
+        artifact_stat = os.fstat(file_fd)
+        if (not stat.S_ISREG(artifact_stat.st_mode) or artifact_stat.st_nlink > 1):
+            raise FileNotFoundError
+    except (OSError, ValueError) as exc:
+        if file_fd is not None:
+            os.close(file_fd)
+        if isinstance(exc, OSError) and exc.errno not in (None, errno.ELOOP, errno.ENOENT, errno.ENOTDIR):
+            raise HTTPException(status_code=404, detail="Release artifact not found") from exc
+        raise HTTPException(status_code=404, detail="Release artifact not found") from exc
+    finally:
+        if directory_fd is not None:
+            os.close(directory_fd)
+
+    artifact_file = os.fdopen(file_fd, "rb")
+
+    def stream_artifact():
+        try:
+            while chunk := artifact_file.read(64 * 1024):
+                yield chunk
+        finally:
+            artifact_file.close()
+
+    safe_filename = re.sub(r"[^A-Za-z0-9._+-]", "_", filename)[:255]
+    return StreamingResponse(
+        stream_artifact(),
+        media_type="application/gzip",
+        headers={
+            "Content-Disposition": f'attachment; filename="{safe_filename}"',
+            "Content-Length": str(artifact_stat.st_size),
+        },
+        background=BackgroundTask(artifact_file.close),
+    )
