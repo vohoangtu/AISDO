@@ -1,6 +1,7 @@
 import os
 import unittest
 import uuid
+from unittest.mock import AsyncMock, patch
 from fastapi.testclient import TestClient
 
 from app.main import app
@@ -47,6 +48,7 @@ class TestIntakeClarifications(unittest.IsolatedAsyncioTestCase):
             "name": "Dự Án Test Intake",
             "idea": "Bán máy chủ và hosting\nDanh mục 3 cấp\nForm liên hệ\nTuyển dụng\nBản đồ",
             "project_type": "enterprise",
+            "workflow": {"current_stage": 1, "status": "RUNNING", "gates": {}},
             "stages": {
                 "1": {
                     "status": "REVISED",
@@ -78,7 +80,8 @@ class TestIntakeClarifications(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Bảng Chốt Phản Hồi Từ Product Owner (Scope Baseline Confirmed)", updated)
         self.assertIn("ĐÃ XÁC NHẬN (LOCKED)", updated)
         self.assertIn("Nhận Tư Vấn / Báo Giá Ngay", updated)
-        self.assertIn("SCOPE BASELINE ĐÃ ĐƯỢC PRODUCT OWNER PHÊ DUYỆT", updated)
+        self.assertIn("CHỜ XÁC NHẬN", updated)
+        self.assertNotIn("SCOPE BASELINE ĐÃ ĐƯỢC PRODUCT OWNER PHÊ DUYỆT", updated)
 
     def test_03_api_get_clarifications(self):
         res = self.client.get(f"/api/projects/{self.test_proj_id}/intake/clarifications")
@@ -113,10 +116,13 @@ class TestIntakeClarifications(unittest.IsolatedAsyncioTestCase):
             "Q-04": "Chốt upload CV trực tiếp PDF/DOCX <= 5MB",
             "Q-05": "Chốt iframe Google Maps miễn phí"
         }
-        res = self.client.post(
-            f"/api/projects/{self.test_proj_id}/intake/clarifications",
-            json={"answers": answers, "auto_rerun": True}
-        )
+        with patch("app.reviewer.auto_reviewer.review_artifact", AsyncMock(return_value={
+            "overall_score": 9.0, "verdict": "APPROVED", "critique_points": [],
+        })):
+            res = self.client.post(
+                f"/api/projects/{self.test_proj_id}/intake/clarifications",
+                json={"answers": answers, "auto_rerun": True}
+            )
         self.assertEqual(res.status_code, 200)
         data = res.json()
         self.assertEqual(data["status"], "SUCCESS")

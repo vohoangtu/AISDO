@@ -520,7 +520,7 @@ class ArchitectAgent(AIAgent):
         prompt = f"""Dự án Doanh nghiệp: {project_name}
 {stack_enforcement}{arch_reflection}{extra_guidance}
 TOÀN BỘ TÀI LIỆU PRD ĐÃ ĐƯỢC DUYỆT TẠI GATE 1 (Bám sát 100% các mã REQ và NFR dưới đây):
-{prd_summary[:16000]}
+{prd_summary}
 
 Hãy thiết kế **Tài liệu Kiến trúc Giải pháp Doanh nghiệp (Enterprise Solution Architecture Document)** hoàn chỉnh bằng tiếng Việt.
 BẮT BUỘC chia thành đúng 6 phần với tiêu đề `## 1. ...` đến `## 6. ...` theo thứ tự:
@@ -583,7 +583,7 @@ Bắt đầu ngay bằng dòng tiêu đề `## {section_spec['title']}` và vi�
             "TUYỆT ĐỐI giữ đúng ngôn ngữ/stack đã chọn của dự án."
         ) if stack_info else ""
         prompt = f"""Tài liệu Kiến trúc Giải pháp hiện tại:
-{previous_content[:14000]}
+{previous_content}
 {stack_note}
 Góp ý từ Reviewer:
 {critique_text}

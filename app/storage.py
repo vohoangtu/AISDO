@@ -1421,11 +1421,27 @@ class ProjectStorage:
     # CANONICAL SPECIFICATION REGISTRY & TRACEABILITY
     # =========================================================================
 
-    def save_spec_items(self, project_id: str, items: List[Dict[str, Any]], version: int = 1) -> int:
+    def save_spec_items(self, project_id: str, items: List[Dict[str, Any]], version: int = 1, *, snapshot: bool = False) -> int:
         """Persists canonical specification items extracted from Stage 02 PRD."""
         now_iso = datetime.now().isoformat()
         count = 0
         with self._get_conn() as conn:
+            if snapshot:
+                # A new revision contains tombstones for removed IDs, preserving history.
+                conn.execute("BEGIN IMMEDIATE")
+                rows = conn.execute(
+                    """SELECT * FROM spec_items WHERE project_id = ? AND version = (
+                        SELECT MAX(s.version) FROM spec_items s
+                        WHERE s.project_id = spec_items.project_id AND s.item_id = spec_items.item_id
+                    )""", (project_id,),
+                ).fetchall()
+                version = max((row["version"] for row in rows), default=0) + 1
+                present = {it["item_id"] for it in items}
+                removed = [dict(row) for row in rows if row["item_id"] not in present]
+                for row in removed:
+                    row["status"] = "REMOVED"
+                    row["attrs"] = json.loads(row["attrs_json"] or "{}")
+                items = list(items) + removed
             for it in items:
                 attrs = it.get("attrs") or {}
                 attrs_json = json.dumps(attrs, ensure_ascii=False)
@@ -1482,6 +1498,8 @@ class ProjectStorage:
         else:
             # By default fetch latest version for each item_id
             query += " AND version = (SELECT MAX(version) FROM spec_items s2 WHERE s2.project_id = spec_items.project_id AND s2.item_id = spec_items.item_id)"
+
+        query += " AND status != 'REMOVED'"
 
         if item_type:
             query += " AND item_type = ?"

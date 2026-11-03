@@ -125,9 +125,7 @@ class AutoReviewer:
         wbs_covered = [r for r in prd_reqs if r in wbs_reqs]
         wbs_missing = [r for r in prd_reqs if r not in wbs_reqs]
 
-        # If Architecture doesn't explicitly repeat REQ-XX literals, check structural coverage (SQL DDL + API table)
-        has_arch_ddl = "CREATE TABLE" in (arch_content or "").upper()
-        arch_cov_pct = round((len(arch_covered) / len(prd_reqs)) * 100.0, 1) if arch_covered else (95.0 if has_arch_ddl else 0.0)
+        arch_cov_pct = round((len(arch_covered) / len(prd_reqs)) * 100.0, 1)
         wbs_cov_pct = round((len(wbs_covered) / len(prd_reqs)) * 100.0, 1)
 
         return {

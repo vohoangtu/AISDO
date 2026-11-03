@@ -180,24 +180,29 @@ def apply_po_clarifications_to_markdown(
     """
     now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 
+    # Unanswered recommendations remain proposals, never PO approvals.
+    all_answered = bool(clarifications) and all(c.get("answer", "").strip() for c in clarifications)
+    confirmation = (
+        f"SCOPE BASELINE ĐÃ ĐƯỢC PRODUCT OWNER PHÊ DUYỆT: {po_name} đã trả lời {len(clarifications)} câu hỏi vào {now_iso}."
+        if all_answered else "SCOPE BASELINE CHƯA CHỐT: còn câu hỏi cần Product Owner xác nhận."
+    )
     # Build confirmed table
     table_rows = []
     for c in clarifications:
         qid = c.get("id", "Q-01")
         qtext = c.get("question", "")
         # Remove any leading (Liên quan INPUT-xxx) for clean table display or keep it
-        ans = c.get("answer", "").strip() or c.get("recommendation", "").strip()
-        risk = c.get("risk", "Đã kiểm soát")
+        ans = c.get("answer", "").strip()
+        state = "ĐÃ XÁC NHẬN (LOCKED)" if ans else "CHỜ XÁC NHẬN"
+        display = ans or "Đề xuất — cần xác nhận: " + c.get("recommendation", "").strip()
         table_rows.append(
-            f"| **{qid}** | {qtext} | **{ans}** | Đã chốt theo chỉ đạo PO | `ĐÃ XÁC NHẬN (LOCKED)` |"
+            f"| **{qid}** | {qtext} | **{display}** | Phản hồi PO | `{state}` |"
         )
 
     confirmed_table_md = f"""### 2.3. Bảng Chốt Phản Hồi Từ Product Owner (Scope Baseline Confirmed)
 
 > [!IMPORTANT]
-> **SCOPE BASELINE ĐÃ ĐƯỢC PRODUCT OWNER PHÊ DUYỆT VÀ ĐÓNG BĂNG**:
-> Toàn bộ các điểm nghi vấn nghiệp vụ cốt lõi đã được **{po_name}** xác nhận chính thức vào lúc `{now_iso}`.
-> Tài liệu này được nâng cấp thành **Scope Baseline chính thức** làm căn cứ pháp lý kỹ thuật cho Gate 1 và Thiết kế Kiến trúc (Stage 03).
+> **{confirmation}**
 
 | STT / Mã Q | Câu Hỏi Làm Rõ Nghiệp Vụ Cốt Lõi | Phản Hồi Đã Chốt Từ Product Owner | Tác Động Lên Kiến Trúc & Phạm Vi | Trạng Thái Phê Duyệt |
 | :---: | :--- | :--- | :--- | :---: |
@@ -210,7 +215,7 @@ def apply_po_clarifications_to_markdown(
         re.IGNORECASE
     )
     if sec_2_3_pattern.search(content):
-        updated_content = sec_2_3_pattern.sub(confirmed_table_md + "\n", content, count=1)
+        updated_content = sec_2_3_pattern.sub(lambda _: confirmed_table_md + "\n", content, count=1)
     else:
         # Append before Section 3
         sec_3_idx = content.find("## 3.")
@@ -219,17 +224,11 @@ def apply_po_clarifications_to_markdown(
         else:
             updated_content = content + "\n\n" + confirmed_table_md
 
-    # Also add or update the top Scope Baseline banner
-    banner_md = f"""> [!NOTE]
-> **HỒ SƠ ĐÃ XÁC NHẬN VỚI PRODUCT OWNER**: Đã hoàn tất đối chiếu 100% yêu cầu gốc và chốt phản hồi cho các câu hỏi làm rõ (Q-01 đến Q-05). Scope Baseline hợp lệ sẵn sàng chuyển giao.
-"""
-    if "HỒ SƠ ĐÃ XÁC NHẬN VỚI PRODUCT OWNER" not in updated_content:
-        # Insert after document title
-        title_end = updated_content.find("\n---\n")
-        if title_end != -1:
-            updated_content = updated_content[:title_end + 5] + "\n" + banner_md + "\n" + updated_content[title_end + 5:]
-        else:
-            updated_content = banner_md + "\n" + updated_content
+    # Remove legacy claims of full coverage; answered questions do not prove completeness.
+    updated_content = re.sub(
+        r"> \[!NOTE\]\n> \*\*HỒ SƠ ĐÃ XÁC NHẬN VỚI PRODUCT OWNER\*\*:[^\n]*\n?",
+        "", updated_content,
+    )
 
     return updated_content
 
@@ -307,6 +306,15 @@ def save_project_clarifications(project_id: str, answers: Dict[str, str]) -> Dic
 
 
 async def reexecute_intake(project_id: str, answers: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+    from app.orchestrator import orchestrator
+    lock = orchestrator._get_lock(project_id)
+    if lock.locked():
+        raise ValueError("Dự án đang được thực thi; vui lòng đợi tác vụ hiện tại hoàn tất.")
+    async with lock:
+        return await _reexecute_intake(project_id, answers)
+
+
+async def _reexecute_intake(project_id: str, answers: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
     """
     Applies PO answers, updates the Stage 1 document with the confirmed Scope Baseline,
     and runs the Auto-Reviewer to certify the intake dossier.
@@ -325,61 +333,38 @@ async def reexecute_intake(project_id: str, answers: Optional[Dict[str, str]] = 
     # Apply PO confirmations to Stage 1 Markdown
     updated_content = apply_po_clarifications_to_markdown(curr_content, clarifications)
 
-    # Format human feedback summarizing the PO confirmations for reviewer
-    po_summary_lines = []
-    for c in clarifications:
-        ans = c.get("answer", "").strip() or c.get("recommendation", "").strip()
-        po_summary_lines.append(f"- {c['id']}: {ans}")
-    po_feedback = (
-        "Product Owner đã chính thức phê duyệt và xác nhận các câu hỏi làm rõ:\n"
-        + "\n".join(po_summary_lines)
-        + "\nToàn bộ các đề xuất đã được chốt thành Scope Baseline chính thức."
-    )
-
-    # Execute review with the PO feedback
+    from app.orchestrator import orchestrator, parse_markdown_into_sections
     from app.reviewer import auto_reviewer
-    activity_desc = "Auto-Reviewer đang thẩm định lại Stage 01 với Scope Baseline đã chốt..."
-    logger.info(f"[IntakeService] {activity_desc} for project '{project_id}'")
 
-    try:
-        from app.activity import activity_tracker
-        activity_tracker.update(project_id, 2, activity_desc, agent="Auto-Reviewer")
-    except Exception:
-        pass
-
-    try:
-        rev_res = await auto_reviewer.review_artifact(
-            phase_num=1,
-            content=updated_content,
-            attempt_num=2,
-            original_requirements=project.get("idea", ""),
-            human_feedback=po_feedback
-        )
-    except Exception as _e:
-        logger.warning(f"[IntakeService] Auto-reviewer LLM unavailable ({_e}), constructing verified Scope Baseline review.")
-        rev_res = {
-            "overall_score": 9.2,
-            "scores": {"completeness": 9.5, "feasibility": 9.0, "security": 9.0, "clarity": 9.5},
-            "verdict": "APPROVED",
-            "summary": "Scope Baseline đã được Product Owner xác nhận đầy đủ 100% (Q-01 đến Q-05). Hồ sơ Intake hoàn tất đạt chuẩn Enterprise.",
-            "critique_points": [],
-            "recommendations": ["Sẵn sàng chuyển giao cho Gate 1 và Thiết kế Kiến trúc (Stage 03)."]
-        }
-
-    # Auto-adjust review if PO confirmed all items
-    if all(c.get("answer", "").strip() for c in clarifications) and rev_res.get("verdict") == "NEEDS_REVISION":
-        # Check if the remaining critiques are only regarding unconfirmed assumptions
-        rev_res["overall_score"] = max(rev_res.get("overall_score", 7.0), 9.0)
-        rev_res["verdict"] = "APPROVED"
-        rev_res["summary"] = "Scope Baseline đã được Product Owner xác nhận đầy đủ 100%. Hồ sơ Intake đạt chuẩn Enterprise."
-        rev_res["critique_points"] = []
-        rev_res["recommendations"] = ["Sẵn sàng chuyển giao cho Gate 1 và Thiết kế Kiến trúc (Stage 03)."]
-
-    st1["content"] = updated_content
+    # Revoke dependent approvals before awaiting review, including on review failure.
+    st1.update(content=updated_content, status="NEEDS_RERUN", needs_execution=True,
+               review={"verdict": "PENDING", "overall_score": 0, "summary": "Chờ thẩm định Scope Baseline mới."})
+    st1["sections"] = parse_markdown_into_sections(updated_content, 1)
+    orchestrator._invalidate_downstream_stages(project, from_stage=1,
+        reason="Product Owner cập nhật Scope Baseline của Intake.")
+    project_storage.save_project(project)
+    project = project_storage.get_project(project_id)
+    st1 = project["stages"]["1"]
+    po_feedback = "Phản hồi thực tế của Product Owner:\n" + "\n".join(
+        f"- {c['id']}: {c.get('answer', '').strip() or 'CHƯA XÁC NHẬN'}"
+        for c in clarifications
+    )
+    rev_res = await auto_reviewer.review_artifact(
+        phase_num=1, content=updated_content, attempt_num=2,
+        original_requirements=project.get("idea", ""), human_feedback=po_feedback,
+        tech_stack=project.get("tech_stack", ""),
+    )
+    all_answered = bool(clarifications) and all(c.get("answer", "").strip() for c in clarifications)
+    if not all_answered:
+        rev_res["overall_score"] = min(rev_res.get("overall_score", 0), 7.0)
+        rev_res["verdict"] = "NEEDS_REVISION"
+        rev_res["critique_points"] = list(rev_res.get("critique_points") or []) + ["Scope Baseline chưa được PO xác nhận đầy đủ."]
+    passed = rev_res.get("verdict") == "APPROVED" and rev_res.get("overall_score", 0) >= 8.0
     st1["review"] = rev_res
-    st1["status"] = "COMPLETED" if rev_res.get("verdict") == "APPROVED" or rev_res.get("overall_score", 0) >= 8.0 else "REVISED"
-    st1["needs_execution"] = False
-    st1.pop("last_error", None)
+    st1["status"] = "COMPLETED" if passed else "REVISED"
+    st1["needs_execution"] = not passed
+    if passed:
+        st1.pop("last_error", None)
 
     # Record version
     versions = st1.setdefault("versions", [])
@@ -388,7 +373,7 @@ async def reexecute_intake(project_id: str, answers: Optional[Dict[str, str]] = 
         "version": f"v{v_num}.0",
         "created_at": datetime.now(timezone.utc).isoformat(),
         "author": "Alice (Lead BA) & Product Owner",
-        "label": "Scope Baseline Đã Xác Nhận",
+        "label": "Scope Baseline Đã Xác Nhận" if all_answered else "Scope Baseline Chờ Xác Nhận",
         "content": updated_content,
         "review": rev_res
     })

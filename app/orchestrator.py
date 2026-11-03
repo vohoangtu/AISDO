@@ -500,24 +500,10 @@ class SDCOrchestrator:
                         tech_stack=project.get("tech_stack") or "python-fastapi",
                         scale_tier=project.get("scale_tier") or "1k",
                     )
-                    try:
-                        from app.spec_registry import extract_spec_items
-                        extracted_items = extract_spec_items(content_v1)
-                        if extracted_items:
-                            project_storage.save_spec_items(project_id, extracted_items, version=1)
-                    except Exception as _e:
-                        logger.warning(f"[Orchestrator] Failed extracting spec items for Stage 2 ({type(_e).__name__})")
-                elif stage_id == 3:  # System Architecture + ADR + SQL DDL + STRIDE (Reasoning Model)
+                elif stage_id == 3:  # Architecture uses the exact approved PRD.
+                    from app.spec_registry import extract_spec_items
                     prd_content = project.get("stages", {}).get("2", {}).get("content", "")
-                    spec_items = project_storage.get_spec_items(project_id)
-                    if not spec_items and prd_content:
-                        try:
-                            from app.spec_registry import extract_spec_items
-                            spec_items = extract_spec_items(prd_content)
-                            if spec_items:
-                                project_storage.save_spec_items(project_id, spec_items, version=1)
-                        except Exception:
-                            spec_items = []
+                    spec_items = extract_spec_items(prd_content)
 
                     prompt_text = "Thiết kế kiến trúc đầy đủ 6 phần theo chuẩn Enterprise"
                     prompt_text += (
@@ -970,12 +956,12 @@ class SDCOrchestrator:
 
                 if stage_id in (2, 3, 4):
                     try:
-                        spec_items = project_storage.get_spec_items(project_id)
-                        if not spec_items and stage_id == 2:
+                        if stage_id == 2:
                             from app.spec_registry import extract_spec_items
                             spec_items = extract_spec_items(final_content)
-                            if spec_items:
-                                project_storage.save_spec_items(project_id, spec_items, version=1)
+                            project_storage.save_spec_items(project_id, spec_items, snapshot=True)
+                        else:
+                            spec_items = project_storage.get_spec_items(project_id)
 
                         if spec_items:
                             from app.spec_registry import validate_document, extract_links
@@ -1135,7 +1121,7 @@ class SDCOrchestrator:
                 f"Không thể ký duyệt {gate['name']}: {st_name} chưa được thực thi hoàn tất hoặc đang cần thực thi lại!"
             )
 
-        expected_pin = os.getenv("AISDO_GATE_PIN", "fox@123").strip()
+        expected_pin = os.getenv("AISDO_GATE_PIN", "").strip()
         totp_secret = os.getenv("AISDO_TOTP_SECRET", "").strip()
         from app.totp import consume_totp
 
@@ -1183,14 +1169,9 @@ class SDCOrchestrator:
                 "details": f"{approver_display} ký duyệt mật mã {gate['name']} [{gate['signature_ref']}]. " + ("Xác thực lại phê duyệt." if reapproval else f"Mở khóa Giai đoạn 0{next_st}.")
             })
             if gate_key == "gate_1":
-                try:
-                    from app.spec_registry import extract_spec_items
-                    prd_txt = stage_content or project.get("stages", {}).get("2", {}).get("content", "")
-                    items = extract_spec_items(prd_txt)
-                    if items:
-                        project_storage.save_spec_items(project_id, items, version=1)
-                except Exception as _e:
-                    logger.warning(f"[Gate 1] Could not sync spec items to DB ({type(_e).__name__})")
+                from app.spec_registry import extract_spec_items
+                items = extract_spec_items(stage_content)
+                project_storage.save_spec_items(project_id, items, snapshot=True)
             send_desktop_notification("AISDO: Gate Đã Ký Duyệt", f"{gate['name']} đã được ký duyệt [{gate['signature_ref']}]!")
         elif decision == "CHANGES_REQUESTED":
             project["workflow"]["status"] = "CHANGES_REQUESTED"
