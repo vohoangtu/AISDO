@@ -3,7 +3,8 @@ import re
 import json
 from typing import Dict, Any, List, Optional, Tuple
 from app.llm_client import llm_client
-from app.templates import get_sections_for_stage
+from app.planning_retry import planning_call
+from app.templates import get_sections_for_stage, get_tech_stack_info, get_scale_tier_info
 
 
 def parse_markdown_into_sections(full_markdown: str, stage_id: int) -> Dict[str, Dict[str, str]]:
@@ -13,12 +14,12 @@ def parse_markdown_into_sections(full_markdown: str, stage_id: int) -> Dict[str,
         return {}
 
     result: Dict[str, Dict[str, str]] = {}
-    # Split only on top-level numbered headers like '## 1. ' (with space after dot, avoiding '### 4.1')
-    chunks = re.split(r"(?m)^(?=#{2}\s+\d+\.\s+)", full_markdown or "")
-    numbered_chunks = [c.strip() for c in chunks if re.match(r"^#{2}\s+\d+\.\s+", c.strip())]
+    # Split only on top-level numbered headers like '## 1. ' or '## PHẦN 1:'
+    chunks = re.split(r"(?m)^(?=#{2}\s+(?:PHẦN\s+)?\d+[\.:]\s+)", full_markdown or "")
+    numbered_chunks = [c.strip() for c in chunks if re.match(r"^#{2}\s+(?:PHẦN\s+)?\d+[\.:]\s+", c.strip())]
     if not numbered_chunks:
-        chunks = re.split(r"(?m)^(?=#{2,3}\s+\d+\.\s+)", full_markdown or "")
-        numbered_chunks = [c.strip() for c in chunks if re.match(r"^#{2,3}\s+\d+\.\s+", c.strip())]
+        chunks = re.split(r"(?m)^(?=#{2,3}\s+(?:PHẦN\s+)?\d+[\.:]\s+)", full_markdown or "")
+        numbered_chunks = [c.strip() for c in chunks if re.match(r"^#{2,3}\s+(?:PHẦN\s+)?\d+[\.:]\s+", c.strip())]
 
     for idx, spec in enumerate(specs):
         key = spec["key"]
@@ -298,43 +299,95 @@ class PMAgent(AIAgent):
                 "Bạn là Alice, Principal Business Analyst & Lead Product Manager cấp Enterprise. "
                 "Bạn có tư duy phân tích sắc bén: luôn bóc tách rõ bài toán cốt lõi, giới hạn phạm vi In-Scope/Out-of-Scope, "
                 "nhận diện rủi ro sớm, viết User Stories chuẩn BDD (Given-When-Then) kèm Acceptance Criteria định lượng, "
-                "bảng Requirements Pool (REQ-01..REQ-08), NFR có SLA cụ thể và ma trận RACI."
+                "bảng yêu cầu có nguồn truy vết; chỉ tiêu chưa được xác nhận phải ghi rõ là đề xuất."
             ),
             default_tier="reasoning"
         )
 
-    async def generate_intake_dossier(self, project_name: str, idea: str, project_type: str, privacy_mode: bool, workspace_path: str) -> str:
+    @staticmethod
+    def _requirements_context(project_name: str, idea: str) -> str:
+        return f"""NGUỒN YÊU CẦU GỐC — Dự án: {project_name}
+<original_requirements>
+{idea}
+</original_requirements>
+QUY TẮC BÁM SÁT INPUT:
+- Yêu cầu gốc và chỉ đạo bổ sung của người dùng quyết định phạm vi; hồ sơ Stage 01 và mẫu cấu trúc chỉ là tham khảo.
+- Không biến chức năng nội bộ AISDO (AI agents, SDLC gates, ký duyệt, sinh mã) thành chức năng sản phẩm nếu input không yêu cầu.
+- Giữ đủ chức năng, đối tượng, ràng buộc và phạm vi loại trừ trong input; không tự thêm nghiệp vụ để đủ số lượng mục của mẫu.
+- Mỗi REQ/User Story phải nêu nguồn tương ứng từ input. Nội dung suy diễn, KPI/SLA và công nghệ chưa được yêu cầu phải ghi rõ 'Đề xuất — cần xác nhận'.
+- Thông tin thiếu phải ghi 'Chưa xác định' và câu hỏi làm rõ, không trình bày giả định như yêu cầu đã chốt.
+"""
+
+    async def generate_intake_dossier(self, project_name: str, idea: str, project_type: str, privacy_mode: bool, workspace_path: str, po_clarifications: Optional[List[Dict[str, Any]]] = None, tech_stack: str = "", scale_tier: str = "") -> str:
         sections = get_sections_for_stage(1)
         sec_instructions = "\n".join([f"- **{s['title']}**: {s['prompt']}" for s in sections])
+        stack_info = get_tech_stack_info(tech_stack) if tech_stack else {}
+        tier_info = get_scale_tier_info(scale_tier) if scale_tier else {}
+        stack_block = ""
+        if stack_info:
+            stack_block = (
+                f"\nTech Stack đã chọn từ đầu dự án: `{tech_stack}` — **{stack_info.get('name')}** "
+                f"(Language: `{stack_info.get('language')} {stack_info.get('version')}`, Framework: `{stack_info.get('framework')}`, "
+                f"Layers: `{json.dumps(stack_info.get('layers', {}))}`, Test command: `{stack_info.get('test_command')}`)."
+                f"\nQuy mô mục tiêu (Scale Tier): `{scale_tier or '1k'}` ({tier_info.get('title', 'Tier 1: 1.000 CCU')})."
+                "\nBẮT BUỘC: Tôn trọng tuyệt đối lựa chọn Tech Stack này của dự án; KHÔNG tự ý đề xuất hoặc đổi sang ngôn ngữ/framework khác."
+            )
+        po_block = ""
+        if po_clarifications:
+            confirmed_items = [
+                f"- **{c.get('id', 'Q-01')}**: {c.get('question')} => **CHỈ ĐẠO PRODUCT OWNER:** {c.get('answer') or c.get('recommendation')}"
+                for c in po_clarifications
+            ]
+            po_block = (
+                "\n\n### CHỈ ĐẠO XÁC NHẬN CHÍNH THỨC TỪ PRODUCT OWNER (SCOPE BASELINE CONFIRMED):\n"
+                + "\n".join(confirmed_items)
+                + "\nBẮT BUỘC: Đóng băng Scope Baseline theo đúng các chỉ đạo trên; lập Bảng Chốt Phản Hồi Từ Product Owner tại Mục 2.3 và không để trạng thái 'Chưa xác định' đối với các câu hỏi này."
+            )
         prompt = f"""Dự án Doanh nghiệp: {project_name}
-Mô tả yêu cầu ban đầu từ CTO (Fox): {idea}
+Mô tả yêu cầu ban đầu từ người dùng: {idea}
 Mô hình SDLC: {project_type.upper()}
-Workspace cô lập: {workspace_path}
-Chính sách xử lý dữ liệu: {'Chỉ dùng endpoint OpenAI-compatible trên loopback; AISDO không gửi prompt tới agent CLI bên ngoài. Chính sách chuyển tiếp/lưu trữ phía local gateway do gateway quản lý.' if privacy_mode else 'Dùng engine/provider đang được cấu hình.'}
+Workspace cô lập: {workspace_path}{stack_block}
+Chính sách xử lý dữ liệu: {'Chỉ dùng endpoint OpenAI-compatible trên loopback; AISDO không gửi prompt tới agent CLI bên ngoài. Chính sách chuyển tiếp/lưu trữ phía local gateway do gateway quản lý.' if privacy_mode else 'Dùng engine/provider đang được cấu hình.'}{po_block}
 
 Hãy thực hiện **Phân tích Khả thi, Phạm vi & Rủi ro Ban đầu (Stage 01 — Executive Intake Dossier)** thật sâu sắc bằng tiếng Việt.
 BẮT BUỘC chia thành đúng 3 phần đánh số rõ ràng bằng tiêu đề `## 1. ...`, `## 2. ...`, `## 3. ...` theo cấu trúc:
 {sec_instructions}
 
-Trình bày bằng Markdown chuyên nghiệp, có bảng rõ ràng cho In-Scope/Out-of-Scope và Bảng Ma trận Rủi ro (`RISK-01`..`RISK-05`)."""
-        res = await self.execute_task(prompt, tier="reasoning", max_tokens=3200)
+Trình bày bằng Markdown với bảng phạm vi ánh xạ từng yêu cầu gốc (INPUT-001, INPUT-002... theo từng dòng không rỗng) sang phần phân tích tương ứng.
+Phân tích mục tiêu kinh doanh, đối tượng sử dụng, từng chức năng và ràng buộc cụ thể; không chỉ chép lại input.
+Tách yêu cầu đã xác định, đề xuất cần xác nhận và câu hỏi làm rõ. Không tự chốt Out-of-Scope khi người dùng chưa yêu cầu.
+Rủi ro phải gắn với nghiệp vụ thực tế. Không tự chọn công nghệ khác với cấu hình dự án, người duyệt hay chỉ tiêu chưa có nguồn."""
+        prompt += "\n\n" + self._requirements_context(project_name, idea)
+        res = await self.execute_task(prompt, tier="reasoning", max_tokens=6000)
         if not res or len(res) < 250:
-            return self._fallback_intake(project_name, idea, project_type, privacy_mode, workspace_path)
+            raise ValueError("AI không trả về Intake đầy đủ; vui lòng thử lại.")
         header = f"# HỒ SƠ TIẾP NHẬN & PHÂN TÍCH KHẢ THI (EXECUTIVE INTAKE DOSSIER)\n*Biên soạn bởi Alice (Principal BA) • Dự án: {project_name} ({project_type.upper()})*"
         if not res.lstrip().startswith("# "):
             return f"{header}\n\n{res}"
         return res
 
-    async def generate_full_prd(self, project_name: str, idea: str, project_type: str, privacy_mode: bool, intake_content: str = "") -> str:
+    async def generate_full_prd(self, project_name: str, idea: str, project_type: str, privacy_mode: bool, intake_content: str = "", tech_stack: str = "", scale_tier: str = "") -> str:
         sections = get_sections_for_stage(2)
         sec_instructions = "\n".join([f"- **`## {s['title']}`**: {s['prompt']}" for s in sections])
+        stack_info = get_tech_stack_info(tech_stack) if tech_stack else {}
+        tier_info = get_scale_tier_info(scale_tier) if scale_tier else {}
+        stack_block = ""
+        if stack_info:
+            stack_block = (
+                f"\nTech Stack đã chốt của dự án: `{tech_stack}` — **{stack_info.get('name')}** "
+                f"(Language: `{stack_info.get('language')} {stack_info.get('version')}`, Framework: `{stack_info.get('framework')}`, "
+                f"Layers: `{json.dumps(stack_info.get('layers', {}))}`). "
+                f"Scale Tier: `{scale_tier or '1k'}` ({tier_info.get('title', 'Tier 1: 1.000 CCU')}).\n"
+                "BẮT BUỘC: Tại Phần 3 (Phân tích Giải pháp Thay thế), phương án được lựa chọn PHẢI là giải pháp sử dụng đúng Tech Stack đã chốt này "
+                f"(`{stack_info.get('name')}`), tuyệt đối KHÔNG tự ý đổi sang Next.js, Go, Node.js hay stack khác."
+            )
         prompt = f"""Dự án Doanh nghiệp: {project_name}
 Ý tưởng & Bài toán cốt lõi: {idea}
-Loại hình SDLC: {project_type}
+Loại hình SDLC: {project_type}{stack_block}
 Chính sách xử lý dữ liệu: {'Chỉ dùng endpoint OpenAI-compatible trên loopback; AISDO không gửi prompt tới agent CLI bên ngoài. Chính sách chuyển tiếp/lưu trữ phía local gateway do gateway quản lý.' if privacy_mode else 'Dùng engine/provider đang được cấu hình.'}
 
 Hồ sơ Phân tích Khả thi & Rủi ro từ Stage 01:
-{intake_content[:6000]}
+{intake_content}
 
 Hãy biên soạn tài liệu **PRD (Product Requirements Document)** cấp Enterprise hoàn chỉnh, chuyên sâu bằng tiếng Việt.
 BẮT BUỘC chia thành đúng 6 phần với tiêu đề `## 1. ...` đến `## 6. ...` theo đúng thứ tự:
@@ -344,11 +397,12 @@ Yêu cầu chất lượng:
 - Có bảng KPI định lượng ở Phần 1.
 - User Stories ở Phần 2 phải có đủ `Given` / `When` / `Then` và `AC` cho cả Happy Path lẫn Edge Cases.
 - Phần 3 có sơ đồ Mermaid `quadrantChart` chuẩn syntax (không dùng dấu ngoặc đơn/kép trong nhãn điểm).
-- Phần 4 có 2 bảng chuẩn ECC Spec-Miner: (1) Bảng `REQ-01` đến `REQ-08` (`WHEN -> THEN`, `Entities`, `Enforced By`, `Triggers`) và (2) Bảng Luật Bất Biến Nghiệp Vụ `INV-01` đến `INV-05` (`Domain Invariants`).
+- Phần 4 có 2 bảng chuẩn ECC Spec-Miner: (1) Bảng REQ đánh số theo số yêu cầu thực tế (`WHEN -> THEN`, `Entities`, `Enforced By`, `Triggers`) và (2) Bảng Luật Bất Biến Nghiệp Vụ INV đánh số theo các luật thực tế (`Domain Invariants`).
 - Phần 5 & 6 có bảng NFR SLA định lượng và bảng RACI."""
-        res = await self.execute_task(prompt, tier="reasoning", max_tokens=4000)
-        if not res or len(res) < 300:
-            return self._fallback_prd(project_name, idea, project_type)
+        prompt += "\n\n" + self._requirements_context(project_name, idea)
+        res = await self.execute_task(prompt, tier="reasoning", max_tokens=8000)
+        if not res or len(res.strip()) < 300:
+            raise ValueError("Không thể sinh PRD đầy đủ từ yêu cầu đầu vào. Vui lòng kiểm tra cấu hình AI và thử lại.")
         return res
 
     async def generate_single_section(
@@ -358,12 +412,16 @@ Yêu cầu chất lượng:
         project_name: str,
         idea: str,
         context_doc: str = "",
-        human_feedback: str = ""
+        human_feedback: str = "",
+        tech_stack: str = "",
+        scale_tier: str = ""
     ) -> str:
+        stack_info = get_tech_stack_info(tech_stack) if tech_stack else {}
+        stack_note = f"\nTech Stack đã chốt của dự án: `{tech_stack}` ({stack_info.get('name', tech_stack)}). BẮT BUỘC giữ đúng stack này, không tự ý đổi sang ngôn ngữ/framework khác." if stack_info else ""
         prompt = f"""Dự án Doanh nghiệp: {project_name}
-Bài toán cốt lõi: {idea}
+Bài toán cốt lõi: {idea}{stack_note}
 Ngữ cảnh liên quan:
-{context_doc[:6000]}
+{context_doc}
 
 NHIỆM VỤ: Biên soạn chuyên sâu, đầy đủ và chi tiết RIÊNG PHẦN SAU của tài liệu Giai đoạn 0{stage_id}:
 Tiêu đề phần: `## {section_spec['title']}`
@@ -371,22 +429,25 @@ Yêu cầu chi tiết: {section_spec['prompt']}
 {f'CHỈ ĐẠO BỔ SUNG TRỰC TIẾP TỪ CTO (FOX): {human_feedback}' if human_feedback else ''}
 
 Bắt đầu ngay bằng dòng tiêu đề `## {section_spec['title']}` và trình bày đầy đủ bảng biểu, quy tắc nghiệp vụ, không viết tóm tắt hay cắt cụt."""
+        prompt += "\n\n" + self._requirements_context(project_name, idea)
         res = await self.execute_task(prompt, tier="reasoning", max_tokens=2800)
-        if not res or len(res) < 120:
-            return f"## {section_spec['title']}\n\n*Đã chuẩn hóa nội dung phân tích chuyên sâu cho dự án {project_name} theo chỉ đạo: {human_feedback or section_spec['prompt']}*"
+        if not res or len(res.strip()) < 120:
+            raise ValueError("Không thể sinh phần PRD từ yêu cầu đầu vào. Vui lòng thử lại.")
         if not res.lstrip().startswith("##"):
             res = f"## {section_spec['title']}\n\n{res}"
         return res
 
-    async def generate_section(self, section_spec: Dict[str, Any], project_name: str, idea: str, project_type: str, privacy_mode: bool) -> str:
-        return await self.generate_full_prd(project_name, idea, project_type, privacy_mode)
+    async def generate_section(self, section_spec: Dict[str, Any], project_name: str, idea: str, project_type: str, privacy_mode: bool, tech_stack: str = "", scale_tier: str = "") -> str:
+        return await self.generate_full_prd(project_name, idea, project_type, privacy_mode, tech_stack=tech_stack, scale_tier=scale_tier)
 
-    async def revise_section(self, section_spec: Dict[str, Any], previous_content: str, critique_points: List[str], recommendations: List[str], human_feedback: str = "") -> str:
+    async def revise_section(self, section_spec: Dict[str, Any], previous_content: str, critique_points: List[str], recommendations: List[str], human_feedback: str = "", project_name: str = "", idea: str = "", tech_stack: str = "", scale_tier: str = "") -> str:
         critique_text = "\n".join([f"- {c}" for c in critique_points])
         recs_text = "\n".join([f"- {r}" for r in recommendations])
+        stack_info = get_tech_stack_info(tech_stack) if tech_stack else {}
+        stack_note = f"\nTech Stack cố định của dự án: `{tech_stack}` ({stack_info.get('name', tech_stack)}). BẮT BUỘC giữ nguyên stack này." if stack_info else ""
         prompt = f"""Tài liệu hiện tại:
-{previous_content[:12000]}
-
+{previous_content}
+{stack_note}
 Điểm cần khắc phục từ Quality Auditor:
 {critique_text}
 
@@ -395,145 +456,11 @@ Khuyến nghị cải tiến:
 {f'Chỉ đạo trực tiếp từ CTO (Fox): {human_feedback}' if human_feedback else ''}
 
 HÃY CẬP NHẬT VÀ HOÀN THIỆN LẠI TOÀN BỘ TÀI LIỆU (giữ nguyên cấu trúc các mục đánh số `## 1.`, `## 2.`...) ĐỂ ĐẠT CHUẨN ENTERPRISE >= 9.2/10."""
-        res = await self.execute_task(prompt, tier="reasoning", max_tokens=4000)
+        prompt += "\n\n" + self._requirements_context(project_name, idea)
+        res = await self.execute_task(prompt, tier="reasoning", max_tokens=8000)
         if not res or len(res) < 250:
-            return previous_content + f"\n\n---\n*Đã rà soát và cập nhật bổ sung theo chỉ đạo: {human_feedback or 'Chuẩn hóa SLA & Acceptance Criteria'}.*"
+            raise ValueError("AI không trả về tài liệu đầy đủ; không thể lưu kết quả.")
         return res
-
-    def _fallback_intake(self, project_name: str, idea: str, project_type: str, privacy_mode: bool, workspace_path: str) -> str:
-        return f"""# HỒ SƠ TIẾP NHẬN & PHÂN TÍCH KHẢ THI (EXECUTIVE INTAKE DOSSIER)
-*Biên soạn bởi Alice (Principal BA) • Dự án: {project_name} ({project_type.upper()})*
-
----
-
-## 1. Phân Tích Bài Toán & Giới Hạn Phạm Vi (In-Scope / Out-of-Scope)
-- **Bài toán cốt lõi (Problem Statement):** {idea}
-- **Giá trị kinh doanh (Business Value):** Chuẩn hóa quy trình vận hành, giảm thiểu sai sót thủ công và đảm bảo khả năng mở rộng, kiểm toán minh bạch cấp doanh nghiệp.
-- **Workspace Git cô lập:** `{workspace_path}`
-
-| Phân loại | Hạng mục chức năng & Kỹ thuật | Lý do / Ràng buộc |
-| :--- | :--- | :--- |
-| **IN-SCOPE (Trong phạm vi)** | • Xây dựng các module xử lý nghiệp vụ cốt lõi theo yêu cầu<br>• Xác thực dữ liệu đầu vào, kiểm soát trạng thái & lưu trữ bền vững<br>• Tự động kiểm thử Unit Test, quét bảo mật AST SAST & đóng gói Release | Đảm bảo sản phẩm chạy thực tế, an toàn và nghiệm thu tự động. |
-| **OUT-OF-SCOPE (Ngoài phạm vi)** | • Tích hợp trực tiếp vào hệ thống kế toán/ERP legacy chưa có API<br>• Vận hành đa vùng (Multi-region Active-Active) trong pha MVP | Tập trung hoàn thiện lõi nghiệp vụ ổn định trong Giai đoạn 1. |
-
----
-
-## 2. Các Bên Liên Quan, Giả Định & Ràng Buộc Kỹ Thuật
-- **Chủ thể phê duyệt tối cao (Accountable):** Fox (CTO / Head of Product) — Nắm quyền ký duyệt mật mã tại Gate 1, Gate 2, Gate 3.
-- **Giả định nghiệp vụ (Key Assumptions):**
-  1. Dữ liệu giao tiếp giữa các phân hệ tuân thủ định dạng chuẩn JSON/UTF-8.
-  2. Môi trường thực thi có sẵn Python 3.12+ và SQLite WAL hỗ trợ giao dịch ACID.
-- **Chính sách xử lý dữ liệu:** {'AISDO chỉ gửi prompt tới endpoint OpenAI-compatible trên loopback và tắt agent CLI bên ngoài; việc local gateway có chuyển tiếp dữ liệu hay không phụ thuộc cấu hình gateway.' if privacy_mode else 'Dùng engine/provider đang được cấu hình.'}.
-
----
-
-## 3. Ma Trận Rủi Ro Sớm & Đánh Giá Khả Thi (Risk Register)
-
-| Mã Rủi Ro | Mô tả Rủi ro Nghiệp vụ / Kỹ thuật | Xác suất | Tác động | Chiến lược Giảm thiểu (Mitigation Plan) |
-| :--- | :--- | :---: | :---: | :--- |
-| **RISK-01** | Yêu cầu nghiệp vụ mở rộng ngoài dự kiến (Scope Creep) | Trung bình | Cao | Khóa chặt danh mục `REQ-01..REQ-08` tại Gate 1 kèm chữ ký HMAC của Fox. |
-| **RISK-02** | Sai lệch dữ liệu khi nhiều tiến trình truy cập đồng thời | Thấp | Cao | Áp dụng cơ chế khóa giao dịch ACID và kiểm tra toàn vẹn mã băm SHA-256. |
-| **RISK-03** | Lỗi sinh mã nguồn hoặc vòng lặp sửa lỗi kéo dài | Trung bình | Trung bình | Áp dụng bộ kiểm thử tự động + Circuit Breaker ngắt mạch sau 3 lần thử. |"""
-
-    def _fallback_prd(self, project_name: str, idea: str, project_type: str) -> str:
-        meta = synthesize_domain_metadata(project_name, idea)
-        return f"""# TÀI LIỆU ĐẶC TẢ YÊU CẦU SẢN PHẨM (ENTERPRISE PRD — v2.0)
-*Biên soạn bởi Alice (Principal BA/PM) • Dự án: {project_name} ({project_type.upper()})*
-
----
-
-## 1. Tổng Quan, Tầm Nhìn & Mục Tiêu Định Lượng (OKRs/KPIs)
-- **Bối cảnh & Bài toán:** {idea}
-- **Tầm nhìn sản phẩm:** Xây dựng hệ thống {project_name} đạt chuẩn Enterprise về độ tin cậy, bảo mật mã nguồn và tự động hóa kiểm toán đầu-cuối.
-
-| Mã Mục Tiêu | Chỉ số Đo lường (KPI) | Mức Cơ Sở (Baseline) | Mục Tiêu Cam Kết (Target SLA) |
-| :--- | :--- | :--- | :--- |
-| **GOAL-01** | Tốc độ xử lý nghiệp vụ {meta['entity_desc']} | Xử lý thủ công / rời rạc | Độ trễ p95 < 100ms, tự động hóa >= 80% |
-| **GOAL-02** | Độ tin cậy & Toàn vẹn dữ liệu | Không có kiểm chứng mã băm | 100% bản ghi quan trọng có SHA-256 checksum |
-| **GOAL-03** | Độ phủ kiểm thử & An toàn mã nguồn | Kiểm thử thủ công | Unit test coverage >= 85%, 0 lỗ hổng SAST |
-
----
-
-## 2. Đặc Tả Persona, User Stories BDD & Luồng Trạng Thái Màn Hình (UI/UX Flow)
-
-### 2.1 Kịch Bản User Stories Chuẩn BDD (Given-When-Then)
-
-#### US01: Thực Thi & Kiểm Soát Nghiệp Vụ Lõi ({meta['entity_name']})
-- **Given** người dùng hoặc hệ thống tích hợp gửi yêu cầu xử lý `{meta['entity_desc']}` của `{project_name}`,
-- **When** dịch vụ trung tâm `{meta['service_class']}` tiếp nhận payload,
-- **Then** hệ thống kiểm tra tính hợp lệ (Validation), thực thi quy tắc nghiệp vụ, lưu trạng thái và trả về `{meta['field_primary']}` kèm checksum.
-- **AC1.1 (Happy Path):** Xử lý thành công 100% bản ghi hợp lệ trong < 50ms.
-- **AC1.2 (Edge/Error Case):** Từ chối ngay lập tức các bản ghi thiếu `{meta['field_primary']}` hoặc `{meta['field_name']}` với ngoại lệ `ValueError` tường minh.
-
-#### US02: Truy Vết Kiểm Toán & Đối Soát An Toàn
-- **Given** một thay đổi trạng thái quan trọng vừa diễn ra trên hệ thống `{project_name}`,
-- **When** bộ ghi nhật ký kiểm toán `{meta['guard_class']}` được kích hoạt,
-- **Then** sự kiện được ghi nối tiếp kèm mã băm SHA-256 liên kết với bản ghi trước đó, cho phép xác minh chống giả mạo bất kỳ lúc nào.
-
-### 2.2 Đặc Tả Luồng Màn Hình & Máy Trạng Thái Giao Diện (UI/UX Screen State Machine)
-
-| Mã Màn Hình / View | Mục Đích Nghiệp Vụ | Trạng Thái `Loading` | Trạng Thái `Empty` | Trạng Thái `Error` | Trạng Thái `Success` |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| **SCR-01: Command Dashboard** | Khởi tạo & giám sát {meta['entity_desc']} | Hiển thị Skeleton Shimmer & khóa nút Submit chống bấm đúp | Hiển thị hướng dẫn tạo {meta['entity_name']} đầu tiên + CTA rõ ràng | Hiển thị Toast/Banner lỗi kèm mã lỗi chuẩn hóa (không lộ Traceback) | Cập nhật bảng tức thì kèm huy hiệu `SHA-256 Verified` |
-| **SCR-02: Audit & Integrity Inspector** | Tra cứu chuỗi kiểm toán & đối soát toàn vẹn dữ liệu | Hiển thị tiến trình xác minh chuỗi băm `0% -> 100%` | Thông báo `"Chưa phát sinh sự kiện kiểm toán"` | Cảnh báo đỏ `CHAIN_BROKEN` kèm vị trí bản ghi bị can thiệp | Hiển thị chuỗi khối xanh `VALID` kèm `Head Hash` |
-
----
-
-## 3. Phân Tích Giải Pháp Thay Thế & Ma Trận Định Vị
-
-```mermaid
-quadrantChart
-    title Dinh vi Giai phap tren Thi truong
-    x-axis Thu cong roi rac --> Tu dong hoa thong minh
-    y-axis Don le --> Chuan Doanh nghiep
-    quadrant-1 Dan dau
-    quadrant-2 Truyen thong
-    quadrant-3 Thu cong
-    quadrant-4 Cong kenh
-    {project_name} Enterprise Solution: [0.88, 0.90]
-    Legacy Scripts: [0.30, 0.25]
-    Generic SaaS Tool: [0.55, 0.60]
-    Heavy Monolith ERP: [0.40, 0.80]
-```
-
----
-
-## 4. Danh Mục Yêu Cầu (WHEN-THEN REQs) & Luật Bất Biến (Domain Invariants)
-
-### 4.1 Bảng Yêu Cầu Hành Vi Chức Năng (ECC Spec-Miner Requirements)
-
-| Mã REQ | Ưu Tiên | Thực Thể (Entities) | Hành Vi Kích Hoạt (WHEN -> THEN) | Cơ Chế Cưỡng Chế (Enforced By) | Phụ Thuộc / Kích Hoạt (Depends On / Triggers) |
-| :--- | :---: | :--- | :--- | :--- | :--- |
-| **REQ-01** | **P0** | `{meta['entity_name']}` | **WHEN** nhận yêu cầu đăng ký `{meta['entity_name']}` mới $\rightarrow$ **THEN** kiểm tra `{meta['field_primary']}` và `{meta['field_name']}` khác rỗng, chuẩn hóa payload và gán nhãn thời gian ISO-8601. | Domain Validation (`__post_init__`) & DB `CHECK` | Triggers: `REQ-02` |
-| **REQ-02** | **P0** | `{meta['entity_name']}`, `AuditEvent` | **WHEN** bản ghi được khởi tạo hoặc cập nhật $\rightarrow$ **THEN** tính mã băm mật mã `SHA-256` trên toàn bộ nội dung chuẩn hóa. | Crypto Service (`hashlib.sha256`) | Depends on: `REQ-01` |
-| **REQ-03** | **P0** | `{meta['entity_name']}` | **WHEN** truy vấn hoặc kiểm tra toàn vẹn theo `{meta['field_primary']}` $\rightarrow$ **THEN** đối chiếu mã băm hiện hành với mã băm tính lại trong thời gian $O(1)$. | Repository Index & `verify_integrity()` | Depends on: `REQ-02` |
-| **REQ-04** | **P1** | `HealthSummary` | **WHEN** hệ thống giám sát gọi endpoint sức khỏe `{meta['endpoint']}` $\rightarrow$ **THEN** trả về tổng số bản ghi, tỷ lệ toàn vẹn và trạng thái sẵn sàng. | Analytics Engine (`summary()`) | Depends on: `REQ-01`, `REQ-03` |
-
-### 4.2 Bảng Luật Bất Biến Nghiệp Vụ (ECC Domain Invariants — Luôn Đúng Trong Mọi Trạng Thái)
-
-| Mã INV | Quy Tắc Bất Biến (Always-True Domain Invariant) | Tầng Cưỡng Chế | Hành Động Khi Phát Hiện Vi Phạm |
-| :--- | :--- | :--- | :--- |
-| **INV-01** | Không tồn tại bất kỳ `{meta['entity_name']}` nào có `{meta['field_primary']}` hoặc `{meta['field_name']}` rỗng/chỉ chứa khoảng trắng trong bộ nhớ hoặc DB. | Constructor & SQL `CHECK(length(trim({meta['field_name']})) > 0)` | Ném ngoại lệ `ValueError` tức thì & hủy bỏ giao dịch (Rollback). |
-| **INV-02** | Mọi bản ghi hợp lệ luôn có `checksum` SHA-256 dài đúng 64 ký tự hex khớp tuyệt đối với dữ liệu gốc. | `{meta['entity_name']}.__post_init__` & `verify_integrity()` | Đánh dấu bản ghi bị can thiệp (`TAMPERED`) và từ chối xử lý. |
-| **INV-03** | Chuỗi nhật ký kiểm toán (`{meta['audit_table']}`) chỉ được phép ghi nối tiếp (Append-only), `prev_hash` bản ghi sau phải bằng `entry_hash` bản ghi liền trước. | Storage Layer (`verify_audit_chain`) | Phát cảnh báo vi phạm toàn vẹn chuỗi kiểm toán (`CHAIN_BROKEN`). |
-| **INV-04** | Các phép tính thống kê tỷ lệ hoặc trung bình không bao giờ gây lỗi chia cho 0 (`ZeroDivisionError`) ngay cả khi tập dữ liệu rỗng. | `{meta['analytics_class']}.summary()` | Trả về giá trị an toàn mặc định (`0` hoặc `0.0`) khi `total == 0`. |
-
----
-
-## 5. Yêu Cầu Phi Chức Năng (NFR), SLA & An Toàn Dữ Liệu
-
-| Mã NFR | Hạng Mục | Cam Kết SLA Định Lượng | Phương Pháp Kiểm Chứng |
-| :--- | :--- | :--- | :--- |
-| **NFR-PERF-01** | Hiệu năng xử lý | Độ trễ p95 < 50ms cho thao tác đăng ký và kiểm tra toàn vẹn. | Đo thời gian thực thi trong bộ Unit Test tự động. |
-| **NFR-SEC-01** | An toàn mã nguồn (SAST) | 0 lệnh `eval`, `exec`, `os.system` hoặc `shell=True`; 0 khóa bí mật hardcode. | Quét tự động bằng AST SAST Scanner tại Stage 06. |
-| **NFR-REL-01** | Độ tin cậy & Tự phục hồi | Vượt qua 100% bài kiểm thử biên (Edge cases) khi dữ liệu rỗng hoặc sai kiểu. | Chạy `unittest discover -v` trong Sandbox cô lập. |
-
----
-
-## 6. Tiêu Chí Hoàn Thành (DoD) & Ma Trận Trách Nhiệm RACI
-- **DoD:** (1) Đầy đủ tài liệu PRD & Kiến trúc được Fox ký duyệt HMAC; (2) 100% REQ có mặt trong ma trận RTM; (3) Unit Test & SAST đạt 100% PASSED; (4) Đóng gói `.tar.gz` kèm SHA-256.
-- **RACI:** **Fox** (Accountable - Ký duyệt Gate 1, 2, 3) • **Alice** (Responsible - Intake & PRD) • **Bob** (Responsible - Solution Architecture) • **Mike** (Responsible - RTM & WBS) • **Alex & Charlie** (Responsible - Code, Test & SAST)."""
-
 
 class ArchitectAgent(AIAgent):
     def __init__(self):
@@ -551,10 +478,23 @@ class ArchitectAgent(AIAgent):
 
     async def generate_section(
         self, section_spec: Dict[str, Any], project_name: str, prd_summary: str,
-        idea: str = "", project_id: str = ""
+        idea: str = "", project_id: str = "", tech_stack: str = "", scale_tier: str = ""
     ) -> str:
         sections = get_sections_for_stage(3)
         sec_list = "\n".join([f"- **`## {s['title']}`**: {s['prompt']}" for s in sections])
+        stack_info = get_tech_stack_info(tech_stack) if tech_stack else {}
+        tier_info = get_scale_tier_info(scale_tier) if scale_tier else {}
+        stack_enforcement = ""
+        if stack_info:
+            stack_enforcement = (
+                f"\n\n### RÀNG BUỘC TECH STACK ĐÃ CHỐT CỦA DỰ ÁN (BẮT BUỘC TUÂN THỦ 100%):\n"
+                f"- **Mã Tech Stack:** `{tech_stack}` — **{stack_info.get('name')}**\n"
+                f"- **Ngôn ngữ & Phiên bản:** `{stack_info.get('language')} {stack_info.get('version')}` (Framework: `{stack_info.get('framework')}`, File extension: `{stack_info.get('extension')}`)\n"
+                f"- **Cấu trúc phân tầng Clean Architecture:** `{json.dumps(stack_info.get('layers', {}))}`\n"
+                f"- **Lệnh thực thi kiểm thử chuẩn:** `{stack_info.get('test_command')}`\n"
+                f"- **Quy mô hiệu năng (Scale Tier):** `{scale_tier or '1k'}` — `{tier_info.get('title', 'Tier 1: 1.000 CCU')}`\n"
+                "- **QUY TẮC SỐNG CÒN:** Toàn bộ Quyết định Kiến trúc (ADR-01..03), Sơ đồ Component/Sequence, Bảng Files to Create/Modify, và Chiến lược truy cập CSDL PHẢI dùng đúng ngôn ngữ/stack đã chọn ở trên. TUYỆT ĐỐI KHÔNG tự ý đổi sang Next.js, Node.js, Go hay stack khác!\n"
+            )
 
         # Cognitive Memory Reflection for Architecture (Hindsight-inspired)
         arch_reflection = ""
@@ -572,10 +512,15 @@ class ArchitectAgent(AIAgent):
         except Exception:
             pass
 
+        extra_guidance = ""
+        sec_prompt = (section_spec.get("prompt") or "").strip()
+        if sec_prompt:
+            extra_guidance = f"\n\nCHỈ DẪN & RÀNG BUỘC KỸ THUẬT BỔ SUNG:\n{sec_prompt}\n"
+
         prompt = f"""Dự án Doanh nghiệp: {project_name}
-{arch_reflection}
+{stack_enforcement}{arch_reflection}{extra_guidance}
 TOÀN BỘ TÀI LIỆU PRD ĐÃ ĐƯỢC DUYỆT TẠI GATE 1 (Bám sát 100% các mã REQ và NFR dưới đây):
-{prd_summary[:15000]}
+{prd_summary[:16000]}
 
 Hãy thiết kế **Tài liệu Kiến trúc Giải pháp Doanh nghiệp (Enterprise Solution Architecture Document)** hoàn chỉnh bằng tiếng Việt.
 BẮT BUỘC chia thành đúng 6 phần với tiêu đề `## 1. ...` đến `## 6. ...` theo thứ tự:
@@ -587,9 +532,9 @@ Quy tắc bắt buộc:
 - Phần 3 phải có Bảng `Files to Create / Modify` + `Trình tự Build 6 bước (6-Step Build Sequence)` theo chuẩn ECC Code-Architect và Bảng ước lượng tài nguyên (Sizing).
 - Phần 4 có khối mã ```sql ... ``` chứa các bảng `CREATE TABLE`, `CREATE INDEX` và Chiến lược Khóa Chống Race Condition (`Lock Ordering`, `Optimistic Locking version_id` / `FOR UPDATE`) đáp ứng trực tiếp tất cả các `REQ` và `INV` trong PRD.
 - Phần 5 & 6 có đặc tả REST API JSON mẫu, bảng phân tích đe dọa STRIDE và sơ đồ `stateDiagram-v2`."""
-        res = await self.execute_task(prompt, tier="reasoning", max_tokens=4000)
+        res = await self.execute_task(prompt, tier="reasoning", max_tokens=3600, timeout=600.0)
         if not res or len(res) < 300:
-            return self._fallback_arch(project_name, idea)
+            raise ValueError("AI không trả về kiến trúc đầy đủ; vui lòng thử lại.")
         return res
 
     async def generate_single_section(
@@ -597,9 +542,21 @@ Quy tắc bắt buộc:
         section_spec: Dict[str, str],
         project_name: str,
         prd_content: str,
-        human_feedback: str = ""
+        human_feedback: str = "",
+        tech_stack: str = "",
+        scale_tier: str = ""
     ) -> str:
-        prompt = f"""Dự án Doanh nghiệp: {project_name}
+        stack_info = get_tech_stack_info(tech_stack) if tech_stack else {}
+        tier_info = get_scale_tier_info(scale_tier) if scale_tier else {}
+        stack_note = ""
+        if stack_info:
+            stack_note = (
+                f"\nTech Stack cố định của dự án: `{tech_stack}` — **{stack_info.get('name')}** "
+                f"(Language: `{stack_info.get('language')} {stack_info.get('version')}`, Layers: `{json.dumps(stack_info.get('layers', {}))}`, "
+                f"Test command: `{stack_info.get('test_command')}`, Scale Tier: `{scale_tier or '1k'}` — `{tier_info.get('title', 'Tier 1: 1.000 CCU')}`). "
+                "BẮT BUỘC giữ đúng stack này, KHÔNG tự ý đổi sang Next.js, Node.js, Go hay stack khác."
+            )
+        prompt = f"""Dự án Doanh nghiệp: {project_name}{stack_note}
 Tài liệu PRD tham chiếu:
 {prd_content[:12000]}
 
@@ -611,17 +568,23 @@ Yêu cầu kỹ thuật: {section_spec['prompt']}
 Bắt đầu ngay bằng dòng tiêu đề `## {section_spec['title']}` và viết chi tiết cấp độ Production."""
         res = await self.execute_task(prompt, tier="reasoning", max_tokens=3000)
         if not res or len(res) < 120:
-            return f"## {section_spec['title']}\n\n*Thiết kế kiến trúc chuyên sâu cho {project_name} đã được cập nhật theo yêu cầu.*"
+            raise ValueError("AI không trả về tài liệu đầy đủ; không thể lưu kết quả.")
         if not res.lstrip().startswith("##"):
             res = f"## {section_spec['title']}\n\n{res}"
         return res
 
-    async def revise_section(self, section_spec: Dict[str, Any], previous_content: str, critique_points: List[str], recommendations: List[str], human_feedback: str = "") -> str:
+    async def revise_section(self, section_spec: Dict[str, Any], previous_content: str, critique_points: List[str], recommendations: List[str], human_feedback: str = "", tech_stack: str = "", scale_tier: str = "") -> str:
         critique_text = "\n".join([f"- {c}" for c in critique_points])
         recs_text = "\n".join([f"- {r}" for r in recommendations])
+        stack_info = get_tech_stack_info(tech_stack) if tech_stack else {}
+        stack_note = (
+            f"\nRÀNG BUỘC TECH STACK BẮT BUỘC: `{tech_stack}` — **{stack_info.get('name')}** "
+            f"(Layers: `{json.dumps(stack_info.get('layers', {}))}`, Test: `{stack_info.get('test_command')}`). "
+            "TUYỆT ĐỐI giữ đúng ngôn ngữ/stack đã chọn của dự án."
+        ) if stack_info else ""
         prompt = f"""Tài liệu Kiến trúc Giải pháp hiện tại:
 {previous_content[:14000]}
-
+{stack_note}
 Góp ý từ Reviewer:
 {critique_text}
 Khuyến nghị:
@@ -629,147 +592,10 @@ Khuyến nghị:
 {f'Chỉ đạo từ Fox: {human_feedback}' if human_feedback else ''}
 
 HÃY CẬP NHẬT HOÀN CHỈNH TÀI LIỆU KIẾN TRÚC (giữ đúng 6 mục đánh số `## 1.` đến `## 6.`) ĐẠT CHUẨN ENTERPRISE."""
-        res = await self.execute_task(prompt, tier="reasoning", max_tokens=4000)
+        res = await self.execute_task(prompt, tier="reasoning", max_tokens=3600, timeout=360.0)
         if not res or len(res) < 250:
-            return previous_content + f"\n\n---\n*Đã tối ưu hóa ADR, SQL Schemas và mô hình bảo mật STRIDE theo chỉ đạo: {human_feedback or 'Reviewer'}.*"
+            raise ValueError("AI không trả về tài liệu đầy đủ; không thể lưu kết quả.")
         return res
-
-    def _fallback_arch(self, project_name: str, idea: str = "") -> str:
-        meta = synthesize_domain_metadata(project_name, idea)
-        return f"""# THIẾT KẾ KIẾN TRÚC GIẢI PHÁP DOANH NGHIỆP (SOLUTION ARCHITECTURE — v2.0)
-*Biên soạn bởi Bob (Principal Solution Architect) • Dự án: {project_name}*
-
----
-
-## 1. Hồ Sơ Quyết Định Kiến Trúc & Đánh Đổi Kỹ Thuật (ADR Trade-offs)
-
-| Mã ADR | Quyết Định Kiến Trúc | Các Phương Án Cân Nhắc | Quyết Định Chọn | Lý Do & Đánh Đổi (Trade-offs) |
-| :--- | :--- | :--- | :--- | :--- |
-| **ADR-01** | Mô hình Kiến trúc Ứng dụng | • **Option A:** Modular Clean Monolith<br>• **Option B:** Distributed Microservices | **Option A (Modular Clean Architecture)** | Giảm độ trễ mạng nội bộ về < 1ms, dễ kiểm thử đơn vị độc lập, vẫn tách biệt rõ Domain/Service/Repository để tách microservice khi tải tăng. |
-| **ADR-02** | Cơ sở dữ liệu & Giao dịch | • **Option A:** SQLite WAL + SHA-256 Chain<br>• **Option B:** External DB Cluster | **Option A (Transactional Store + Hash Chain)** | Triển khai Zero-config trên On-premise host, đọc/ghi đồng thời tốc độ cao và chống sửa đổi lịch sử kiểm toán. |
-| **ADR-03** | Cô lập Thực thi & Kiểm thử | • **Option A:** Standard Library + AST SAST<br>• **Option B:** Unchecked Third-party Packages | **Option A (Zero-Trust Sandbox)** | Loại bỏ hoàn toàn nguy cơ tấn công chuỗi cung ứng (Supply-chain attack) và đảm bảo tính tất định 100%. |
-
----
-
-## 2. Kiến Trúc Tổng Thể & Sơ Đồ Luồng (Component & Sequence Diagrams)
-
-```mermaid
-flowchart TD
-    Client["Client / API Consumer"] --> Guard["{meta['guard_class']}"]
-    Guard --> Service["{meta['service_class']}"]
-    Service --> Analytics["{meta['analytics_class']}"]
-    Service --> Store[("Transactional Store & Audit Hash Chain")]
-```
-
-```mermaid
-sequenceDiagram
-    participant C as Client / Caller
-    participant G as {meta['guard_class']}
-    participant S as {meta['service_class']}
-    participant A as Audit Hash Chain
-    C->>G: Gửi yêu cầu {meta['entity_desc']} (Payload)
-    G->>G: Kiểm tra hợp lệ & Quét an toàn
-    G->>S: Chuyển thực thi nghiệp vụ
-    S->>A: Tính mã băm SHA-256 & Ghi nhận trạng thái
-    A-->>S: Xác nhận Checksum
-    S-->>C: Trả kết quả + {meta['field_primary']} & Checksum
-```
-
----
-
-## 3. Bản Vẽ Triển Khai Cấp Độ File (Code Blueprint) & Ước Lượng Tài Nguyên
-
-### 3.1 Bản Vẽ Phân Rã File & Giao Diện (ECC Code-Architect Blueprint)
-
-| Đường Dẫn File (`Workspace`) | Trách Nhiệm Chính (Single Responsibility) | Public Interfaces / Classes | Phụ Thuộc (Dependencies) |
-| :--- | :--- | :--- | :--- |
-| `src/{meta['mod_core']}.py` | Quản lý {meta['entity_desc']}, kiểm tra `INV-01`, `INV-02` và truy xuất $O(1)$ | `{meta['entity_name']}`, `{meta['service_class']}.register()`, `get()`, `verify_integrity()` | `dataclasses`, `hashlib`, `datetime` |
-| `src/{meta['mod_sec']}.py` | Kiểm soát chữ ký mật mã, băm chuỗi kiểm toán nối tiếp (`INV-03`) và chống sửa đổi | `{meta['guard_class']}`, `verify_integrity()`, `summary()` | `hashlib`, `src.{meta['mod_core']}` |
-| `src/{meta['mod_stat']}.py` | Tổng hợp chỉ số vận hành {project_name}, kiểm tra sức khỏe an toàn với biên rỗng (`INV-04`) | `{meta['analytics_class']}`, `summary()` | `typing`, `src.{meta['mod_core']}` |
-| `tests/test_*.py` | Kiểm thử đơn vị tự động bao phủ Happy Path & 8 nhóm Edge Cases chuẩn ECC | `Test{meta['service_class']}`, `Test{meta['guard_class']}`, `Test{meta['analytics_class']}` | `unittest`, `src.*` |
-| `docs/CODEMAPS/INDEX.md` | Bản đồ kiến trúc trích xuất tự động từ AST làm nguồn sự thật duy nhất | Codemap Index Table | Sinh tự động bởi `RealExecutionRunner` |
-
-### 3.2 Trình Tự Xây Dựng 6 Bước Chuẩn ECC (6-Step Build Sequence)
-1. **Bước 1 — Types & Domain Invariants:** Định nghĩa `{meta['entity_name']}` kèm kiểm tra bất biến `INV-01`, `INV-02` tại `__post_init__`.
-2. **Bước 2 — Core Domain Logic:** Hiện thực hóa các phương thức nghiệp vụ `{meta['service_class']}`: `register()`, `get()`, `verify_integrity()`.
-3. **Bước 3 — Persistence & Concurrency Locks:** Thiết lập cấu trúc lưu trữ ACID, khóa chống ghi đè đồng thời (`version_id`).
-4. **Bước 4 — Service & Health APIs:** Kết nối bộ tổng hợp chỉ số `summary()` và chuẩn hóa phản hồi JSON.
-5. **Bước 5 — 8-Edge-Case TDD Suite:** Thực thi bộ test `unittest` kiểm tra biên rỗng, dữ liệu sai kiểu, sửa đổi trái phép.
-6. **Bước 6 — AST Codemap Generation:** Sinh tự động bản đồ kiến trúc `docs/CODEMAPS/INDEX.md`.
-
-### 3.3 Ma Trận Công Nghệ & Ước Lượng Tài Nguyên (Capacity Sizing)
-
-| Tầng Kiến Trúc | Công Nghệ | Phiên Bản | Ước Lượng Tài Nguyên (Sizing cho 10.000 giao dịch/ngày) |
-| :--- | :--- | :--- | :--- |
-| **Application Core** | Python (Type-annotated Dataclasses) | 3.12+ | 1–2 vCPU, 256MB RAM, p95 latency < 15ms |
-| **Persistence & Audit** | SQLite WAL / Structured Store | 3.45+ | Tăng trưởng ~120MB/năm, IOPS yêu cầu < 200 |
-| **Quality & DevSecOps** | Unittest + AST Security Scanner | Built-in | Thời gian chạy CI/QA < 2 giây/lần |
-
----
-
-## 4. Thiết Kế Cơ Sở Dữ Liệu, Chỉ Mục & Chống Race Condition (SQL DDL & Locks)
-
-```sql
-CREATE TABLE {meta['table_name']} (
-    {meta['field_primary']} VARCHAR(64) PRIMARY KEY,
-    {meta['field_name']} VARCHAR(255) NOT NULL CHECK (length(trim({meta['field_name']})) > 0),
-    payload_json TEXT NOT NULL DEFAULT '{{}}',
-    checksum CHAR(64) NOT NULL CHECK (length(checksum) = 64),
-    version_id INTEGER NOT NULL DEFAULT 1,
-    tenant_id VARCHAR(64) NOT NULL DEFAULT 'default_org',
-    status VARCHAR(32) NOT NULL DEFAULT 'ACTIVE',
-    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
-);
-
-CREATE TABLE {meta['audit_table']} (
-    event_id INTEGER PRIMARY KEY AUTOINCREMENT,
-    record_id VARCHAR(64) NOT NULL REFERENCES {meta['table_name']}({meta['field_primary']}),
-    actor VARCHAR(128) NOT NULL,
-    action VARCHAR(64) NOT NULL,
-    prev_hash CHAR(64) NOT NULL,
-    entry_hash CHAR(64) NOT NULL UNIQUE,
-    recorded_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
-);
-
--- Foreign Key & Hot-Query Covering Indexes (ECC Database-Reviewer Standard)
-CREATE INDEX idx_{meta['table_name']}_tenant_status ON {meta['table_name']}(tenant_id, status, created_at);
-CREATE INDEX idx_{meta['audit_table']}_fk ON {meta['audit_table']}(record_id, recorded_at);
-```
-
-- **Chiến lược Chống Race Condition & Lock Ordering (ECC DB Standard):**
-  1. **Optimistic Concurrency Control (`version_id`):** Mọi lệnh cập nhật bắt buộc kiểm tra `WHERE {meta['field_primary']} = :id AND version_id = :expected_ver` và tăng `version_id = version_id + 1` để triệt tiêu lỗi Lost Update khi 2 tiến trình ghi cùng lúc.
-  2. **Deterministic Lock Ordering:** Khi cập nhật nhiều bản ghi trong một giao dịch, luôn sắp xếp theo `ORDER BY {meta['field_primary']} ASC` để loại bỏ 100% nguy cơ Deadlock.
-  3. **Row-Level Isolation (`tenant_id`):** Mọi truy vấn nghiệp vụ đều gắn điều kiện cô lập theo `tenant_id`.
-- **Kịch bản Chuyển đổi & Nâng cấp Cơ sở dữ liệu (Database Migration & Rollback Plan):**
-  - **UP Migration (`migrations/001_up.sql`):** Thực thi trong khối giao dịch `BEGIN IMMEDIATE; ... COMMIT;`, sử dụng `CREATE TABLE IF NOT EXISTS` và `ALTER TABLE ... ADD COLUMN` có giá trị `DEFAULT` an toàn (Zero-Downtime Expand-Contract Pattern).
-  - **DOWN Rollback (`migrations/001_down.sql`):** Sao lưu tự động tệp `.db.bak` kèm kiểm tra `PRAGMA integrity_check;` trước khi áp dụng schema mới; tự động khôi phục tức thì nếu migration gặp lỗi.
-
----
-
-## 5. Đặc Tả Hợp Đồng API (REST Contracts) & Xử Lý Lỗi
-
-| Method | Endpoint | Mục đích Nghiệp vụ | Mã Phản Hồi Chuẩn |
-| :---: | :--- | :--- | :--- |
-| `POST` | `{meta['endpoint']}` | Đăng ký {meta['entity_desc']} mới & sinh SHA-256 checksum | `201 Created`, `400 Bad Request` |
-| `GET` | `{meta['endpoint']}/{{id}}` | Truy xuất thông tin bản ghi & xác minh tính toàn vẹn | `200 OK`, `404 Not Found` |
-| `GET` | `{meta['endpoint']}/health/summary` | Báo cáo chỉ số vận hành & sức khỏe phân hệ {project_name} | `200 OK` |
-
----
-
-## 6. Mô Hình Đe Dọa (STRIDE Threat Model) & Circuit Breaker
-- **Tampering (Sửa đổi dữ liệu):** Chống lại bằng phương thức `verify_integrity()` kiểm tra lại mã băm SHA-256 trên từng bản ghi.
-- **Injection (Tiêm mã độc):** Cấm tuyệt đối `eval/exec/shell=True`; kiểm tra tự động qua AST SAST.
-
-```mermaid
-stateDiagram-v2
-    [*] --> CLOSED
-    CLOSED --> OPEN: Lỗi lặp >= 3 lần liên tiếp
-    OPEN --> HALF_OPEN: Quản trị viên (Fox) Reset / Vá lỗi
-    HALF_OPEN --> CLOSED: 100% Unit Tests & SAST PASSED
-    HALF_OPEN --> OPEN: Phát hiện lỗi tái diễn
-```"""
-
 
 class PlannerAgent(AIAgent):
     def __init__(self):
@@ -779,40 +605,268 @@ class PlannerAgent(AIAgent):
             persona=(
                 "Bạn là Mike, Enterprise Scrum Master. "
                 "Bạn lập Ma trận Truy vết Yêu cầu Đầu-Cuối (RTM: ánh xạ 100% mã REQ từ PRD sang Kiến trúc và Task WBS) "
-                "và phân rã công việc thành các module Python độc lập, rõ ràng cho Đội ngũ Dev & QA."
+                "và phân rã công việc thành các module kỹ thuật độc lập theo đúng Tech Stack của dự án cho Đội ngũ Dev & QA."
             ),
             default_tier="reasoning"
         )
 
-    async def draft_tasks(self, prd_content: str, arch_content: str, project_name: str, idea: str = "") -> str:
-        prompt = f"""Dựa vào TOÀN BỘ PRD và TOÀN BỘ Kiến trúc Giải pháp của dự án '{project_name}':
+    @staticmethod
+    def _extract_planning_context(prd_content: str, arch_content: str, max_chars_each: int = 15000) -> Tuple[str, str]:
+        """Extracts the most critical parts of PRD and Architecture for planning to avoid payload bloat."""
+        clean_prd = (prd_content or "").strip()
+        if len(clean_prd) > max_chars_each:
+            m_req = re.search(r"(?m)^(#{2}\s+(?:4\.|PHẦN 4|Danh Mục Yêu Cầu)[\s\S]*?)(?=^#{2}\s+|\Z)", clean_prd)
+            m_us = re.search(r"(?m)^(#{2}\s+(?:2\.|PHẦN 2|Đặc Tả Persona)[\s\S]*?)(?=^#{2}\s+|\Z)", clean_prd)
+            m_ov = re.search(r"(?m)^(#{2}\s+(?:1\.|PHẦN 1|Tổng Quan)[\s\S]*?)(?=^#{2}\s+|\Z)", clean_prd)
+            extracted_parts = []
+            if m_req:
+                extracted_parts.append(m_req.group(1).strip())
+            if m_us:
+                extracted_parts.append(m_us.group(1).strip())
+            if m_ov and len("\n\n".join(extracted_parts)) < max_chars_each:
+                extracted_parts.append(m_ov.group(1).strip())
+            combined = "\n\n".join(extracted_parts)
+            if len(combined) > 500:
+                clean_prd = combined[:max_chars_each]
+            else:
+                clean_prd = clean_prd[:max_chars_each]
+
+        clean_arch = (arch_content or "").strip()
+        if len(clean_arch) > max_chars_each:
+            m_files = re.search(r"(?m)^(#{2}\s+(?:3\.|PHẦN 3|Bản Vẽ Triển Khai)[\s\S]*?)(?=^#{2}\s+|\Z)", clean_arch)
+            m_api = re.search(r"(?m)^(#{2}\s+(?:5\.|PHẦN 5|Đặc Tả Hợp Đồng API)[\s\S]*?)(?=^#{2}\s+|\Z)", clean_arch)
+            m_db = re.search(r"(?m)^(#{2}\s+(?:4\.|PHẦN 4|Thiết Kế Cơ Sở Dữ Liệu)[\s\S]*?)(?=^#{2}\s+|\Z)", clean_arch)
+            extracted_parts = []
+            if m_files:
+                extracted_parts.append(m_files.group(1).strip())
+            if m_api:
+                extracted_parts.append(m_api.group(1).strip())
+            if m_db and len("\n\n".join(extracted_parts)) < max_chars_each:
+                extracted_parts.append(m_db.group(1).strip())
+            combined = "\n\n".join(extracted_parts)
+            if len(combined) > 500:
+                clean_arch = combined[:max_chars_each]
+            else:
+                clean_arch = clean_arch[:max_chars_each]
+
+        return clean_prd, clean_arch
+
+    async def generate_single_section(
+        self,
+        section_spec: Dict[str, str],
+        project_name: str,
+        prd_content: str,
+        arch_content: str = "",
+        idea: str = "",
+        human_feedback: str = "",
+        tech_stack: str = "",
+        scale_tier: str = "",
+        wbs_context: str = ""
+    ) -> str:
+        stack_info = get_tech_stack_info(tech_stack) if tech_stack else {}
+        stack_note = (
+            f"\nTech Stack cố định của dự án: `{tech_stack}` — **{stack_info.get('name', tech_stack)}** "
+            f"(Language: `{stack_info.get('language')} {stack_info.get('version')}`, Layers: `{json.dumps(stack_info.get('layers', {}))}`, "
+            f"Test runner: `{stack_info.get('test_command', '')}`). BẮT BUỘC tuân thủ Tech Stack này."
+        ) if stack_info else ""
+
+        filtered_prd, filtered_arch = self._extract_planning_context(prd_content, arch_content, max_chars_each=12000)
+
+        wbs_ref = f"\n\n--- DANH MỤC WBS TASKS THAM CHIẾU ---\n{wbs_context[:8000]}" if wbs_context else ""
+        feedback_note = f"\n\nCHỈ ĐẠO TRỰC TIẾP TỪ CTO (FOX): {human_feedback}" if human_feedback else ""
+
+        sec_key = section_spec.get("key", "")
+        extra_rules = ""
+        if sec_key == "wbs_sprint":
+            extra_rules = (
+                "\nBẮT BUỘC: Trình bày bảng WBS cô đọng, súc tích; các ca kiểm thử biên (Edge Cases) tóm tắt theo vector kiểm thử cốt lõi (ví dụ: Null/Empty, Boundary, Invalid, Error Path), không giải thích lan man dài dòng vượt quá độ dài bảng.\n"
+                "Ngay cuối phần này, hãy đính kèm một khối JSON hợp lệ trong thẻ ```json ... ``` "
+                "chứa danh sách đầy đủ tất cả các task theo định dạng:\n"
+                "[\n"
+                "  {\n"
+                '    "task_id": "TSK-01",\n'
+                '    "title": "Tên task",\n'
+                '    "module_name": "ten_module_snake_case",\n'
+                '    "assignee": "Alex (Dev)",\n'
+                '    "priority": "P0",\n'
+                '    "points": 5,\n'
+                '    "description": "Mô tả cụ thể chức năng hoặc màn hình cần xây dựng",\n'
+                '    "acceptance_criteria": "Hành vi và kết quả có thể kiểm chứng theo PRD"\n'
+                "  }\n"
+                "]"
+            )
+
+        prompt = f"""Dự án Doanh nghiệp: {project_name}{stack_note}
+
+--- THÔNG TIN YÊU CẦU & ĐẶC TẢ PRD ---
+{idea}
+{filtered_prd}
+
+--- THÔNG TIN KIẾN TRÚC & HỢP ĐỒNG KỸ THUẬT ---
+{filtered_arch}{wbs_ref}{feedback_note}
+
+NHIỆM VỤ: Biên soạn chuyên sâu, đầy đủ và chi tiết RIÊNG PHẦN SAU của Tài liệu Giai đoạn 04 (Planning & WBS):
+Tiêu đề phần: `## {section_spec['title']}`
+Yêu cầu chi tiết: {section_spec['prompt']}{extra_rules}
+
+Bắt đầu ngay bằng dòng tiêu đề `## {section_spec['title']}` và trình bày bảng biểu chi tiết, cụ thể theo đúng yêu cầu."""
+
+        res = await planning_call(
+            {"wbs_sprint": "WBS", "rtm_matrix": "RTM", "uat_test_plan": "UAT"}.get(sec_key, "Phần Planning"),
+            lambda: self.execute_task(prompt, tier="reasoning", max_tokens=3500, timeout=600.0),
+            timeout=600.0,
+        )
+        if not res or len(res.strip()) < 120:
+            raise ValueError(f"AI không trả về nội dung đầy đủ cho phần '{section_spec.get('title')}'; vui lòng thử lại.")
+        if not res.lstrip().startswith("##"):
+            res = f"## {section_spec['title']}\n\n{res}"
+        return res
+
+    async def draft_tasks_modular(
+        self,
+        prd_content: str,
+        arch_content: str,
+        project_name: str,
+        idea: str = "",
+        tech_stack: str = "",
+        scale_tier: str = "",
+        on_progress: Optional[Any] = None,
+    ) -> str:
+        """Executes Stage 4 section-by-section to prevent AI timeouts on large monolithic prompts."""
+        specs = get_sections_for_stage(4)
+        specs_by_key = {s["key"]: s for s in specs}
+
+        wbs_spec = specs_by_key.get("wbs_sprint") or {
+            "key": "wbs_sprint",
+            "title": "2. Phân Rã Sprint Backlog (WBS), Phụ Thuộc & Chiến Lược Kiểm Thử 8 Biên (ECC TDD)",
+            "prompt": (
+                "Phân rã thành bảng WBS gồm 6 đến 8 task kỹ thuật trọng tâm cấp Enterprise bao phủ các tầng và module chính trong kiến trúc. "
+                "Mỗi task có `Task ID` (TSK-01..), `Mã REQ & INV Đáp Ứng`, `Tên Công Việc`, `Module Kỹ Thuật` (snake_case theo cấu trúc của Tech Stack), `Dependencies`, "
+                "`Risk Level (Low/Med/High)`, `Ưu Tiên`, `Points`, `Tiêu Chí Nghiệm Thu & Ca Kiểm Thử Biên Trọng Tâm (súc tích)`. "
+                "Đính kèm khối ```json ... ``` danh sách các task ở cuối."
+            )
+        }
+        rtm_spec = specs_by_key.get("rtm_matrix") or {
+            "key": "rtm_matrix",
+            "title": "1. Ma Trận Truy Vết Yêu Cầu Đầu Cuối (RTM Matrix)",
+            "prompt": (
+                "Lập bảng Requirements Traceability Matrix (RTM) đối chiếu 1-1 từ Mã REQ / INV -> User Story & AC "
+                "-> Thành phần Kiến trúc / Bảng DB / API -> Mã Task WBS -> Kịch bản Kiểm thử QA/UAT, đảm bảo độ bao phủ 100%."
+            )
+        }
+        uat_spec = specs_by_key.get("uat_test_plan") or {
+            "key": "uat_test_plan",
+            "title": "3. Kế Hoạch Kiểm Thử Tổng Thể & Kịch Bản Nghiệm Thu UAT (Master Test Plan & UAT)",
+            "prompt": (
+                "Xây dựng Kế hoạch Kiểm thử và Bảng Kịch bản Nghiệm thu UAT bao phủ đầy đủ các yêu cầu nghiệp vụ và luật bất biến. "
+                "Với các cột: `Mã UAT`, `REQ/INV Liên Kết`, `Tiền Điều Kiện`, `Các Bước Thao Tác`, `Dữ Liệu Kiểm Thử`, `Kết Quả Kỳ Vọng`."
+            )
+        }
+
+        # Step 1: Generate a compact backlog outline, then expand each feature group
+        # in its own call. The shared outline fixes task IDs before expansion.
+        if on_progress:
+            on_progress(1, "Mike đang lập khung WBS và chia nhóm chức năng (Chặng 1/3)...")
+        filtered_prd, _ = self._extract_planning_context(prd_content, "", max_chars_each=12000)
+        req_ids = list(dict.fromkeys(re.findall(r"\b(?:REQ|INV)-[A-Z0-9-]+\b", f"{idea}\n{filtered_prd}", re.I)))
+        req_groups = [req_ids[i:i + 4] for i in range(0, len(req_ids), 4)]
+        if not req_groups:
+            req_groups = [[]]
+        outline_prompt = (
+            f"Với dự án {project_name}, lập danh sách WBS task cho các yêu cầu sau: "
+            f"{', '.join(req_ids) if req_ids else 'các yêu cầu trong PRD'}. "
+            "Trả lời ngắn bằng JSON array, mỗi task gồm task_id dạng TSK-01, title, module_name, "
+            "requirements (mã REQ/INV), dependencies. Không viết RTM/UAT hay giải thích dài."
+        )
+        raw_outline = await planning_call(
+            "WBS — khung task",
+            lambda: self.execute_task(outline_prompt, tier="reasoning", max_tokens=1200, timeout=240.0),
+            timeout=240.0,
+        )
+        try:
+            outline_json = re.search(r"\[\s*\{[\s\S]*?\}\s*\]", raw_outline)
+            outline = json.loads(outline_json.group(0)) if outline_json else []
+        except (ValueError, AttributeError):
+            outline = []
+        if not isinstance(outline, list) or not outline:
+            # A malformed outline should fail clearly rather than publish an empty WBS.
+            raise ValueError("AI không tạo được khung task WBS hợp lệ; vui lòng thử lại.")
+
+        expanded_groups = []
+        for group_index, req_group in enumerate(req_groups, 1):
+            group_ids = set(req_group)
+            group_tasks = [t for t in outline if not group_ids or group_ids.intersection(t.get("requirements", []))]
+            if not group_tasks:
+                continue
+            group_spec = dict(wbs_spec)
+            group_spec["prompt"] += (
+                f"\nChỉ triển khai chi tiết nhóm {group_index}/{len(req_groups)}. "
+                f"Mã yêu cầu của nhóm: {', '.join(req_group) if req_group else 'các yêu cầu còn lại'}. "
+                f"Chỉ sinh các task IDs này, giữ nguyên ID và dependency: "
+                f"{json.dumps(group_tasks, ensure_ascii=False)}. Không thêm task ngoài danh sách."
+            )
+            expanded_groups.append(await self.generate_single_section(
+                group_spec, project_name, prd_content, arch_content,
+                idea=idea, tech_stack=tech_stack, scale_tier=scale_tier,
+            ))
+        wbs_text = "\n\n".join(expanded_groups)
+        if not wbs_text:
+            raise ValueError("AI không tạo được chi tiết WBS cho các nhóm yêu cầu.")
+
+        # Step 2: Generate RTM Matrix referencing the WBS tasks
+        if on_progress:
+            on_progress(2, "Mike đang lập Ma Trận Truy Vết Yêu Cầu RTM đối chiếu WBS (Chặng 2/3)...")
+        rtm_text = await self.generate_single_section(
+            rtm_spec, project_name, prd_content, arch_content,
+            idea=idea, tech_stack=tech_stack, scale_tier=scale_tier,
+            wbs_context=wbs_text
+        )
+
+        # Step 3: Generate UAT Test Plan referencing the WBS tasks
+        if on_progress:
+            on_progress(3, "Mike đang lập Kế Hoạch Kiểm Thử Tổng Thể & Kịch Bản Nghiệm Thu UAT (Chặng 3/3)...")
+        uat_text = await self.generate_single_section(
+            uat_spec, project_name, prd_content, arch_content,
+            idea=idea, tech_stack=tech_stack, scale_tier=scale_tier,
+            wbs_context=wbs_text
+        )
+
+        header = f"# MA TRẬN TRUY VẾT RTM, WBS ĐA SPRINT & KỊCH BẢN UAT (STAGE 04)\n*Biên soạn bởi Mike (Enterprise Scrum Master) • Dự án: {project_name}*"
+        return f"{header}\n\n{rtm_text}\n\n{wbs_text}\n\n{uat_text}"
+
+    async def draft_tasks(self, prd_content: str, arch_content: str, project_name: str, idea: str = "", tech_stack: str = "", scale_tier: str = "") -> str:
+        stack_info = get_tech_stack_info(tech_stack) if tech_stack else {}
+        stack_label = stack_info.get("name", tech_stack or "Clean Architecture")
+        stack_note = (
+            f"\nTech Stack cố định của dự án: `{tech_stack}` — **{stack_label}** "
+            f"(Extension: `{stack_info.get('extension', '')}`, Layers: `{json.dumps(stack_info.get('layers', {}))}`, "
+            f"Test runner: `{stack_info.get('test_command', '')}`). "
+            "BẮT BUỘC phân rã các module và tiêu chí kiểm thử khớp 100% với Tech Stack này!"
+        ) if stack_info else ""
+        prompt = f"""Dựa vào yêu cầu gốc, TOÀN BỘ PRD và TOÀN BỘ Kiến trúc Giải pháp của dự án '{project_name}':{stack_note}
+
+--- YÊU CẦU GỐC VÀ THÔNG TIN TRUY VẾT ---
+{idea}
 
 --- TÀI LIỆU PRD (STAGE 02) ---
-{prd_content[:12000]}
+{prd_content}
 
 --- TÀI LIỆU KIẾN TRÚC (STAGE 03) ---
-{arch_content[:12000]}
+{arch_content}
 
 Hãy biên soạn tài liệu **Quy hoạch Triển khai, Phân rã WBS & Kế hoạch Nghiệm thu UAT (Stage 04)** cấp Enterprise hoàn chỉnh bằng tiếng Việt gồm đúng 3 phần:
 
 `## 1. Ma Trận Truy Vết Yêu Cầu Đầu Cuối (RTM Matrix)`
-Lập bảng Markdown đối chiếu 1-1 ánh xạ 100% toàn bộ các mã yêu cầu `REQ-01`..`REQ-08` và các luật bất biến `INV-01`..`INV-05` trong PRD sang:
+Lập bảng Markdown ánh xạ các yêu cầu và luật bất biến thực sự có trong PRD sang kiến trúc, công việc và kiểm thử. Giữ nguyên mã và ý nghĩa từ tài liệu nguồn, không tự bịa yêu cầu hay đổi nội dung mã:
 | Mã REQ / INV | Tên Yêu Cầu & Luật Bất Biến (PRD) | User Story & AC | Thành Phần Kiến Trúc / Bảng DB / API (Stage 03) | Mã Task WBS | Kịch Bản Kiểm Thử QA / UAT |
 
 `## 2. Phân Rã Sprint Backlog (WBS), Phụ Thuộc & Chiến Lược Kiểm Thử 8 Biên (ECC TDD)`
-Lập bảng WBS gồm 6 đến 8 Task kỹ thuật cấp Enterprise (`TSK-01`..`TSK-07`/`TSK-08`) bao phủ toàn diện các tầng kiến trúc:
-  1. Tầng Lưu trữ Bền vững / Repository (Persistence & Concurrency Locks `version_id`)
-  2. Dịch vụ Nghiệp vụ Cốt lõi (Core Domain Service & Lifecycle Workflow)
-  3. Module An toàn Mật mã & Giám sát Kiểm toán (Cryptographic Security & Audit Hash Chain)
-  4. Bộ Kiểm tra Ràng buộc Bất biến (Business Invariants & Input Validator)
-  5. Tầng Điều khiển API & Hợp đồng REST (REST API Controller & Standard Error Taxonomy)
-  6. Phân tích Chỉ số Đo lường & Đo đạc Vận hành (Analytics Engine & Observability Telemetry)
-  7. Khả năng Chịu lỗi & Tự phục hồi (Fault Tolerance & Resilience Circuit Breaker)
-Với các cột: `Task ID`, `Mã REQ & INV Đáp Ứng`, `Tên Công Việc`, `Module Python` (snake_case), `Dependencies`, `Risk Level (Low/Med/High)`, `Ưu Tiên` (`P0`/`P1`), `Points`, `Tiêu Chí Nghiệm Thu & 8 Nhóm Edge Cases (ECC TDD)`.
+Lập bảng WBS với số task phù hợp để bao phủ các chức năng, màn hình, luồng người dùng và phụ thuộc thực tế trong yêu cầu gốc, PRD và kiến trúc. Phân rã trước hết theo từng chức năng hoặc màn hình có thể nghiệm thu độc lập, không gom toàn bộ thành vài task chung theo tầng kỹ thuật. Mỗi task phải nêu đầu ra cụ thể, mã yêu cầu liên quan, hành vi người dùng và tiêu chí nghiệm thu tương ứng; bao gồm giao diện và backend khi nguồn yêu cầu. Chỉ thêm task hạ tầng, an toàn hoặc quan sát khi chúng cần thiết theo tài liệu nguồn. Không áp đặt module, công nghệ, cơ sở dữ liệu hay tính năng không có trong nguồn. Nếu thiếu thông tin thì ghi rõ cần xác nhận.
+Với các cột: `Task ID`, `Mã REQ & INV Đáp Ứng`, `Tên Công Việc`, `Module Kỹ Thuật` (snake_case), `Dependencies`, `Risk Level (Low/Med/High)`, `Ưu Tiên` (`P0`/`P1`), `Points`, `Tiêu Chí Nghiệm Thu & 8 Nhóm Edge Cases (ECC TDD)`.
 
 `## 3. Kế Hoạch Kiểm Thử Tổng Thể & Kịch Bản Nghiệm Thu UAT (Master Test Plan & UAT)`
-1. Lập bảng Kịch bản Nghiệm thu Người dùng (`UAT-01`..`UAT-07`) bao phủ 100% các yêu cầu nghiệp vụ và bất biến với các cột: `Mã UAT`, `REQ/INV Liên Kết`, `Tiền Điều Kiện`, `Các Bước Thao Tác`, `Dữ Liệu Kiểm Thử`, `Kết Quả Kỳ Vọng`.
-2. Ngay cuối tài liệu, BẮT BUỘC đính kèm khối JSON hợp lệ trong thẻ ```json ... ``` chứa danh sách toàn bộ các task (từ 6 đến 8 task) theo mẫu:
+1. Lập bảng Kịch bản Nghiệm thu Người dùng bao phủ các yêu cầu nghiệp vụ với các cột: `Mã UAT`, `REQ/INV Liên Kết`, `Tiền Điều Kiện`, `Các Bước Thao Tác`, `Dữ Liệu Kiểm Thử`, `Kết Quả Kỳ Vọng`.
+2. Ngay cuối tài liệu, BẮT BUỘC đính kèm khối JSON hợp lệ trong thẻ ```json ... ``` chứa danh sách toàn bộ các task theo mẫu:
 [
   {{
     "task_id": "TSK-01",
@@ -821,31 +875,41 @@ Với các cột: `Task ID`, `Mã REQ & INV Đáp Ứng`, `Tên Công Việc`, `
     "assignee": "Alex (Dev)",
     "priority": "P0",
     "points": 5,
-    "description": "Mô tả chi tiết các class/method cần lập trình đáp ứng đúng REQ và Schema đã thiết kế",
-    "acceptance_criteria": "Các trường hợp kiểm thử unit test cần pass"
+    "description": "Mã yêu cầu nguồn và mô tả cụ thể chức năng, màn hình hoặc luồng cần xây dựng",
+    "acceptance_criteria": "Hành vi và kết quả có thể kiểm chứng theo tiêu chí nghiệm thu trong PRD"
   }}
 ]"""
-        res = await self.execute_task(prompt, tier="reasoning", max_tokens=4000)
+        res = await planning_call(
+            "Sinh tài liệu Planning",
+            lambda: self.execute_task(prompt, tier="reasoning", max_tokens=3600, timeout=600.0),
+            timeout=600.0,
+        )
         if not res or len(res) < 250:
-            return self._fallback_tasks(project_name, idea)
+            raise ValueError("AI không trả về WBS đầy đủ; vui lòng thử lại.")
         return res
 
-    async def revise_tasks(self, previous_tasks: str, critique_points: List[str], recommendations: List[str], human_feedback: str = "") -> str:
+    async def revise_tasks(self, previous_tasks: str, critique_points: List[str], recommendations: List[str], human_feedback: str = "", tech_stack: str = "") -> str:
         critique_text = "\n".join([f"- {c}" for c in critique_points])
         recs_text = "\n".join([f"- {r}" for r in recommendations])
+        stack_info = get_tech_stack_info(tech_stack) if tech_stack else {}
+        stack_note = f"\nTech Stack cố định của dự án: `{tech_stack}` ({stack_info.get('name', tech_stack)})." if stack_info else ""
         prompt = f"""Tài liệu RTM & Kế hoạch Sprint hiện tại:
-{previous_tasks[:12000]}
-
+{previous_tasks[:14000]}
+{stack_note}
 Điểm cần khắc phục:
 {critique_text}
 Khuyến nghị:
 {recs_text}
 {f"Ý kiến chỉ đạo từ Fox: {human_feedback}" if human_feedback else ""}
 
-Hãy cập nhật lại đầy đủ cả 2 phần (`## 1. Ma Trận Truy Vết Yêu Cầu Đầu Cuối (RTM Matrix)` và `## 2. Phân Rã Sprint Backlog (WBS) & Đặc Tả Module Kỹ Thuật`) và giữ nguyên khối ```json ... ``` danh sách các task ở cuối tài liệu."""
-        res = await self.execute_task(prompt, tier="reasoning", max_tokens=3600)
+Hãy cập nhật đầy đủ cả ba phần RTM, WBS và kế hoạch UAT, giữ đúng yêu cầu và công nghệ của tài liệu gốc. Cập nhật khối ```json ... ``` ở cuối để khớp với toàn bộ task trong bảng WBS."""
+        res = await planning_call(
+            "Hiệu chỉnh Planning",
+            lambda: self.execute_task(prompt, tier="reasoning", max_tokens=3600, timeout=600.0),
+            timeout=600.0,
+        )
         if not res or len(res) < 250:
-            return previous_tasks
+            raise ValueError("AI không trả về tài liệu đầy đủ; không thể lưu kết quả.")
         return res
 
     def extract_structured_tasks(self, wbs_content: str, project_name: str, idea: str = "") -> List[Dict[str, Any]]:
@@ -858,7 +922,12 @@ Hãy cập nhật lại đầy đủ cả 2 phần (`## 1. Ma Trận Truy Vết 
                     tasks = json.loads(m.group(1))
                     if isinstance(tasks, list) and len(tasks) > 0:
                         cleaned = []
-                        for idx, t in enumerate(tasks[:10], start=1):
+                        for idx, t in enumerate(tasks, start=1):
+                            if not isinstance(t, dict) or any(
+                                not isinstance(t.get(key), str) or not t[key].strip()
+                                for key in ("task_id", "title", "module_name", "description", "acceptance_criteria")
+                            ):
+                                raise ValueError("Task WBS thiếu nội dung bắt buộc.")
                             mod = re.sub(r"[^a-z0-9_]", "_", str(t.get("module_name", f"module_{idx}")).lower()).strip("_")
                             if not mod or mod[0].isdigit():
                                 mod = f"mod_{mod or idx}"
@@ -872,8 +941,8 @@ Hãy cập nhật lại đầy đủ cả 2 phần (`## 1. Ma Trận Truy Vết 
                                 "architectural_layer": t.get("architectural_layer") or ("domain" if idx == 4 else ("application" if idx in (2, 5) else "infrastructure")),
                                 "priority": t.get("priority", "P0" if idx <= 4 else "P1"),
                                 "points": int(t.get("points", 5)),
-                                "description": t.get("description", f"Triển khai module {mod} cho dự án {project_name}: {idea}"),
-                                "acceptance_criteria": t.get("acceptance_criteria", "Unit tests kiểm tra đầy đủ luồng chính và xử lý ngoại lệ."),
+                                "description": t["description"],
+                                "acceptance_criteria": t["acceptance_criteria"],
                                 "subsystem_id": t.get("subsystem_id") or sub_default,
                                 "epic_id": t.get("epic_id") or f"EPC-0{(idx % 3) + 1}",
                                 "status": "PENDING",
@@ -883,178 +952,7 @@ Hãy cập nhật lại đầy đủ cả 2 phần (`## 1. Ma Trận Truy Vết 
                 except Exception:
                     pass
 
-        return [
-            {
-                "task_id": "TSK-01",
-                "title": f"Persistence & Data Access Repository — {meta['table_name']}",
-                "module_name": meta["mod_repo"],
-                "assignee": "Alex (Dev)",
-                "priority": "P0",
-                "points": 8,
-                "description": f"Xây dựng tầng lưu trữ bền vững cho {meta['entity_name']} trên cơ sở dữ liệu SQLite WAL, hỗ trợ giao dịch ACID, phân trang, khóa lạc quan (Optimistic Concurrency Control với `version_id`), và lưu trữ chuỗi nhật ký kiểm toán `{meta['audit_table']}`.",
-                "acceptance_criteria": "Tạo bản ghi hợp lệ kèm chỉ mục O(1), ngăn chặn cập nhật xung đột version_id bằng ngoại lệ ConcurrencyError, pass 100% edge cases dữ liệu rỗng và khóa âm tính.",
-                "subsystem_id": f"sub_{meta['prefix']}_core",
-                "epic_id": "EPC-01",
-                "status": "PENDING"
-            },
-            {
-                "task_id": "TSK-02",
-                "title": f"{meta['service_class']} — {project_name}",
-                "module_name": meta["mod_core"],
-                "assignee": "Alex (Dev)",
-                "priority": "P0",
-                "points": 8,
-                "description": f"Xây dựng lớp dịch vụ cốt lõi xử lý {meta['entity_desc']} cho dự án '{project_name}': {idea}. Điều phối quy trình nghiệp vụ chính: đăng ký, cập nhật trạng thái, truy vấn $O(1)$, và tích hợp bảo vệ dữ liệu.",
-                "acceptance_criteria": "Tạo bản ghi hợp lệ thành công, từ chối dữ liệu rỗng/sai định dạng bằng ValueError, tính toán SHA-256 checksum chuẩn xác.",
-                "subsystem_id": f"sub_{meta['prefix']}_core",
-                "epic_id": "EPC-01",
-                "status": "PENDING"
-            },
-            {
-                "task_id": "TSK-03",
-                "title": f"{meta['guard_class']} — Cryptographic Security & Audit Hash Chain",
-                "module_name": meta["mod_sec"],
-                "assignee": "Alex (Dev)",
-                "priority": "P0",
-                "points": 8,
-                "description": f"Xây dựng module an ninh mật mã, tạo mã băm SHA-256 độ dài 64 ký tự, duy trì chuỗi kiểm toán bất biến append-only (`prev_hash` -> `entry_hash`), và phát hiện can thiệp giả mạo dữ liệu trong bộ nhớ.",
-                "acceptance_criteria": "Tạo và xác thực chữ ký/mã băm chính xác, phát hiện lập tức sự sửa đổi trái phép trong payload (trả về False), xác minh chuỗi audit chain hợp lệ.",
-                "subsystem_id": f"sub_{meta['prefix']}_security",
-                "epic_id": "EPC-02",
-                "status": "PENDING"
-            },
-            {
-                "task_id": "TSK-04",
-                "title": f"Business Invariants & Input Validation Guard — {meta['entity_name']}",
-                "module_name": meta["mod_val"],
-                "assignee": "Alex (Dev)",
-                "priority": "P0",
-                "points": 5,
-                "description": f"Xây dựng module kiểm tra tính hợp lệ dữ liệu và các luật bất biến nghiệp vụ (INV-01, INV-02) cho '{project_name}'. Chuẩn hóa chuỗi ký tự, cấm khoảng trắng rỗng, kiểm tra độ dài và làm sạch dữ liệu đầu vào chống injection.",
-                "acceptance_criteria": "Ném ValueError có thông điệp rõ ràng khi tên hoặc ID rỗng, lọc sạch các ký tự điều khiển nguy hiểm, pass 8 nhóm kiểm thử biên ECC TDD.",
-                "subsystem_id": f"sub_{meta['prefix']}_core",
-                "epic_id": "EPC-01",
-                "status": "PENDING"
-            },
-            {
-                "task_id": "TSK-05",
-                "title": f"REST API Endpoints & Contract Controller — {meta['endpoint']}",
-                "module_name": meta["mod_api"],
-                "assignee": "Alex (Dev)",
-                "priority": "P1",
-                "points": 5,
-                "description": f"Xây dựng bộ điều khiển giao tiếp REST API cho '{project_name}' với các điểm cuối: POST `{meta['endpoint']}`, GET `{meta['endpoint']}/<id>`, và GET `{meta['endpoint']}/health/summary`. Chuẩn hóa mã phản hồi HTTP và Error Taxonomy.",
-                "acceptance_criteria": "Trả về đúng định dạng JSON envelope (status, data, error), phản hồi HTTP 201 Created khi tạo mới, 400 khi payload sai định dạng, 404 khi không tìm thấy.",
-                "subsystem_id": f"sub_{meta['prefix']}_core",
-                "epic_id": "EPC-01",
-                "status": "PENDING"
-            },
-            {
-                "task_id": "TSK-06",
-                "title": f"{meta['analytics_class']} — Telemetry & Operational Metrics",
-                "module_name": meta["mod_stat"],
-                "assignee": "Alex (Dev)",
-                "priority": "P1",
-                "points": 5,
-                "description": f"Xây dựng bộ tổng hợp chỉ số vận hành, thống kê số lượng bản ghi, tính toán tỷ lệ toàn vẹn, độ trễ xử lý trung bình và báo cáo sức khỏe phân hệ cho '{project_name}'.",
-                "acceptance_criteria": "Tính toán chính xác các chỉ số tổng hợp, xử lý an toàn tuyệt đối khi danh sách rỗng (chống chia cho 0), trả về báo cáo trạng thái healthy.",
-                "subsystem_id": f"sub_{meta['prefix']}_telemetry",
-                "epic_id": "EPC-03",
-                "status": "PENDING"
-            },
-            {
-                "task_id": "TSK-07",
-                "title": f"Fault Tolerance & Resilience Circuit Breaker — {project_name}",
-                "module_name": meta["mod_res"],
-                "assignee": "Alex (Dev)",
-                "priority": "P1",
-                "points": 5,
-                "description": f"Triển khai bộ bảo vệ ngắt mạch Circuit Breaker theo máy trạng thái CLOSED -> OPEN -> HALF_OPEN -> CLOSED cho '{project_name}'. Ngắt mạch tự động sau >= 3 lần lỗi liên tiếp, thực thi cơ chế retry có giãn cách và fallback handler an toàn.",
-                "acceptance_criteria": "Ngắt mạch chính xác sang OPEN khi vượt ngưỡng 3 lỗi, kích hoạt fallback response, tự động khôi phục về CLOSED khi kiểm thử thử nghiệm thành công.",
-                "subsystem_id": f"sub_{meta['prefix']}_security",
-                "epic_id": "EPC-02",
-                "status": "PENDING"
-            }
-        ]
-
-    def _fallback_tasks(self, project_name: str, idea: str = "") -> str:
-        meta = synthesize_domain_metadata(project_name, idea)
-        default_tasks = self.extract_structured_tasks("", project_name, idea)
-        deps_map = {
-            1: "None (Root)",
-            2: "TSK-01, TSK-04",
-            3: "TSK-01, TSK-02",
-            4: "None (Root)",
-            5: "TSK-02, TSK-04",
-            6: "TSK-01, TSK-02",
-            7: "TSK-02, TSK-03"
-        }
-        risk_map = {
-            1: "High",
-            2: "High",
-            3: "High",
-            4: "Medium",
-            5: "Medium",
-            6: "Low",
-            7: "Medium"
-        }
-        req_map = {
-            1: "`REQ-01`, `REQ-03`, `REQ-06`, `INV-01`, `INV-03`",
-            2: "`REQ-01`, `REQ-02`, `REQ-03`, `INV-01`, `INV-02`",
-            3: "`REQ-02`, `REQ-03`, `INV-02`, `INV-03`",
-            4: "`REQ-01`, `REQ-08`, `INV-01`, `INV-02`",
-            5: "`REQ-01`, `REQ-04`, `REQ-05`, `INV-01`",
-            6: "`REQ-04`, `INV-04`",
-            7: "`REQ-07`, `INV-05`"
-        }
-        rows = "\n".join([
-            f"| **{t['task_id']}** | {req_map.get(idx, '`REQ-01`')} | {t['title']} | `{t['module_name']}.py` | `{deps_map.get(idx, 'TSK-01')}` | **{risk_map.get(idx, 'Low')}** | **{t['priority']}** | {t['points']} | {t['acceptance_criteria']} |"
-            for idx, t in enumerate(default_tasks, start=1)
-        ])
-        json_block = json.dumps(default_tasks, ensure_ascii=False, indent=2)
-        return f"""# QUY HOẠCH TRIỂN KHAI: MA TRẬN TRUY VẾT (RTM) & SPRINT BACKLOG (WBS)
-*Biên soạn bởi Mike (Enterprise Scrum Master) • Dự án: {project_name}*
-
----
-
-## 1. Ma Trận Truy Vết Yêu Cầu Đầu Cuối (RTM Matrix)
-
-| Mã REQ / INV | Tên Yêu Cầu & Luật Bất Biến (PRD) | User Story & AC | Thành Phần Kiến Trúc / Bảng DB / API | Mã Task WBS | Kịch Bản Kiểm Thử QA (Stage 06 & UAT) |
-| :--- | :--- | :--- | :--- | :---: | :--- |
-| **REQ-01 / INV-01** | Quản lý {meta['entity_name']} & Cấm ID/Name Rỗng | `US01` (AC1.1, AC1.2) | `{meta['service_class']}` / Bảng `{meta['table_name']}` / `{meta['endpoint']}` | **TSK-01, TSK-02, TSK-04** | `test_{meta['mod_core']}.py`, `test_{meta['mod_val']}.py` (Đăng ký, cấm rỗng & `ValueError`) |
-| **REQ-02 / INV-02** | Băm Mật mã SHA-256 & Tính Toàn Vẹn Bất Biến | `US02` (AC2.1) | `{meta['guard_class']}` / Bảng `{meta['audit_table']}` | **TSK-03** | `test_{meta['mod_sec']}.py` (Kiểm thử SHA-256 64-hex & phát hiện sửa đổi trái phép) |
-| **REQ-03 / INV-03** | Truy vấn Nhanh $O(1)$ & Chuỗi Audit Append-Only | `US01`, `US02` | `{meta['service_class']}.get()` / Index `idx_{meta['table_name']}_tenant_status` | **TSK-01, TSK-03** | `test_{meta['mod_repo']}.py`, `test_{meta['mod_sec']}.py` (Truy xuất $O(1)$ & chuỗi hash chain) |
-| **REQ-04 / INV-04** | Tổng hợp Chỉ số Vận hành & Chống Chia Cho 0 | `US02` (AC2.2) | `{meta['analytics_class']}` / `{meta['endpoint']}/health/summary` | **TSK-06** | `test_{meta['mod_stat']}.py` (Kiểm thử thống kê tập rỗng & zero division guard) |
-| **REQ-05** | Hợp đồng REST API & Phân Loại Mã Lỗi Chuẩn | `US01` (AC1.1) | API Controller / `{meta['endpoint']}` | **TSK-05** | `test_{meta['mod_api']}.py` (Phản hồi 200, 201, 400, 404, idempotency) |
-| **REQ-06** | Khóa Ghi Đồng Thời & Optimistic version_id | `US01` (AC1.1) | Tầng Repository & SQLite WAL Locking | **TSK-01** | `test_{meta['mod_repo']}.py` (Phát hiện tranh chấp Lost Update & lock ordering) |
-| **REQ-07 / INV-05** | Khả Năng Tự Phục Hồi & Circuit Breaker | `NFR-REL-01` | State Machine (`CLOSED` / `OPEN` / `HALF_OPEN`) | **TSK-07** | `test_{meta['mod_res']}.py` (Ngắt mạch tự động sau >= 3 lỗi & hồi phục) |
-| **REQ-08** | Làm Sạch Dữ Liệu Đầu Vào & Chống Tiêm Lệnh | `NFR-SEC-01` | Invariants Validator & AST SAST Guard | **TSK-04** | `test_{meta['mod_val']}.py` (Lọc control characters & kiểm tra injection) |
-
----
-
-## 2. Phân Rã Sprint Backlog (WBS), Phụ Thuộc & Chiến Lược Kiểm Thử 8 Biên (ECC TDD)
-
-| Task ID | Mã REQ/INV | Tên công việc | Module Python | Dependencies | Risk Level | Ưu tiên | Points | Tiêu chí hoàn thành & 8 Edge Cases (ECC TDD) |
-| :--- | :---: | :--- | :--- | :---: | :---: | :---: | :---: | :--- |
-{rows}
-
----
-
-## 3. Kế Hoạch Kiểm Thử Tổng Thể & Kịch Bản Nghiệm Thu UAT (Master Test Plan & UAT)
-
-| Mã UAT | REQ / INV Liên Kết | Tiền Điều Kiện (Pre-conditions) | Các Bước Thực Hiện (Test Steps) | Dữ Liệu Kiểm Thử (Test Data) | Kết Quả Nghiệm Thu Kỳ Vọng (Expected Result) |
-| :--- | :---: | :--- | :--- | :--- | :--- |
-| **UAT-01** | `REQ-01`, `INV-01` | Dịch vụ khởi tạo ở trạng thái sạch (`CLOSED`) | 1. Gửi bản ghi hợp lệ<br>2. Gửi bản ghi có `name=""` | `id="REC-01", name="{meta['sample_name']}"` và `name="   "` | Bản ghi 1 trả về `checksum` 64 ký tự; Bản ghi 2 bị chặn bởi `ValueError`. |
-| **UAT-02** | `REQ-02`, `INV-02` | Đã có bản ghi `REC-01` trong hệ thống | 1. Gọi `verify_integrity("REC-01")`<br>2. Thử can thiệp sửa `payload` trong bộ nhớ rồi gọi lại `verify_integrity` | `payload["amount"] = 999999` | Bước 1 trả về `True`; Bước 2 phát hiện ngay sự can thiệp và trả về `False`. |
-| **UAT-03** | `REQ-03`, `INV-03` | Chuỗi nhật ký kiểm toán đang hoạt động | Thực hiện liên tiếp 3 thao tác nghiệp vụ và chạy `verify_audit_chain` | 3 sự kiện liên tiếp | `valid = True`, `entries_checked >= 3`, toàn bộ `prev_hash` khớp tuyệt đối. |
-| **UAT-04** | `REQ-04`, `INV-04` | Hệ thống ở cả trạng thái rỗng (0 bản ghi) và có tải | Gọi `summary()` khi chưa có bản ghi và sau khi thêm 2 bản ghi | `0 records` & `2 records` | Không xảy ra lỗi chia cho 0; trả về đúng `total_records` và `healthy = True`. |
-| **UAT-05** | `REQ-05`, `REQ-01` | API Controller đã được khởi chạy | 1. Gửi POST `{meta['endpoint']}` với payload hợp lệ<br>2. Gửi GET `{meta['endpoint']}/REC-01`<br>3. Gửi GET `{meta['endpoint']}/NON_EXISTENT` | Payload JSON chuẩn và ID không tồn tại | Bước 1 nhận `201 Created`; Bước 2 nhận `200 OK` kèm dữ liệu; Bước 3 nhận `404 Not Found`. |
-| **UAT-06** | `REQ-06`, `INV-01` | Bản ghi đã được ghi nhận trong repository | 2 tiến trình đồng thời cố cập nhật cùng một bản ghi với `version_id = 1` | `expected_version = 1` | Tiến trình 1 thành công (version nâng lên 2); Tiến trình 2 nhận lỗi xung đột `ConcurrencyError`. |
-| **UAT-07** | `REQ-07`, `INV-05` | Circuit Breaker đang ở trạng thái `CLOSED` | Mô phỏng 3 lệnh liên tiếp gây ra lỗi mạng / timeout | 3 lệnh lỗi liên tục | Circuit Breaker tự ngắt mạch chuyển sang `OPEN`, từ chối lệnh thứ 4 với Fast-Fail Fallback. |
-
-```json
-{json_block}
-```"""
+        raise ValueError("WBS không chứa danh sách task JSON hợp lệ; không tạo task thay thế.")
 
 
 def extract_test_contract_symbols(test_code: str, module_name: str) -> List[str]:

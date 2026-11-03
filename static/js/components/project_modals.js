@@ -306,9 +306,10 @@ async function submitHumanRevision(btn) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ feedback })
     });
-    if (!res.ok) throw new Error("Lỗi sửa đổi: " + (await res.text()));
+    if (!res.ok) await throwStageResponseError(res);
     currentProject = await res.json();
     renderProject();
+    assertStageCompleted(currentProject, selectedPhase);
   });
 }
 
@@ -330,9 +331,10 @@ async function submitRegenSection(btn) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ feedback })
     });
-    if (!res.ok) throw new Error("Lỗi sinh lại: " + (await res.text()));
+    if (!res.ok) await throwStageResponseError(res);
     currentProject = await res.json();
     renderProject();
+    assertStageCompleted(currentProject, selectedPhase);
   });
 }
 
@@ -537,7 +539,7 @@ async function openEngineSettingsModal() {
               <i class="fa-solid fa-microchip" style="color:#8764b8;"></i> Cổng Kết Nối AI Engine (Kiến trúc AgentPersona)
             </h3>
             <div style="font-size:0.8rem; color:var(--text-secondary); margin-top:2px;">
-              Điều phối linh hoạt giữa Antigravity CLI (agy cục bộ), OpenAI-Compatible (Ollama, DeepSeek, OpenAI) và Claude CLI.
+              Điều phối linh hoạt giữa Antigravity CLI (agy cục bộ), Codex CLI, API OpenAI-compatible (Omni Router, Ollama, OpenAI) và Claude CLI.
             </div>
           </div>
           <button class="btn btn-secondary" onclick="document.getElementById('engineSettingsModal').style.display='none'">Đóng</button>
@@ -557,7 +559,7 @@ async function openEngineSettingsModal() {
               <input type="radio" name="engineChoice" value="openai_compat" onchange="toggleEngineFields('openai_compat')">
               <div>
                 <div style="font-weight:700; font-size:0.88rem;">🌐 OpenAI-Compatible API</div>
-                <div style="font-size:0.75rem; color:#0078d4;">Ollama (Offline), DeepSeek, OpenAI</div>
+                <div style="font-size:0.75rem; color:#0078d4;">Omni Router, Ollama, DeepSeek, OpenAI</div>
               </div>
             </label>
             <label style="display:flex; align-items:center; gap:10px; padding:12px; border:1px solid var(--border-subtle); border-radius:8px; cursor:pointer; background:#f9f9fb;">
@@ -567,13 +569,28 @@ async function openEngineSettingsModal() {
                 <div style="font-size:0.75rem; color:#d83b01;">Gọi qua binary claude -p</div>
               </div>
             </label>
+            <label style="display:flex; gap:10px; padding:12px; border:1px solid var(--border-subtle); border-radius:8px; cursor:pointer;">
+              <input type="radio" name="engineChoice" value="codex" onchange="toggleEngineFields('codex')">
+              <div><b>Codex CLI</b><div style="font-size:0.75rem;">Kết nối Codex đã cài và đăng nhập trên máy chạy AISDO</div></div>
+            </label>
           </div>
         </div>
 
+        <div id="panelCodex" style="display:none; flex-direction:column; gap:10px; padding:14px; border:1px solid var(--border-subtle); border-radius:8px;">
+          <label>Đường dẫn Codex CLI (để trống để tự tìm):</label>
+          <input id="cfgCodexBin" class="form-control" placeholder="codex hoặc đường dẫn tuyệt đối tới binary">
+          <label>Model (tùy chọn):</label>
+          <input id="cfgCodexModel" class="form-control" placeholder="Để trống để dùng mặc định của Codex CLI" list="cfgCodexModelOptions"><datalist id="cfgCodexModelOptions"></datalist>
+          <button type="button" class="btn btn-secondary" onclick="loadEngineModels('codex', this)">Tải danh sách model</button>
+          <select id="cfgCodexModelSelect" class="form-control" aria-label="Chọn model khả dụng" onchange="document.getElementById('cfgCodexModel').value=this.value"><option value="">Chọn model sau khi tải danh sách</option></select>
+          <div id="cfgCodexModelStatus" role="status" style="font-size:0.8rem;"></div>
+          <p>Chạy <code>codex login</code> trên máy chạy AISDO trước khi kiểm tra kết nối. Không nhập token CLI vào form này.</p>
+        </div>
+        <p style="font-size:0.8rem;">Dự án bật chế độ riêng tư chỉ dùng API trên loopback; muốn dùng Codex CLI hoặc API từ xa, cần tắt chế độ riêng tư của dự án.</p>
         <!-- Antigravity Settings Panel -->
         <div id="panelAntigravity" style="background:#f3f6f9; padding:14px; border-radius:8px; border:1px solid #d2dbe5; display:flex; flex-direction:column; gap:10px;">
           <div style="font-size:0.85rem; font-weight:700; color:#004b87;">
-            <i class="fa-solid fa-circle-check" style="color:#107c41;"></i> Antigravity CLI Driver (Đã phát hiện trên máy):
+            <i class="fa-solid fa-circle-check" style="color:#107c41;"></i> Antigravity CLI Driver:
           </div>
           <div class="form-group" style="margin-bottom:0;">
             <label style="font-size:0.8rem;">Đường Dẫn Binary <code>agy</code> (Để trống để tự động nhận diện):</label>
@@ -592,14 +609,15 @@ async function openEngineSettingsModal() {
               <i class="fa-solid fa-sliders"></i> Cấu Hình REST Endpoint (OpenAI API Format):
             </div>
             <div style="display:flex; gap:6px;">
-              <button type="button" class="btn btn-secondary" style="font-size:0.72rem; padding:3px 8px;" onclick="applyOaiPreset('ollama')">Nạp Ollama Local</button>
+              <button type="button" class="btn btn-secondary" style="font-size:0.72rem; padding:3px 8px;" onclick="applyOaiPreset('omni')">Omni Router</button>
+              <button type="button" class="btn btn-secondary" onclick="applyOaiPreset('ollama')">Nạp Ollama Local</button>
               <button type="button" class="btn btn-secondary" style="font-size:0.72rem; padding:3px 8px;" onclick="applyOaiPreset('deepseek')">Nạp DeepSeek</button>
               <button type="button" class="btn btn-secondary" style="font-size:0.72rem; padding:3px 8px;" onclick="applyOaiPreset('openai')">Nạp OpenAI</button>
             </div>
           </div>
 
           <div class="form-group" style="margin-bottom:0;">
-            <label style="font-size:0.8rem;">Base URL:</label>
+            <label style="font-size:0.8rem;">Base URL (gồm /v1, không thêm /chat/completions):</label>
             <input type="text" id="cfgOaiUrl" class="form-control" style="font-family:monospace; font-size:0.82rem;" placeholder="VD: http://localhost:11434/v1 hoặc https://api.openai.com/v1">
           </div>
           <div style="display:grid; grid-template-columns: 1fr 1fr; gap:10px;">
@@ -609,7 +627,10 @@ async function openEngineSettingsModal() {
             </div>
             <div class="form-group" style="margin-bottom:0;">
               <label style="font-size:0.8rem;">Model Name:</label>
-              <input type="text" id="cfgOaiModel" class="form-control" placeholder="VD: qwen2.5-coder:latest, deepseek-chat, gpt-4o-mini">
+              <input type="text" id="cfgOaiModel" class="form-control" placeholder="VD: qwen2.5-coder:latest, deepseek-chat, gpt-4o-mini" list="cfgOaiModelOptions"><datalist id="cfgOaiModelOptions"></datalist>
+          <button type="button" class="btn btn-secondary" onclick="loadEngineModels('openai_compat', this)">Tải danh sách model</button>
+          <select id="cfgOaiModelSelect" class="form-control" aria-label="Chọn model khả dụng" onchange="document.getElementById('cfgOaiModel').value=this.value"><option value="">Chọn model sau khi tải danh sách</option></select>
+          <div id="cfgOaiModelStatus" role="status" style="font-size:0.8rem;"></div>
             </div>
           </div>
         </div>
@@ -661,6 +682,8 @@ async function openEngineSettingsModal() {
     apiKeyInput.placeholder = oai.api_key_configured ? 'Đã cấu hình (để trống để giữ nguyên)' : 'API key (nếu cần)';
     document.getElementById('cfgOaiModel').value = oai.model || 'qwen2.5-coder:latest';
 
+    document.getElementById('cfgCodexBin').value = (cfg.codex && cfg.codex.binary_path) || '';
+    document.getElementById('cfgCodexModel').value = (cfg.codex && cfg.codex.model) || '';
     document.getElementById('cfgClaudeBin').value = (cfg.claude_code && cfg.claude_code.binary_path) || '';
   } catch (e) {
     console.error('Failed loading engine settings:', e);
@@ -670,13 +693,20 @@ async function openEngineSettingsModal() {
 }
 
 function toggleEngineFields(engine) {
+  document.getElementById('panelCodex').style.display = engine === 'codex' ? 'flex' : 'none';
   document.getElementById('panelAntigravity').style.display = (engine === 'antigravity') ? 'flex' : 'none';
   document.getElementById('panelOpenAi').style.display = (engine === 'openai_compat') ? 'flex' : 'none';
   document.getElementById('panelClaude').style.display = (engine === 'claude_code') ? 'flex' : 'none';
 }
 
 function applyOaiPreset(type) {
-  if (type === 'ollama') {
+  if (type === 'omni') {
+    document.getElementById('cfgOaiUrl').value = '';
+    document.getElementById('cfgOaiUrl').placeholder = 'Nhập Base URL của Omni Router, kết thúc bằng /v1';
+    document.getElementById('cfgOaiKey').value = '';
+    document.getElementById('cfgOaiModel').value = '';
+    document.getElementById('cfgOaiModel').placeholder = 'Model hoặc alias đã cấu hình trên Omni Router';
+  } else if (type === 'ollama') {
     document.getElementById('cfgOaiUrl').value = 'http://localhost:11434/v1';
     document.getElementById('cfgOaiKey').value = 'ollama';
     document.getElementById('cfgOaiModel').value = 'qwen2.5-coder:latest';
@@ -706,39 +736,80 @@ async function testCurrentEngineUI(btn) {
       const res = await fetch('/api/settings/engine/test', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ engine_kind })
+        body: JSON.stringify({ engine_kind, config: collectEngineSettings() })
       });
       const result = await res.json();
-      if (result.success) {
+      if (res.ok && result.success) {
         box.style.background = '#0d2818';
         box.style.color = '#4ade80';
         box.textContent = `✅ KẾT NỐI THÀNH CÔNG!\n• Engine: ${result.engine_used}\n• Độ trễ phản hồi: ${result.latency_ms} ms\n• Phản hồi từ AI:\n"${result.response}"`;
       } else {
         box.style.background = '#3b1111';
         box.style.color = '#f87171';
-        box.textContent = `❌ KẾT NỐI THẤT BẠI!\n• Engine: ${result.engine_used}\n• Lỗi: ${result.error || 'Không nhận được phản hồi'}`;
+        const reason = typeof result.detail === 'string' ? result.detail : result.error || 'Cấu hình không hợp lệ hoặc không nhận được phản hồi';
+        const message = `${result.error_code ? '[' + result.error_code + '] ' : ''}${reason}${result.action ? '\n' + result.action : ''}`;
+        box.textContent = `❌ KẾT NỐI THẤT BẠI!\n• Engine: ${result.engine_used || engine_kind}\n• Lỗi: ${message}`;
+        throw new Error(message);
       }
     } catch (err) {
       box.style.background = '#3b1111';
       box.style.color = '#f87171';
-      box.textContent = `❌ Lỗi thực thi mạng: ${err.message}`;
+      box.textContent = `❌ Kiểm tra kết nối thất bại: ${err.message}`;
+      throw err;
     }
   });
 }
 
-async function saveEngineSettingsUI(btn) {
-  const selected = document.querySelector('input[name="engineChoice"]:checked');
-  const active_engine = selected ? selected.value : 'antigravity';
+async function loadEngineModels(kind, btn) {
+  const field = kind === 'codex' ? 'cfgCodexModel' : 'cfgOaiModel';
+  const status = document.getElementById(field + 'Status');
+  btn.disabled = true;
+  status.textContent = 'Đang tải danh sách model từ kết nối…';
+  try {
+    const config = collectEngineSettings();
+    const response = await fetch('/api/settings/engine/models', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({engine_kind: kind, config})
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : 'Không tải được danh sách model.');
+    if (!Array.isArray(data.models) || !data.models.length) throw new Error('Không có model khả dụng.');
+    const input = document.getElementById(field);
+    const select = document.getElementById(field + 'Select');
+    const suggestions = document.getElementById(field + 'Options');
+    select.replaceChildren();
+    suggestions.replaceChildren();
+    const placeholder = document.createElement('option');
+    placeholder.value = ''; placeholder.textContent = 'Chọn model'; select.appendChild(placeholder);
+    for (const model of data.models) {
+      const option = document.createElement('option');
+      option.value = model; option.textContent = model;
+      select.appendChild(option);
+      suggestions.appendChild(option.cloneNode(true));
+    }
+    select.value = data.models.includes(input.value) ? input.value : '';
+    status.textContent = `Đã tải ${data.models.length} model. Chọn model rồi kiểm tra kết nối.`;
+  } catch (error) {
+    status.textContent = error.message;
+    document.getElementById(field + 'Select').replaceChildren();
+    document.getElementById(field + 'Options').replaceChildren();
+    showToast('Không tải được model', error.message, 'error');
+  } finally {
+    btn.disabled = false;
+  }
+}
 
-  const payload = {
-    active_engine,
-    antigravity_bin: document.getElementById('cfgAgyBin').value.trim(),
-    antigravity_model: document.getElementById('cfgAgyModel').value.trim(),
-    openai_base_url: document.getElementById('cfgOaiUrl').value.trim(),
-    openai_api_key: document.getElementById('cfgOaiKey').value.trim(),
-    openai_model: document.getElementById('cfgOaiModel').value.trim(),
-    claude_bin: document.getElementById('cfgClaudeBin').value.trim()
-  };
+function collectEngineSettings() {
+  const active_engine = document.querySelector('input[name="engineChoice"]:checked')?.value || 'antigravity';
+  const read = id => document.getElementById(id).value.trim();
+  if (active_engine === 'codex') return {active_engine, codex_bin: read('cfgCodexBin'), codex_model: read('cfgCodexModel')};
+  if (active_engine === 'openai_compat') return {active_engine, openai_base_url: read('cfgOaiUrl'), openai_api_key: read('cfgOaiKey'), openai_model: read('cfgOaiModel')};
+  if (active_engine === 'claude_code') return {active_engine, claude_bin: read('cfgClaudeBin')};
+  return {active_engine, antigravity_bin: read('cfgAgyBin'), antigravity_model: read('cfgAgyModel')};
+}
+
+async function saveEngineSettingsUI(btn) {
+  const payload = collectEngineSettings();
 
   await withLoading(btn, "Đang Lưu Cấu Hình...", async () => {
     const res = await fetch('/api/settings/engine', {

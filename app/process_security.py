@@ -3,6 +3,11 @@ import ctypes
 import errno
 import sys
 
+# Linux RLIMIT_NPROC counts all processes/threads for the real UID, including
+# desktop applications. 256 can prevent Rust/Node CLIs from starting at all.
+# Keep a finite ceiling while allowing ordinary CLI worker pools to initialize.
+MAX_ACCOUNT_PROCESSES = 4096
+
 
 def protect_process_credentials_from_ptrace() -> None:
     """Block same-UID Linux child processes from reading this process via /proc."""

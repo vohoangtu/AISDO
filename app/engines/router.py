@@ -14,6 +14,7 @@ from app.engines.codex_engine import CodexEngine
 from app.engines.orca_engine import OrcaEngine
 from app.engines.mock_engine import MockComputeEngine
 from app.privacy import project_privacy_mode_enabled
+from app.generation_errors import engine_failure
 
 CONFIG_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), "data", "engine_config.json")
 MAX_CONFIG_BYTES = 1_000_000
@@ -49,7 +50,7 @@ class EngineRouter:
             },
             "codex": {
                 "binary_path": "",
-                "model": "o3-mini"
+                "model": ""
             },
             "orca": {
                 "binary_path": ""
@@ -138,7 +139,7 @@ class EngineRouter:
         codex_cfg = self.config.get("codex", {})
         self.engines[EngineKind.CODEX] = CodexEngine(
             binary_path=codex_cfg.get("binary_path") or None,
-            default_model=codex_cfg.get("model") or "o3-mini"
+            default_model=codex_cfg.get("model") or None
         )
 
         # 5. Orca CLI Engine
@@ -298,13 +299,16 @@ class EngineRouter:
         output = await self.dispatch(test_input, preferred=kind)
         duration_ms = round((time.time() - start) * 1000, 1)
 
-        success = bool(output.stdout_content and not output.error)
+        success = bool(output.stdout_content.strip() and output.exit_code == 0 and not output.error)
+        failure = None if success else engine_failure(output)
         return {
             "success": success,
             "engine_used": output.engine_used,
             "model_used": output.model_used,
-            "response": output.stdout_content,
-            "error": output.error,
+            "response": output.stdout_content if success else "",
+            "error": None if success else failure.message,
+            "error_code": None if success else failure.code,
+            "action": None if success else failure.action,
             "latency_ms": duration_ms
         }
 

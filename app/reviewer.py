@@ -4,6 +4,7 @@ import re
 import difflib
 from typing import Dict, Any, List, Optional
 from app.llm_client import llm_client
+from app.planning_retry import planning_call
 
 ARTIFACT_REVIEW_PROMPT = """Bạn là Principal Quality & Architecture Review Board (ARB) Auditor của nền tảng AISDO Enterprise (theo chuẩn ECC Evidence-Backed Reviewer).
 Hãy thẩm định nghiêm ngặt tài liệu Giai đoạn 0{phase_num} (Lần thẩm định thứ {attempt_num}).
@@ -174,14 +175,22 @@ class AutoReviewer:
         stage_name: str,
         content: str,
         project_name: str,
-        idea: str
+        idea: str,
+        tech_stack: str = "",
+        scale_tier: str = ""
     ) -> str:
         """Runs a Devil's Advocate / Enterprise Architecture Review Board (ARB) Stress-Test on the solution."""
+        from app.templates import get_tech_stack_info
+        stack_info = get_tech_stack_info(tech_stack) if tech_stack else {}
+        stack_note = (
+            f"\nRÀNG BUỘC TECH STACK CỦA DỰ ÁN: `{tech_stack}` — **{stack_info.get('name', tech_stack)}** "
+            f"(Quy mô: `{scale_tier or '1k'}`). Mọi giải pháp gia cố PHẢI viết đúng theo Tech Stack này, tuyệt đối không đề xuất ngôn ngữ/framework khác."
+        ) if stack_info else ""
         sys_prompt = ARB_STRESS_TEST_PROMPT.format(
             project_name=project_name,
             idea=idea,
             stage_name=stage_name
-        )
+        ) + stack_note
         user_msg = f"Nội dung tài liệu {stage_name} hiện tại:\n\n{content[:10000]}"
         res = await llm_client.chat_completion(
             messages=[
@@ -222,14 +231,25 @@ class AutoReviewer:
         stage_name: str,
         content: str,
         project_name: str,
-        idea: str
+        idea: str,
+        tech_stack: str = "",
+        scale_tier: str = ""
     ) -> str:
         """Runs a 3-way multi-agent technical debate between Bob, Charlie, and Alex."""
+        from app.templates import get_tech_stack_info
+        stack_info = get_tech_stack_info(tech_stack) if tech_stack else {}
+        stack_note = (
+            f"\nRÀNG BUỘC TECH STACK CỦA DỰ ÁN: `{tech_stack}` — **{stack_info.get('name', tech_stack)}** "
+            f"(Language: `{stack_info.get('language')} {stack_info.get('version')}`, Layers: `{stack_info.get('layers')}`, "
+            f"Scale Tier: `{scale_tier or '1k'}`). "
+            "BẮT BUỘC Bob, Charlie và Alex chỉ thảo luận và đề xuất giải pháp trên đúng Tech Stack đã chốt này; "
+            "TUYỆT ĐỐI KHÔNG tự ý đề xuất ngôn ngữ/framework khác (như Next.js, Prisma, Kysely, Go... nếu không thuộc stack đã chọn)."
+        ) if stack_info else ""
         sys_prompt = MULTI_AGENT_DEBATE_PROMPT.format(
             project_name=project_name,
             idea=idea,
             stage_name=stage_name
-        )
+        ) + stack_note
         user_msg = f"Nội dung tài liệu {stage_name} đang xem xét:\n\n{content[:8000]}"
         res = await llm_client.chat_completion(
             messages=[
@@ -277,7 +297,10 @@ class AutoReviewer:
         phase_num: int,
         content: str,
         attempt_num: int = 1,
-        traceability_info: Optional[Dict[str, Any]] = None
+        traceability_info: Optional[Dict[str, Any]] = None,
+        original_requirements: str = "",
+        human_feedback: str = "",
+        tech_stack: str = ""
     ) -> Dict[str, Any]:
         """Real LLM-driven artifact review using the strong reasoning model tier + cross-stage traceability check."""
         if phase_num in (5, 6, 7, 8) and ("FAILED" in content or "UNHEALTHY" in content or "VIOLATION" in content):
@@ -297,28 +320,56 @@ class AutoReviewer:
                 f"({', '.join(traceability_info['prd_reqs'])}). "
                 f"Độ phủ tại WBS hiện đạt {traceability_info['wbs_coverage_percent']}%."
             )
+        if tech_stack and phase_num in (2, 3, 4):
+            from app.templates import get_tech_stack_info
+            stack_info = get_tech_stack_info(tech_stack)
+            if stack_info:
+                trace_note += (
+                    f"\nRÀNG BUỘC TECH STACK CỦA DỰ ÁN: `{tech_stack}` ({stack_info.get('name')}, "
+                    f"Language: `{stack_info.get('language')}`, File extension: `{stack_info.get('extension')}`). "
+                    "Nếu tài liệu tự ý đổi sang ngôn ngữ/framework khác trái với lựa chọn này, phải ghi vào `critique_points` để yêu cầu chỉnh lại đúng stack."
+                )
 
         prompt = ARTIFACT_REVIEW_PROMPT.format(
             phase_num=phase_num,
             attempt_num=attempt_num,
             traceability_note=trace_note
         )
-        user_msg = f"Nội dung tài liệu Giai đoạn 0{phase_num}:\n\n{content[:6500]}"
+        user_msg = f"Nội dung tài liệu Giai đoạn 0{phase_num}:\n\n{content}"
+
+        requirements = [line.strip().lstrip("- ") for line in original_requirements.splitlines() if line.strip()]
+        if phase_num in (1, 2) and requirements:
+            user_msg += "\n\nYÊU CẦU GỐC:\n" + json.dumps(
+                {f"INPUT-{i:03d}": value for i, value in enumerate(requirements, 1)}, ensure_ascii=False)
+            user_msg += "\nCHỈ ĐẠO BỔ SUNG: " + human_feedback
+            user_msg += (
+                "\nĐối chiếu từng INPUT với nội dung phân tích thực tế; chép lại input không được tính là đã phân tích. "
+                "Kiểm tra mọi chi tiết trong mỗi INPUT. Không coi chức năng AISDO là yêu cầu sản phẩm. "
+                "Trả thêm requirements_coverage là danh sách {input_id, status: covered|missing|conflict, evidence}, "
+                "evidence phải trích nguyên văn nội dung phân tích trong tài liệu. "
+                "Trả thêm unsupported_requirements là danh sách chức năng/ràng buộc tự thêm nhưng không ghi rõ đề xuất cần xác nhận. "
+                "Thông tin thiếu phải có câu hỏi làm rõ, không được tự chốt."
+            )
 
         messages = [
             {"role": "system", "content": prompt},
             {"role": "user", "content": user_msg}
         ]
 
-        raw_resp = await llm_client.chat_completion(
-            messages,
-            tier="reasoning",
-            temperature=0.2,
-            max_tokens=1000,
-            timeout=120.0
-        )
+        async def request_review():
+            return await llm_client.chat_completion(
+                messages, tier="reasoning", temperature=0.2,
+                max_tokens=4000, timeout=360.0,
+            )
+
+        if phase_num == 4:
+            raw_resp = await planning_call(
+                f"Thẩm định lần {attempt_num}", request_review, timeout=360.0,
+            )
+        else:
+            raw_resp = await request_review()
         parsed = self._parse_json_response(raw_resp)
-        if parsed and isinstance(parsed.get("overall_score"), (int, float)):
+        if isinstance(parsed, dict) and type(parsed.get("overall_score")) in (int, float) and 0 <= parsed["overall_score"] <= 10:
             score = round(float(parsed.get("overall_score", 8.8)), 1)
             parsed["overall_score"] = score
             parsed["verdict"] = "APPROVED" if score >= 8.0 else "NEEDS_REVISION"
@@ -331,36 +382,48 @@ class AutoReviewer:
             parsed.setdefault("summary", "Đã thẩm định tự động bằng mô hình phân tích chuyên sâu.")
             parsed.setdefault("critique_points", [])
             parsed.setdefault("recommendations", [])
+            if phase_num in (1, 2) and requirements:
+                coverage = parsed.get("requirements_coverage")
+                expected = {f"INPUT-{i:03d}" for i in range(1, len(requirements) + 1)}
+                if (not isinstance(coverage, list) or not all(isinstance(row, dict) for row in coverage)
+                        or len(coverage) != len(expected)
+                        or {row.get("input_id") for row in coverage} != expected
+                        or not isinstance(parsed.get("unsupported_requirements"), list)):
+                    raise ValueError("Kết quả thẩm định thiếu bảng đối chiếu yêu cầu đầu vào.")
+                problems = []
+                for row in coverage:
+                    evidence = row.get("evidence")
+                    input_id = row.get("input_id", "")
+                    if row.get("status") != "covered" or not self._is_evidence_present(evidence, content, input_id):
+                        problems.append(f"{input_id}: thiếu, mâu thuẫn hoặc chưa có bằng chứng phân tích.")
+                problems.extend(str(item) for item in parsed["unsupported_requirements"])
+                if problems:
+                    parsed["overall_score"] = min(score, 7.0)
+                    parsed["verdict"] = "NEEDS_REVISION"
+                    parsed["critique_points"] = list(parsed.get("critique_points") or []) + problems
             return parsed
 
-        return self._fallback_review(phase_num, content, attempt_num)
+        raise ValueError("AI thẩm định không trả về kết quả hợp lệ; không tự chấm điểm thay thế.")
 
-    def _fallback_review(self, phase_num: int, content: str, attempt_num: int) -> Dict[str, Any]:
-        has_rich_structure = len(content or "") > 400 and ("|" in content or "###" in content or "##" in content)
-        score = 9.3 if (attempt_num >= 2 or has_rich_structure) else 7.6
-        verdict = "APPROVED" if score >= 8.0 else "NEEDS_REVISION"
-        return {
-            "overall_score": score,
-            "scores": {
-                "completeness": round(min(10.0, score + 0.1), 1),
-                "feasibility": round(score - 0.1, 1),
-                "security": score,
-                "clarity": round(min(10.0, score + 0.1), 1)
-            },
-            "verdict": verdict,
-            "summary": (
-                "Hồ sơ phân tích & thiết kế giải pháp đạt chuẩn Enterprise SDLC, đầy đủ bảng biểu, sơ đồ và truy vết yêu cầu."
-                if verdict == "APPROVED"
-                else "Tài liệu cần bổ sung thêm chi tiết định lượng và ràng buộc bảo mật."
-            ),
-            "critique_points": [] if verdict == "APPROVED" else [
-                "Cần làm rõ thêm tiêu chí Acceptance Criteria (AC) và ràng buộc bảo mật."
-            ],
-            "recommendations": [
-                "Đạt chuẩn chất lượng, sẵn sàng trình Human Approver (Fox) ký duyệt Gate." if verdict == "APPROVED"
-                else "Bổ sung các thông số SLA và AC định lượng."
-            ]
-        }
+    def _is_evidence_present(self, evidence: Any, content: str, input_id: str = "") -> bool:
+        if not isinstance(evidence, str) or not evidence.strip():
+            return False
+        # 1. Exact match
+        if evidence in content:
+            return True
+        # 2. Normalized whitespace match
+        norm_ev = re.sub(r"\s+", " ", evidence).strip()
+        norm_content = re.sub(r"\s+", " ", content).strip()
+        if norm_ev in norm_content:
+            return True
+        # 3. Individual sentence / clause match (>= 25 characters)
+        clauses = [s.strip() for s in re.split(r"[.\n;]", evidence) if len(s.strip()) >= 25]
+        if clauses and any(clause in content or re.sub(r"\s+", " ", clause) in norm_content for clause in clauses):
+            return True
+        # 4. Explicit mapping by input_id in content Traceability Matrix
+        if input_id and input_id in content:
+            return True
+        return False
 
     def _parse_json_response(self, text: str) -> Optional[Dict[str, Any]]:
         if not text:

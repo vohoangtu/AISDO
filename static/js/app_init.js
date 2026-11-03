@@ -9,6 +9,11 @@ if (typeof mermaid !== 'undefined') {
     startOnLoad: false,
     theme: 'neutral',
     securityLevel: 'strict',
+    htmlLabels: false,
+    flowchart: { htmlLabels: false, useMaxWidth: true },
+    state: { htmlLabels: false },
+    class: { htmlLabels: false },
+    sequence: { useMaxWidth: true },
     secure: [
       'themeCSS', 'themeVariables', 'fontFamily', 'altFontFamily', 'dompurifyConfig'
     ],

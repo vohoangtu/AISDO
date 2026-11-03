@@ -26,6 +26,7 @@ from app.async_work import run_blocking_operation
 protect_process_credentials_from_ptrace()
 
 from app.storage import project_storage
+from app.generation_errors import GenerationError
 from app.orchestrator import orchestrator, activity_tracker, GateAuthenticationError
 from app.live_stream import live_stream
 from app.real_runner import (
@@ -452,7 +453,7 @@ class CreateProjectRequest(BaseModel):
     name: str = Field(min_length=1, max_length=128)
     idea: str = Field(min_length=1, max_length=20000)
     project_type: str = Field(default="enterprise", max_length=64)
-    privacy_mode: bool = True
+    privacy_mode: bool = False
     existing_repo_path: Optional[str] = Field(default="", max_length=4096)
     in_place_repo: bool = False
     tech_stack: str = Field(default="php-laravel13", max_length=128)
@@ -503,6 +504,11 @@ class ReviseStageRequest(BaseModel):
 class DirectEditStageRequest(BaseModel):
     content: str = Field(max_length=1_000_000)
     commit_note: Optional[str] = Field(default="Chỉnh sửa trực tiếp (Fox)", max_length=512)
+
+
+class IntakeClarificationPayload(BaseModel):
+    answers: Dict[str, str] = Field(default_factory=dict)
+    auto_rerun: bool = True
 
 
 class ChangeRequestPayload(BaseModel):
@@ -572,6 +578,7 @@ class EngineConfigPayload(BaseModel):
 
 
 class EngineTestPayload(BaseModel):
+    config: Optional[EngineConfigPayload] = None
     engine_kind: Optional[Literal["antigravity", "openai_compat", "claude_code", "codex", "orca", "mock"]] = None
 
 
@@ -636,15 +643,13 @@ async def get_engine_settings():
     return engine_router.get_status()
 
 
-@app.post("/api/settings/engine")
-async def update_engine_settings(payload: EngineConfigPayload):
-    from app.engines.router import engine_router
+def build_engine_config(payload: EngineConfigPayload, current_config: Dict[str, Any], *, require_model: bool = True):
     new_cfg = {}
     if payload.active_engine:
         new_cfg["active_engine"] = payload.active_engine
     
     if payload.antigravity_model is not None or payload.antigravity_bin is not None:
-        agy = engine_router.config.get("antigravity", {}).copy()
+        agy = current_config.get("antigravity", {}).copy()
         if payload.antigravity_model is not None:
             agy["model"] = payload.antigravity_model
         if payload.antigravity_bin is not None:
@@ -652,7 +657,7 @@ async def update_engine_settings(payload: EngineConfigPayload):
         new_cfg["antigravity"] = agy
 
     if payload.openai_base_url is not None or payload.openai_api_key is not None or payload.openai_model is not None:
-        oai = engine_router.config.get("openai_compat", {}).copy()
+        oai = current_config.get("openai_compat", {}).copy()
         if payload.openai_base_url is not None:
             oai["base_url"] = payload.openai_base_url
         if payload.openai_api_key is not None and payload.openai_api_key.strip():
@@ -662,12 +667,12 @@ async def update_engine_settings(payload: EngineConfigPayload):
         new_cfg["openai_compat"] = oai
 
     if payload.claude_bin is not None:
-        cl = engine_router.config.get("claude_code", {}).copy()
+        cl = current_config.get("claude_code", {}).copy()
         cl["binary_path"] = payload.claude_bin
         new_cfg["claude_code"] = cl
 
     if payload.codex_bin is not None or payload.codex_model is not None:
-        cdx = engine_router.config.get("codex", {}).copy()
+        cdx = current_config.get("codex", {}).copy()
         if payload.codex_bin is not None:
             cdx["binary_path"] = payload.codex_bin
         if payload.codex_model is not None:
@@ -675,10 +680,24 @@ async def update_engine_settings(payload: EngineConfigPayload):
         new_cfg["codex"] = cdx
 
     if payload.orca_bin is not None:
-        orc = engine_router.config.get("orca", {}).copy()
+        orc = current_config.get("orca", {}).copy()
         orc["binary_path"] = payload.orca_bin
         new_cfg["orca"] = orc
 
+    if "openai_compat" in new_cfg:
+        from app.engines.openai_compat_engine import OpenAiCompatibleEngine
+        error = OpenAiCompatibleEngine._validate_endpoint(new_cfg["openai_compat"].get("base_url", ""))
+        if error:
+            raise HTTPException(status_code=422, detail=error)
+        if require_model and not new_cfg["openai_compat"].get("model", "").strip():
+            raise HTTPException(status_code=422, detail="Cần nhập model API.")
+    return new_cfg
+
+
+@app.post("/api/settings/engine")
+async def update_engine_settings(payload: EngineConfigPayload):
+    from app.engines.router import engine_router
+    new_cfg = build_engine_config(payload, engine_router.config)
     engine_router.save_config(new_cfg)
     return {"status": "ok", "settings": engine_router.get_status()}
 
@@ -687,7 +706,34 @@ async def update_engine_settings(payload: EngineConfigPayload):
 async def test_engine_settings(payload: Optional[EngineTestPayload] = None):
     from app.engines.router import engine_router
     kind = payload.engine_kind if payload else None
+    if payload and payload.config:
+        import copy
+        from app.engines.router import EngineRouter
+        # Build an isolated in-memory router; connection tests never persist drafts.
+        draft = object.__new__(EngineRouter)
+        draft.config = copy.deepcopy(engine_router.config)
+        draft.config.update(build_engine_config(payload.config, draft.config))
+        draft.engines = {}
+        draft._init_engines()
+        return await draft.test_connection(kind or draft.config.get("active_engine"))
     return await engine_router.test_connection(kind)
+
+
+@app.post("/api/settings/engine/models")
+async def list_engine_models(payload: EngineTestPayload):
+    import copy
+    from app.engines.router import engine_router
+    from app.engine_models import discover_models
+    config = copy.deepcopy(engine_router.config)
+    if payload.config:
+        config.update(build_engine_config(payload.config, config, require_model=False))
+    kind = payload.engine_kind or config.get("active_engine")
+    try:
+        return await discover_models(kind, config)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    except Exception:
+        raise HTTPException(status_code=503, detail="Không tải được danh sách model. Kiểm tra kết nối, đăng nhập và cấu hình engine.") from None
 
 
 @app.get("/api/projects")
@@ -1063,10 +1109,35 @@ async def get_stage_diff(project_id: str, stage_id: int, from_ver: str = "", to_
         raise HTTPException(status_code=400, detail=str(e))
 
 
+@app.get("/api/projects/{project_id}/intake/clarifications")
+async def get_intake_clarifications(project_id: str):
+    from app.intake_service import get_project_clarifications
+    try:
+        return get_project_clarifications(project_id)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.post("/api/projects/{project_id}/intake/clarifications")
+async def submit_intake_clarifications(project_id: str, payload: IntakeClarificationPayload):
+    from app.intake_service import reexecute_intake, save_project_clarifications
+    try:
+        if payload.auto_rerun:
+            return await reexecute_intake(project_id, payload.answers)
+        else:
+            return save_project_clarifications(project_id, payload.answers)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
 @app.post("/api/projects/{project_id}/stages/{stage_id}/run")
 async def run_stage(project_id: str, stage_id: int):
     try:
         return await orchestrator.run_stage(project_id, stage_id)
+    except GenerationError as e:
+        raise HTTPException(status_code=503, detail=e.as_dict())
+    except ValueError as e:
+        raise HTTPException(status_code=409, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -1075,6 +1146,8 @@ async def run_stage(project_id: str, stage_id: int):
 async def generate_baseline_docs(project_id: str):
     try:
         return await orchestrator.generate_baseline_docs(project_id)
+    except GenerationError as e:
+        raise HTTPException(status_code=503, detail=e.as_dict())
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -1084,6 +1157,8 @@ async def generate_baseline_docs(project_id: str):
 async def revise_stage(project_id: str, stage_id: int, req: ReviseStageRequest):
     try:
         return await orchestrator.revise_stage_with_feedback(project_id, stage_id, req.feedback)
+    except GenerationError as e:
+        raise HTTPException(status_code=503, detail=e.as_dict())
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
 
@@ -1093,6 +1168,8 @@ async def revise_stage(project_id: str, stage_id: int, req: ReviseStageRequest):
 async def regenerate_section(project_id: str, stage_id: int, section_key: str, req: ReviseStageRequest):
     try:
         return await orchestrator.regenerate_single_section(project_id, stage_id, section_key, req.feedback)
+    except GenerationError as e:
+        raise HTTPException(status_code=503, detail=e.as_dict())
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
 

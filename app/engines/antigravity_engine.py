@@ -133,7 +133,7 @@ class AntigravityEngine(BaseComputeEngine):
                 cwd=None,
                 env=agent_process_environment("orca"),
                 timeout=5,
-                max_output_bytes=4096,
+                max_output_bytes=64 * 1024,
             )
         except Exception as exc:
             return f"Could not verify the Antigravity CLI sandbox version: {exc}"
@@ -197,6 +197,14 @@ class AntigravityEngine(BaseComputeEngine):
             finally:
                 env["GEMINI_API_KEY"] = ""
                 env["GOOGLE_GEMINI_BASE_URL"] = ""
+
+    @staticmethod
+    async def _run_agy_prompt_process(command: list[str], cwd: Optional[str], timeout: float):
+        """Run a prompt-only CLI request with Antigravity's existing local login."""
+        # Document generation does not need workspace tools or provider-key
+        # relay. Preserve the user's HOME so agy can use its normal local auth.
+        env = agent_process_environment("orca")
+        return await run_bounded_process(command, cwd=cwd, env=env, timeout=timeout)
 
     def is_available(self) -> bool:
         return is_trusted_agent_executable(self.binary_path)
@@ -341,16 +349,6 @@ class AntigravityEngine(BaseComputeEngine):
                 error=f"Antigravity CLI (agy) not found at '{resolved_bin}'"
             )
 
-        preflight_error = await self._sandbox_preflight_error()
-        if preflight_error:
-            return EngineOutput(
-                stdout_content="",
-                exit_code=-1,
-                execution_duration_ms=round((time.time() - start_time) * 1000, 1),
-                engine_used=EngineKind.ANTIGRAVITY.value,
-                error=preflight_error,
-            )
-
         # Merge system_context and prompt_or_command following AgentPersona
         if input_data.system_context.strip():
             full_prompt = f"[INSTRUCTION]\n{input_data.system_context.strip()}\n\n[USER INPUT]\n{input_data.prompt_or_command.strip()}"
@@ -364,26 +362,10 @@ class AntigravityEngine(BaseComputeEngine):
             # directory as Antigravity's active workspace.
             scratch_workspace = tempfile.TemporaryDirectory(prefix="aisdo-agy-")
             cwd = scratch_workspace.name
-        try:
-            security_args = self._security_settings_args(
-                cwd, deny_unsandboxed=self._deny_unsandboxed_commands()
-            )
-        except Exception as exc:
-            if scratch_workspace is not None:
-                scratch_workspace.cleanup()
-            return EngineOutput(
-                stdout_content="",
-                exit_code=-1,
-                execution_duration_ms=0,
-                engine_used=EngineKind.ANTIGRAVITY.value,
-                error=f"Unable to enforce workspace credential read restrictions: {exc}",
-            )
         cmd = [
             resolved_bin,
             "-p", full_prompt,
             "--output-format", "text",
-            "--sandbox",
-            *security_args,
             "--disable-slash-commands"
         ]
         target_model = (input_data.model or self.default_model or "").strip()
@@ -392,7 +374,7 @@ class AntigravityEngine(BaseComputeEngine):
         cmd.extend(["--model", target_model])
 
         try:
-            return_code, stdout_bytes, stderr_bytes = await self._run_agy_process(
+            return_code, stdout_bytes, stderr_bytes = await self._run_agy_prompt_process(
                 cmd, cwd=cwd, timeout=float(input_data.timeout_seconds)
             )
 

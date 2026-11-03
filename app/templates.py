@@ -58,14 +58,14 @@ STAGE_SECTIONS: Dict[int, List[Dict[str, str]]] = {
             "title": "1. Tổng Quan, Tầm Nhìn & Mục Tiêu Định Lượng (OKRs/KPIs)",
             "prompt": (
                 "Trình bày 1.1 Bối cảnh chiến lược, 1.2 Tầm nhìn sản phẩm (Product Vision), "
-                "1.3 Bảng 4 Mục tiêu cốt lõi định lượng (Goal ID, Chỉ số đo lường KPI, Mức cơ sở hiện tại, Mục tiêu cam kết)."
+                "1.3 Bảng mục tiêu theo input, chỉ tiêu chưa có nguồn ghi Đề xuất — cần xác nhận; không ép số lượng. Các cột (Goal ID, Chỉ số đo lường KPI, Mức cơ sở hiện tại, Mục tiêu cam kết)."
             )
         },
         {
             "key": "user_stories",
             "title": "2. Đặc Tả Persona, User Stories BDD & Luồng Trạng Thái Màn Hình (UI/UX Flow)",
             "prompt": (
-                "Đặc tả chân dung người dùng (Personas), ít nhất 4 User Stories trọng tâm (US01–US04) chuẩn BDD (Given - When - Then + AC định lượng), "
+                "Đặc tả chân dung người dùng (Personas), các User Stories bao phủ đầy đủ yêu cầu gốc, đánh số theo số lượng thực tế chuẩn BDD (Given - When - Then + AC định lượng), "
                 "kèm Bảng Đặc tả Luồng Màn hình / Giao diện (Screen/View ID, Mục đích, Các trạng thái bắt buộc: Loading / Empty / Error / Success) để liên kết chặt từ UX xuống API."
             )
         },
@@ -82,9 +82,9 @@ STAGE_SECTIONS: Dict[int, List[Dict[str, str]]] = {
             "title": "4. Danh Mục Yêu Cầu (WHEN-THEN REQs) & Luật Bất Biến (Domain Invariants)",
             "prompt": (
                 "Theo chuẩn ECC Spec-Miner, lập 2 bảng Markdown: "
-                "(1) Bảng Functional Requirements (`REQ-01`..`REQ-08`) với các cột: `Mã REQ`, `Ưu Tiên (P0/P1)`, `Thực Thể (Entities)`, "
+                "(1) Bảng Functional Requirements (đánh số REQ theo yêu cầu thực tế) với các cột: `Mã REQ`, `Ưu Tiên (P0/P1)`, `Thực Thể (Entities)`, "
                 "`Hành Vi Kích Hoạt (WHEN -> THEN)`, `Cơ Chế Cưỡng Chế (Enforced By: DB/Service/API)`, `Triggers / Depends On`; "
-                "(2) Bảng Luật Bất Biến Nghiệp Vụ (`INV-01`..`INV-05` — Domain Invariants luôn phải đúng trong mọi trạng thái) với các cột: "
+                "(2) Bảng Luật Bất Biến Nghiệp Vụ (đánh số INV theo luật nghiệp vụ thực tế, không tự thêm để đủ số lượng) với các cột: "
                 "`Mã INV`, `Quy Tắc Bất Biến`, `Tầng Cưỡng Chế`, `Hành Động Khi Vi Phạm`."
             )
         },
@@ -92,8 +92,8 @@ STAGE_SECTIONS: Dict[int, List[Dict[str, str]]] = {
             "key": "nfr_security",
             "title": "5. Yêu Cầu Phi Chức Năng (NFR), SLA & An Toàn Dữ Liệu",
             "prompt": (
-                "Lập bảng NFR định lượng (`NFR-PERF`, `NFR-SEC`, `NFR-REL`, `NFR-AUD`, `NFR-MAINT`) kèm ngưỡng cam kết SLA cụ thể "
-                "(độ trễ p95, throughput, RPO/RTO, mã hóa, cô lập sandbox) và phương pháp kiểm thử nghiệm thu."
+                "Lập bảng NFR định lượng (`NFR-PERF`, `NFR-SEC`, `NFR-REL`, `NFR-AUD`, `NFR-MAINT`) kèm ngưỡng SLA có nguồn từ input hoặc ghi rõ Đề xuất — cần xác nhận "
+                "(chỉ áp dụng các tiêu chí phù hợp sản phẩm) và phương pháp kiểm thử nghiệm thu."
             )
         },
         {
@@ -165,7 +165,7 @@ STAGE_SECTIONS: Dict[int, List[Dict[str, str]]] = {
             "key": "rtm_matrix",
             "title": "1. Ma Trận Truy Vết Yêu Cầu Đầu Cuối (RTM Matrix)",
             "prompt": (
-                "Lập bảng **Requirements Traceability Matrix (RTM)** đối chiếu 1-1 từ `Mã REQ (Stage 2: REQ-01..REQ-08)` và `Mã INV (INV-01..INV-05)` -> `User Story & AC` "
+                "Lập bảng **Requirements Traceability Matrix (RTM)** đối chiếu 1-1 từ `Mã REQ (Stage 2)` và `Mã INV` -> `User Story & AC` "
                 "-> `Thành phần Kiến trúc / Bảng DB / API (Stage 3)` -> `Mã Task WBS (TSK-01..TSK-07)` -> `Kịch bản Kiểm thử QA (Stage 6: UAT-01..UAT-07)`, "
                 "đảm bảo độ bao phủ 100% yêu cầu không bỏ sót."
             )
@@ -176,7 +176,7 @@ STAGE_SECTIONS: Dict[int, List[Dict[str, str]]] = {
             "prompt": (
                 "Theo chuẩn ECC Planner & TDD-Guide, phân rã thành bảng WBS gồm 6–8 Task kỹ thuật cấp Enterprise (`TSK-01`..`TSK-07`) "
                 "bao phủ toàn diện các tầng kiến trúc (Persistence Repository, Core Domain Service, Cryptographic Security & Audit, Business Invariants Validator, REST API Controller, Analytics Telemetry, Resilience Circuit Breaker). "
-                "Mỗi task có `Module Python` (snake_case), `Dependencies`, `Risk Level (Low/Med/High)`, `Priority`, `Story Points`, `Tiêu chí hoàn thành & 8 Nhóm Edge Cases (Null, Empty, Invalid Type, Boundary, Error Path, Race Condition, Large Data, Unicode)` "
+                "Mỗi task có `Module Kỹ Thuật` (snake_case, theo cấu trúc source code của Tech Stack), `Dependencies`, `Risk Level (Low/Med/High)`, `Priority`, `Story Points`, `Tiêu chí hoàn thành & Ca kiểm thử biên trọng tâm (súc tích, tập trung vào ca biên rủi ro cao nhất)` "
                 "và đính kèm khối ```json ... ``` danh sách các task ở cuối."
             )
         },

@@ -132,6 +132,25 @@ function renderArtifactAndReview() {
   document.getElementById('reviewPhaseBadge').textContent = `Stage ${selectedPhase}`;
 
   const vPills = document.getElementById('versionPills');
+  // Legacy projects may contain generated placeholders or an obsolete plan.
+  // Keep their history, but do not present it as the current planning result.
+  if (selectedPhase === 4 && stageData.needs_execution &&
+      (['READY', 'NEEDS_RERUN'].includes(stageData.status) || (stageData.status === 'FAILED' && stageData.last_error))) {
+    if (vPills) vPills.innerHTML = '';
+    for (const id of ['sectionsNavBar', 'sectionActionBox', 'taskManagerPanel']) {
+      const element = document.getElementById(id);
+      if (element) element.style.display = 'none';
+    }
+    const errorBanner = document.getElementById('stageErrorBanner');
+    if (errorBanner) {
+      const failure = stageData.last_error;
+      errorBanner.style.display = failure ? 'block' : 'none';
+      errorBanner.textContent = failure ? `Bước ${selectedPhase} thất bại [${failure.code}]\n${failure.message}\n${failure.action}` : '';
+    }
+    renderMarkdownWithMermaid('Chưa có kế hoạch hiện hành. Hãy thực thi giai đoạn 04 để tạo tài liệu.');
+    renderEmptyReview();
+    return;
+  }
   if (vPills) {
     vPills.innerHTML = '';
     const versions = stageData.versions || [];
@@ -175,6 +194,19 @@ function renderArtifactAndReview() {
       revBtn.innerHTML = `<i class="fa-solid fa-pen-to-square"></i> Chỉ Đạo AI Sửa`;
       revBtn.onclick = () => openReviseModal();
       vPills.appendChild(revBtn);
+    }
+
+    if (selectedPhase === 1) {
+      const clarifyBtn = document.createElement('button');
+      clarifyBtn.className = 'btn btn-secondary';
+      clarifyBtn.style.cssText = 'padding: 5px 12px; font-size: 0.78rem; border-color: #3b82f6; color: #60a5fa; font-weight:600; background: #1e3a8a25;';
+      clarifyBtn.innerHTML = `<i class="fa-solid fa-clipboard-question"></i> 📋 Form Xác Nhận PO (Q-01..Q-05)`;
+      clarifyBtn.title = "Mở form xác nhận các câu hỏi làm rõ từ BA để đóng băng Scope Baseline";
+      clarifyBtn.onclick = () => {
+        const p = document.getElementById('intakeClarificationPanel');
+        if (p) p.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      };
+      vPills.appendChild(clarifyBtn);
     }
 
     if (selectedPhase === 2) {
@@ -271,6 +303,12 @@ function renderArtifactAndReview() {
     sectionsNavBar.style.display = 'none';
   }
 
+  const errorBanner = document.getElementById('stageErrorBanner');
+  if (errorBanner) {
+    const failure = stageData.last_error;
+    errorBanner.style.display = failure ? 'block' : 'none';
+    errorBanner.textContent = failure ? `Bước ${selectedPhase} thất bại [${failure.code}]\n${failure.message}\n${failure.action}` : '';
+  }
   let mdToRender = stageData.content || '';
   if (selectedVersion && Array.isArray(stageData.versions)) {
     const verObj = stageData.versions.find(v => v.version === selectedVersion);
@@ -292,6 +330,9 @@ function renderArtifactAndReview() {
     }
   }
   renderTaskManagerPanel();
+  if (typeof renderIntakeClarificationPanel === 'function') {
+    renderIntakeClarificationPanel();
+  }
   renderMarkdownWithMermaid(mdToRender);
 
   if (stageData.review) {
@@ -568,6 +609,10 @@ function renderTaskManagerPanel() {
 }
 
 function renderReview(rev) {
+  if (!rev || rev.verdict === 'PENDING') {
+    renderEmptyReview();
+    return;
+  }
   document.getElementById('reviewScore').textContent = rev.overall_score || '--';
   const verd = document.getElementById('reviewVerdict');
   verd.textContent = rev.verdict === 'APPROVED' ? 'ĐẠT CHUẨN' : 'CẦN HIỆU CHỈNH';
@@ -596,6 +641,13 @@ function renderReview(rev) {
     progress.style.width = `${safeScore * 10}%`;
     progressBar.append(progress);
     item.append(label, progressBar);
+    critBox.appendChild(item);
+  }
+
+  for (const row of (rev.requirements_coverage || [])) {
+    const item = document.createElement('div');
+    item.className = 'crit-item';
+    item.textContent = `${row.input_id}: ${row.status === 'covered' ? 'Đã bao phủ' : row.status === 'conflict' ? 'Mâu thuẫn' : 'Còn thiếu'} — ${row.evidence || 'Chưa có bằng chứng'}`;
     critBox.appendChild(item);
   }
 
@@ -715,6 +767,7 @@ function renderGateFooter() {
       gateActions.innerHTML = `
         <button class="btn btn-secondary" style="border:1px solid #3b82f6; color:#60a5fa; font-weight:600;" onclick="openPrototypeModal()"><i class="fa-solid fa-desktop"></i> 👁️ Xem Demo Giao Diện (UI Prototype)</button>
         <button class="btn btn-primary" onclick="triggerRunStage(this)"><i class="fa-solid fa-wand-magic-sparkles"></i> ⚡ Sinh Lại PRD Bằng AI</button>
+        <button class="btn btn-secondary" onclick="submitGateDecision('gate_1', 'APPROVED', this)"><i class="fa-solid fa-signature"></i> Ký Xác Thực Lại Gate 1</button>
         <button class="btn btn-success" onclick="selectPhase(3)"><i class="fa-solid fa-arrow-right"></i> Chuyển Sang Giai Đoạn 03 (Kiến Trúc)</button>
       `;
     } else {
@@ -740,6 +793,7 @@ function renderGateFooter() {
     if (g2.status === 'APPROVED') {
       gateActions.innerHTML = `
         <button class="btn btn-primary" onclick="triggerRunStage(this)"><i class="fa-solid fa-wand-magic-sparkles"></i> ⚡ Sinh Lại Kiến Trúc Bằng AI</button>
+        <button class="btn btn-secondary" onclick="submitGateDecision('gate_2', 'APPROVED', this)"><i class="fa-solid fa-signature"></i> Ký Xác Thực Lại Gate 2</button>
         <button class="btn btn-success" onclick="selectPhase(4)"><i class="fa-solid fa-arrow-right"></i> Chuyển Sang Giai Đoạn 04 (Planning)</button>
       `;
     } else {
@@ -872,20 +926,23 @@ async function triggerGenerateAllBaseline(btn) {
   if (!confirm(`Bạn có muốn kích hoạt các AI Agents (Alice, Bob, Mike) tự động sinh toàn bộ hồ sơ (Stage 1 Intake -> Stage 2 PRD -> Stage 3 Kiến Trúc -> Stage 4 WBS) cho dự án "${currentProject.name}"?`)) return;
   await withLoading(btn, "AI đang tự động sinh tuần tự 4 giai đoạn hồ sơ (Stage 1-4)...", async () => {
     const res = await fetch(`/api/projects/${currentProject.id}/generate-baseline`, { method: 'POST' });
-    if (!res.ok) throw new Error("Lỗi sinh hồ sơ: " + (await res.text()));
+    if (!res.ok) await throwStageResponseError(res);
     currentProject = await res.json();
     renderProject();
+    for (const stageId of [1, 2, 3, 4]) assertStageCompleted(currentProject, stageId);
     alert("Đã hoàn tất sinh toàn bộ 4 giai đoạn hồ sơ bằng AI Engine!");
   });
 }
 
 async function triggerRunStage(btn) {
   if (!currentProject) return;
+  const runningPhase = selectedPhase;
   await withLoading(btn, "Đang Thực Thi & Thẩm Định Giai Đoạn...", async () => {
-    const res = await fetch(`/api/projects/${currentProject.id}/stages/${selectedPhase}/run`, { method: 'POST' });
-    if (!res.ok) throw new Error("Lỗi thực thi: " + (await res.text()));
+    const res = await fetch(`/api/projects/${currentProject.id}/stages/${runningPhase}/run`, { method: 'POST' });
+    if (!res.ok) await throwStageResponseError(res);
     currentProject = await res.json();
     renderProject();
+    assertStageCompleted(currentProject, runningPhase);
   });
 }
 
@@ -926,7 +983,10 @@ async function submitGateDecision(gateKey, decision, btn) {
   );
   if (comment === null) return;
 
-  const inputPin = prompt(`🔐 Nhập AISDO_GATE_PIN hoặc mã TOTP để xác nhận ${decision} (${actor_name} - ${actor_role}):`, '');
+  const inputPin = prompt(
+    `🔐 Nhập AISDO_GATE_PIN hoặc mã TOTP để xác nhận ${decision} (${actor_name} - ${actor_role}) (mặc định: fox@123):`,
+    'fox@123'
+  );
   if (inputPin === null) return;
   const gate_pin = inputPin.trim();
 

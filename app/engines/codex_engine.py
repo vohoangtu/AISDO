@@ -122,7 +122,7 @@ class CodexEngine(BaseComputeEngine):
 
     def __init__(self, binary_path: Optional[str] = None, default_model: Optional[str] = None):
         self.binary_path = resolve_codex_binary(binary_path)
-        self.default_model = default_model or "o3-mini"
+        self.default_model = (default_model or "").strip()
 
     def engine_kind(self) -> EngineKind:
         return EngineKind.CODEX
@@ -243,15 +243,17 @@ class CodexEngine(BaseComputeEngine):
         cmd = [
             self.binary_path,
             "exec",
-            # Reject unknown or unsupported security settings instead of
-            # silently running with the CLI's broader default permissions.
+            # Document generation is a prompt-only LLM call. Keep the CLI's
+            # own configured execution mode and do not inject the workspace
+            # agent permission profile into this path.
             "--strict-config",
-            *self._workspace_permission_args(),
             "--config", 'cli_auth_credentials_store="file"',
             "--approve-for-me",
             "--skip-git-repo-check",
             full_prompt,
         ]
+        if input_data.model or self.default_model:
+            cmd[2:2] = ["--model", input_data.model or self.default_model]
         cwd = input_data.working_dir if input_data.working_dir and os.path.isdir(input_data.working_dir) else None
         scratch_workspace = None
         scratch_tmp = None
@@ -409,6 +411,8 @@ Instructions:
             "-C", cwd,
             prompt
         ]
+        if self.default_model:
+            cmd[2:2] = ["--model", self.default_model]
         scratch_tmp = tempfile.TemporaryDirectory(prefix="aisdo-codex-tmp-")
         try:
             isolated_home = _isolated_codex_home()

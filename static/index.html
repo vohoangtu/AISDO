@@ -275,12 +275,18 @@
             </div>
           </div>
 
+          <!-- Interactive Intake Clarification & PO Confirmation Panel (Stage 01) -->
+          <div id="intakeClarificationPanel" style="display: none; margin-bottom: 20px;">
+            <!-- Dynamically rendered by renderIntakeClarificationPanel() -->
+          </div>
+
           <!-- Interactive Multi-Sprint WBS & Task Manager Panel (Stages 04, 05, 06) -->
           <div id="taskManagerPanel" style="display: none;">
             <!-- Dynamically rendered by renderTaskManagerPanel() -->
           </div>
 
           <!-- Markdown Spec / Code Body -->
+          <div id="stageErrorBanner" role="alert" style="display:none; padding:16px; margin:12px 0; border:1px solid #dc2626; border-radius:8px; color:#b91c1c; white-space:pre-line;"></div>
           <div class="markdown-body" id="markdownContent">
             <!-- Markdown Rendered Here -->
           </div>
@@ -416,7 +422,7 @@
         <label for="npStrictMode" style="margin: 0; cursor: pointer;"><b>Strict Production Mode:</b> Báo lỗi thật <code>FAILED</code> nếu LLM/Test lỗi (cấm sinh code mẫu fallback)</label>
       </div>
       <div class="form-group" style="display: flex; flex-direction: row; align-items: center; gap: 8px;">
-        <input type="checkbox" id="npPrivacy" checked style="width: 18px; height: 18px;">
+        <input type="checkbox" id="npPrivacy" style="width: 18px; height: 18px;">
         <label for="npPrivacy" style="margin: 0; cursor: pointer;">Chỉ gửi prompt tới dịch vụ LLM trên loopback; tắt agent CLI bên ngoài. Local gateway có thể tự chuyển tiếp dữ liệu theo cấu hình riêng.</label>
       </div>
       <div style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 10px;">
@@ -476,6 +482,7 @@
   <script src="/static/js/components/tmux_modal.js"></script>
   <script src="/static/js/components/prototype_modal.js"></script>
   <script src="/static/js/components/workspace_modal.js"></script>
+  <script src="/static/js/components/intake_modal.js"></script>
   <script src="/static/js/app_init.js"></script>
 
   <!-- SaaS UI Helpers: Sidebar Toggle & Scorecard Collapse -->

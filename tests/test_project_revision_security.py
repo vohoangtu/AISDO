@@ -111,6 +111,44 @@ class ProjectRevisionSecurityTests(unittest.TestCase):
         self.assertEqual(approved["workflow"]["current_stage"], 3)
         self.assertTrue(self.storage.verify_gate_approval("live", approved, "gate_1"))
 
+    def test_reapproval_of_invalid_past_gate_requires_pin_and_preserves_workflow(self):
+        from app.orchestrator import SDCOrchestrator
+
+        project = self.approved_snapshot()
+        project["workflow"]["current_stage"] = 4
+        project["workflow"]["gates"]["gate_1"]["name"] = "Gate 1"
+        project["stages"]["2"]["content"] = "changed since approval"
+        self.storage.save_project(project)
+        orchestrator = SDCOrchestrator()
+        with patch.dict(os.environ, {"AISDO_GATE_PIN": "test-pin"}), \
+             patch("app.orchestrator.project_storage", self.storage), \
+             patch.object(orchestrator, "_ensure_workspace_binding"), \
+             patch("app.orchestrator.send_desktop_notification"), \
+             patch("app.orchestrator.real_runner.sync_project_docs_to_workspace"):
+            with self.assertRaises(PermissionError):
+                asyncio.run(orchestrator.approve_gate("live", "gate_1", gate_pin="wrong"))
+            approved = asyncio.run(orchestrator.approve_gate("live", "gate_1", gate_pin="test-pin"))
+        self.assertEqual(approved["workflow"]["current_stage"], 4)
+        self.assertTrue(self.storage.verify_gate_approval("live", approved, "gate_1"))
+
+    def test_reapproval_of_valid_past_gate_preserves_workflow(self):
+        from app.orchestrator import SDCOrchestrator
+
+        project = self.approved_snapshot()
+        project["workflow"]["current_stage"] = 4
+        project["workflow"]["gates"]["gate_1"]["name"] = "Gate 1"
+        self.storage.save_project(project)
+        self.assertTrue(self.storage.verify_gate_approval("live", self.storage.get_project("live"), "gate_1"))
+        orchestrator = SDCOrchestrator()
+        with patch.dict(os.environ, {"AISDO_GATE_PIN": "test-pin"}), \
+             patch("app.orchestrator.project_storage", self.storage), \
+             patch.object(orchestrator, "_ensure_workspace_binding"), \
+             patch("app.orchestrator.send_desktop_notification"), \
+             patch("app.orchestrator.real_runner.sync_project_docs_to_workspace"):
+            approved = asyncio.run(orchestrator.approve_gate("live", "gate_1", gate_pin="test-pin"))
+        self.assertEqual(approved["workflow"]["current_stage"], 4)
+        self.assertTrue(self.storage.verify_gate_approval("live", approved, "gate_1"))
+
     def test_save_cannot_commit_audit_events_from_another_snapshot(self):
         first, second = [self.storage.get_project("live") for _ in range(2)]
         self.storage.append_audit_event(first, {"action": "FIRST", "details": "aborted change"})

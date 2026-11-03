@@ -208,3 +208,12 @@ AISDO đã tích hợp kiến trúc **Compute Engine Router** đa tầng lấy c
   - Human-in-the-loop Gate Patterns & HMAC-SHA256 Signatures
   - Audit Chain Hashing Implementation
   - AI Agent Task & Document Templates
+
+### Kết nối Codex CLI và Omni Router
+
+Trong **Cổng AI Engine**:
+
+- **Codex CLI:** nhập đường dẫn binary hoặc để trống để tự tìm. Chạy `codex login` trên máy chạy AISDO trước. Model có thể để trống hoặc nhập tên model được tài khoản hỗ trợ. AISDO dùng `codex exec` với đăng nhập CLI đã lưu ([tài liệu OpenAI](https://learn.chatgpt.com/docs/non-interactive-mode)).
+- **OpenAI-Compatible API / Omni Router:** nhập Base URL gồm `/v1`, API key và model/alias có trên router. Không thêm `/chat/completions` vào Base URL. API từ xa dùng HTTPS; API loopback có thể dùng HTTP. Để trống ô key khi chỉnh sửa để giữ key đã lưu.
+- **Kiểm tra kết nối** dùng thông tin đang nhập và không lưu thay đổi. Nhấn **Lưu & Áp Dụng** để sử dụng cấu hình mới. Kết nối lỗi được báo thất bại, không tự chuyển provider.
+- Dự án bật chế độ riêng tư chỉ gọi endpoint OpenAI-compatible trên loopback. Muốn dùng CLI hoặc API từ xa cần tắt chế độ này cho dự án.

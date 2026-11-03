@@ -1,5 +1,6 @@
 import unittest
 import os
+import uuid
 from fastapi.testclient import TestClient
 from app.main import app
 from app.storage import project_storage
@@ -8,8 +9,13 @@ from app.totp import generate_totp_secret, get_totp_token, verify_totp
 
 class TestDebateAndTOTP(unittest.TestCase):
     def setUp(self):
-        self.client = TestClient(app)
-        self.pid = "test_debate_proj"
+        self.client = TestClient(app, base_url="http://localhost:8900")
+        self.client.headers.update({"origin": "http://localhost:8900"})
+        res = self.client.post("/api/auth/login", json={"token": "fox@123"})
+        self.cookie = res.cookies.get("aisdo_session", "")
+        self.client.cookies.set("aisdo_session", self.cookie)
+
+        self.pid = f"test_deb_{uuid.uuid4().hex[:8]}"
         p = {
             "id": self.pid,
             "name": "Debate & 2FA Test Project",
@@ -37,6 +43,12 @@ class TestDebateAndTOTP(unittest.TestCase):
             "audit_log": []
         }
         project_storage.save_project(p)
+
+    def tearDown(self):
+        try:
+            self.client.delete(f"/api/projects/{self.pid}")
+        except Exception:
+            pass
 
     def test_totp_generation_and_verification(self):
         secret = generate_totp_secret()

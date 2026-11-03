@@ -11,5 +11,12 @@
   },
   "claude_code": {
     "binary_path": ""
+  },
+  "codex": {
+    "binary_path": "",
+    "model": "gpt-6.1-sol"
+  },
+  "orca": {
+    "binary_path": ""
   }
 }

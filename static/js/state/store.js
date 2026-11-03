@@ -97,18 +97,23 @@ function escapeStoreHtml(value) {
 
 function insertSanitizedMermaidSvg(container, svg) {
   if (!container || typeof svg !== 'string') return false;
-  const parsed = new DOMParser().parseFromString(svg, 'image/svg+xml');
+  // Normalize HTML void tags inside foreignObject so XML parser does not reject <br>
+  const xmlSafeSvg = svg
+    .replace(/<br\s*>/gi, '<br/>')
+    .replace(/<hr\s*>/gi, '<hr/>');
+  const parsed = new DOMParser().parseFromString(xmlSafeSvg, 'image/svg+xml');
   const root = parsed.documentElement;
   if (root.localName !== 'svg' || root.namespaceURI !== 'http://www.w3.org/2000/svg' ||
       parsed.querySelector('parsererror')) return false;
 
   const forbiddenElements = new Set([
-    'script', 'foreignObject', 'iframe', 'object', 'embed', 'audio', 'video',
+    'script', 'iframe', 'object', 'embed', 'audio', 'video', 'img', 'form',
+    'input', 'button', 'textarea', 'select', 'link', 'meta', 'base', 'a',
     'animate', 'animateTransform', 'animateMotion', 'set'
   ]);
   const elements = [root, ...root.querySelectorAll('*')];
   for (const element of elements) {
-    if (forbiddenElements.has(element.localName)) {
+    if (forbiddenElements.has(element.localName.toLowerCase())) {
       element.remove();
       continue;
     }
@@ -401,6 +406,11 @@ function updateActivityHud(act) {
     document.getElementById('hudAgent').textContent = `${act.agent || 'AI'}:`;
     document.getElementById('hudStepTitle').textContent = act.step_title || 'Đang xử lý...';
     document.getElementById('hudProgressFill').style.width = `${act.percent || 0}%`;
+  } else if (act.status === 'FAILED') {
+    hud.style.display = 'flex';
+    document.getElementById('hudPercent').textContent = 'Thất bại';
+    document.getElementById('hudStepTitle').textContent = act.step_title || 'Tác vụ thất bại.';
+    document.getElementById('hudProgressFill').style.width = '0%';
   } else {
     if (hud.style.display === 'flex') {
       document.getElementById('hudPercent').textContent = '100%';
@@ -435,6 +445,35 @@ function stopActivityPolling() {
     activityInterval = null;
   }
   pollActivity();
+}
+
+function assertStageCompleted(project, stageId) {
+  const stage = project && project.stages && project.stages[String(stageId)];
+  if (!stage || stage.status !== 'COMPLETED' || stage.needs_execution || stage.last_error) {
+    const failure = stage && stage.last_error;
+    const reason = failure ? `${failure.message}\n${failure.action}` :
+      'Giai đoạn chưa đạt thẩm định hoặc chưa hoàn tất thực thi. Xem kết quả đánh giá và thực thi lại.';
+    throw new Error(`Bước ${stageId} chưa thành công. ${reason}`);
+  }
+}
+
+async function throwStageResponseError(response) {
+  const payload = await response.json().catch(() => ({}));
+  const detail = payload.detail;
+  const failure = detail && typeof detail === 'object' ? detail : {
+    code: 'REQUEST_FAILED', message: typeof detail === 'string' ? detail : 'Không thể hoàn thành tác vụ.',
+    action: response.status === 409 ? 'Kiểm tra điều kiện được nêu ở trên rồi thử lại.' : 'Kiểm tra kết nối và thử lại.'
+  };
+  if (currentProject) {
+    const fresh = await fetch(`/api/projects/${currentProject.id}`).catch(() => null);
+    if (fresh && fresh.ok) {
+      currentProject = await fresh.json();
+      if (Number.isInteger(failure.stage_id)) selectedPhase = failure.stage_id;
+      renderProject();
+    }
+    updateActivityHud({active: false, status: 'FAILED', step_title: failure.message});
+  }
+  throw new Error(`[${failure.code}] ${failure.message}\n${failure.action}`);
 }
 
 async function withLoading(btn, loadingText, asyncFn) {

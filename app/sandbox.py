@@ -11,7 +11,7 @@ import threading
 import time
 from typing import Mapping, Optional, Sequence
 from app.filesystem_security import nested_mount_points, validate_agent_workspace_root
-from app.process_security import protect_process_credentials_from_ptrace
+from app.process_security import protect_process_credentials_from_ptrace, MAX_ACCOUNT_PROCESSES
 from app.system_binaries import trusted_system_binary
 
 
@@ -142,7 +142,7 @@ def run_workspace_command(
         "--as=4294967296",
         "--cpu=120",
         "--fsize=100000000",
-        "--nproc=256",
+        f"--nproc={MAX_ACCOUNT_PROCESSES}",
         "--nofile=256",
         "--core=0",
         "--",

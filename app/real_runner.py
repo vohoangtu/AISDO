@@ -3557,9 +3557,19 @@ volumes:
         for st_id in range(1, 10):
             meta = STAGE_DOC_REGISTRY.get(st_id, {"doc_id": f"DOC-0{st_id}", "filename": f"0{st_id}_STAGE.md", "title": f"Stage 0{st_id}"})
             st_data = stages.get(str(st_id), {})
+            # Old projects can contain placeholder plans before execution, or
+            # plans invalidated by an upstream change. Do not export them as
+            # the current planning dossier; preserve any existing files/history.
+            if (st_id == 4 and st_data.get("needs_execution")
+                    and (st_data.get("status") in ("READY", "NEEDS_RERUN")
+                         or (st_data.get("status") == "FAILED" and st_data.get("last_error")))):
+                continue
             raw_content = (st_data.get("content") or "").strip()
             # Strip previous auto-generated Document Control block if present
             raw_content = re.sub(r"^<!-- AISDO_DOC_CONTROL_START -->[\s\S]*?<!-- AISDO_DOC_CONTROL_END -->\s*", "", raw_content)
+
+            if not raw_content.strip():
+                continue
 
             versions = st_data.get("versions", [])
             doc_ver = versions[-1]["version"] if versions else "v1.0"

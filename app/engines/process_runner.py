@@ -6,7 +6,7 @@ import signal
 import subprocess
 import sys
 from typing import Mapping, Optional, Sequence
-from app.process_security import protect_process_credentials_from_ptrace
+from app.process_security import protect_process_credentials_from_ptrace, MAX_ACCOUNT_PROCESSES
 from app.system_binaries import trusted_system_binary
 
 
@@ -71,7 +71,7 @@ async def run_bounded_process(
             "--as=8589934592",
             f"--cpu={cpu_seconds}",
             "--fsize=100000000",
-            "--nproc=256",
+            f"--nproc={MAX_ACCOUNT_PROCESSES}",
             "--nofile=256",
             "--core=0",
             "--",
