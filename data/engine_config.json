@@ -1,5 +1,5 @@
 {
-  "active_engine": "antigravity",
+  "active_engine": "codex",
   "antigravity": {
     "binary_path": "/home/vohoangtu/.local/bin/agy",
     "model": "gemini-3.8-flash-low"
@@ -14,7 +14,7 @@
   },
   "codex": {
     "binary_path": "",
-    "model": "gpt-6.1-sol"
+    "model": "gpt-6.1-terra"
   },
   "orca": {
     "binary_path": ""

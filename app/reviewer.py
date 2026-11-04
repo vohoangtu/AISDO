@@ -354,19 +354,40 @@ class AutoReviewer:
             {"role": "user", "content": user_msg}
         ]
 
+        needs_coverage = phase_num in (1, 2) and bool(requirements)
+        expected_ids = {f"INPUT-{i:03d}" for i in range(1, len(requirements) + 1)}
+
         async def request_review():
             return await llm_client.chat_completion(
                 messages, tier="reasoning", temperature=0.2,
-                max_tokens=4000, timeout=360.0,
+                max_tokens=8000 if needs_coverage else 4000, timeout=360.0,
             )
 
-        if phase_num == 4:
-            raw_resp = await planning_call(
-                f"Thẩm định lần {attempt_num}", request_review, timeout=360.0,
-            )
-        else:
-            raw_resp = await request_review()
-        parsed = self._parse_json_response(raw_resp)
+        parsed = None
+        for coverage_try in range(3 if needs_coverage else 1):
+            if phase_num == 4:
+                raw_resp = await planning_call(
+                    f"Thẩm định lần {attempt_num}", request_review, timeout=360.0,
+                )
+            else:
+                raw_resp = await request_review()
+            parsed = self._parse_json_response(raw_resp)
+            if not needs_coverage:
+                break
+            if isinstance(parsed, dict):
+                self._normalize_coverage_ids(parsed)
+                if self._coverage_is_complete(parsed, expected_ids):
+                    break
+            # Ask the model to repair the missing/incomplete coverage table and retry.
+            messages = messages[:2] + [{
+                "role": "user",
+                "content": (
+                    "Kết quả trước thiếu hoặc sai `requirements_coverage`. Trả lại ĐÚNG 1 JSON object đầy đủ, "
+                    f"có `requirements_coverage` gồm đúng {len(expected_ids)} dòng với input_id: "
+                    f"{', '.join(sorted(expected_ids))} (định dạng INPUT-001), mỗi dòng có status và evidence, "
+                    "và `unsupported_requirements` là danh sách (có thể rỗng). Rút gọn các trường văn bản để không bị cắt."
+                ),
+            }]
         if isinstance(parsed, dict) and type(parsed.get("overall_score")) in (int, float) and 0 <= parsed["overall_score"] <= 10:
             score = round(float(parsed.get("overall_score", 8.8)), 1)
             parsed["overall_score"] = score
@@ -403,7 +424,38 @@ class AutoReviewer:
 
         raise ValueError("AI thẩm định không trả về kết quả hợp lệ; không tự chấm điểm thay thế.")
 
+    @staticmethod
+    def _normalize_coverage_ids(parsed: Dict[str, Any]) -> None:
+        coverage = parsed.get("requirements_coverage")
+        if isinstance(coverage, dict):  # {"INPUT-001": {...}} -> list
+            coverage = [{"input_id": k, **(v if isinstance(v, dict) else {"status": v})} for k, v in coverage.items()]
+            parsed["requirements_coverage"] = coverage
+        if not isinstance(coverage, list):
+            return
+        for row in coverage:
+            if isinstance(row, dict):
+                m = re.search(r"(\d+)", str(row.get("input_id", "")))
+                if m:
+                    row["input_id"] = f"INPUT-{int(m.group(1)):03d}"
+        if parsed.get("unsupported_requirements") is None and coverage:
+            parsed["unsupported_requirements"] = []
+
+    @staticmethod
+    def _coverage_is_complete(parsed: Dict[str, Any], expected: set) -> bool:
+        coverage = parsed.get("requirements_coverage")
+        return (isinstance(coverage, list) and all(isinstance(r, dict) for r in coverage)
+                and len(coverage) == len(expected)
+                and {r.get("input_id") for r in coverage} == expected
+                and isinstance(parsed.get("unsupported_requirements"), list))
+
     def _is_evidence_present(self, evidence: Any, content: str, input_id: str = "") -> bool:
+        if isinstance(evidence, list):
+            # Reviewers may split evidence into several direct quotations.
+            # Accept it only when every non-empty quotation is present.
+            return bool(evidence) and all(
+                self._is_evidence_present(item, content, input_id="")
+                for item in evidence
+            )
         if not isinstance(evidence, str) or not evidence.strip():
             return False
         # 1. Exact match
