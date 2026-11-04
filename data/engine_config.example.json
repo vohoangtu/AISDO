@@ -1,8 +1,8 @@
 {
   "active_engine": "codex",
   "antigravity": {
-    "binary_path": "/home/vohoangtu/.local/bin/agy",
-    "model": "gemini-3.8-flash-low"
+    "binary_path": "",
+    "model": "gemini-3.8-flash-high"
   },
   "openai_compat": {
     "base_url": "http://localhost:11434/v1",

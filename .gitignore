@@ -1,23 +1,34 @@
+# Bytecode and runtime caches
 __pycache__/
 *.pyc
 *.log
 .env
-data/.aisdo_signing_secret
-data/.aisdo_admin_token
 .DS_Store
 .venv/
+.pytest_cache/
+
+# Databases and WAL files
+*.db
+*.sqlite
+*.sqlite3
 *.db-shm
 *.db-wal
+*.db.corrupt.*
+
+# Data directory (exclude all runtime data, keep directory structure & example config)
+data/*
+data/.*
+!data/.gitkeep
+!data/engine_config.example.json
+
+# Releases directory (exclude release archives, keep structure)
+releases/*
+releases/.*
+!releases/.gitkeep
+
+# Workspaces (ignore dynamically generated workspaces, keep tracked submodules)
 workspaces/*
 !workspaces/agentkarma/
 !workspaces/aisdo/
 workspaces/*__repos/
 workspaces/*__monorepo/
-
-*.db.corrupt.*
-data/aisdo.db
-data/orchestrator.db
-data/backups/
-releases/*.tar.gz
-releases/*.zip
-
