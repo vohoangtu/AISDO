@@ -62,10 +62,19 @@ class AIAgent:
         system_override: Optional[str] = None,
         tier: Optional[str] = None,
         max_tokens: int = 3800,
-        timeout: float = 180.0
+        timeout: float = 180.0,
+        constitution: Optional[str] = None
     ) -> str:
+        system_content = system_override or self.persona
+        if constitution and constitution.strip():
+            system_content = (
+                f"{system_content}\n\n"
+                f"=== PROJECT CONSTITUTION (NON-NEGOTIABLE INVARIANTS) ===\n"
+                f"{constitution.strip()}\n"
+                f"========================================================\n"
+            )
         messages = [
-            {"role": "system", "content": system_override or self.persona},
+            {"role": "system", "content": system_content},
             {"role": "user", "content": prompt}
         ]
         raw = await llm_client.chat_completion(
@@ -870,15 +879,18 @@ Với các cột: `Task ID`, `Mã REQ & INV Đáp Ứng`, `Tên Công Việc`, `
 [
   {{
     "task_id": "TSK-01",
-    "title": "Tên task",
+    "title": "Tên task [P]",
     "module_name": "ten_module_snake_case",
     "assignee": "Alex (Dev)",
     "priority": "P0",
     "points": 5,
+    "is_parallel": true,
+    "depends_on": "",
     "description": "Mã yêu cầu nguồn và mô tả cụ thể chức năng, màn hình hoặc luồng cần xây dựng",
     "acceptance_criteria": "Hành vi và kết quả có thể kiểm chứng theo tiêu chí nghiệm thu trong PRD"
   }}
-]"""
+]
+(Chuẩn Spec Kit: Thêm tag [P] vào title hoặc is_parallel: true đối với các task độc lập có thể chạy song song)."""
         res = await planning_call(
             "Sinh tài liệu Planning",
             lambda: self.execute_task(prompt, tier="reasoning", max_tokens=3600, timeout=600.0),
@@ -947,6 +959,12 @@ Hãy cập nhật đầy đủ cả ba phần RTM, WBS và kế hoạch UAT, gi�
                                 "epic_id": t.get("epic_id") or f"EPC-0{(idx % 3) + 1}",
                                 "status": "PENDING",
                                 "depends_on": str(t.get("depends_on") or "").strip().upper(),
+                                "is_parallel": bool(
+                                    "[P]" in str(t.get("task_id", ""))
+                                    or "[P]" in str(t.get("title", ""))
+                                    or t.get("is_parallel") is True
+                                    or not str(t.get("depends_on") or "").strip()
+                                ),
                             })
                         return cleaned
                 except Exception:

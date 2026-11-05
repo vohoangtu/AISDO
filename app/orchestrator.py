@@ -506,6 +506,14 @@ class SDCOrchestrator:
                     spec_items = extract_spec_items(prd_content)
 
                     prompt_text = "Thiết kế kiến trúc đầy đủ 6 phần theo chuẩn Enterprise"
+                    constitution = project.get("constitution") or ""
+                    if constitution:
+                        prompt_text += f"\n\n=== HIẾN PHÁP DỰ ÁN (PROJECT CONSTITUTION) ===\n{constitution}\n"
+                    resolved_clrs = [c for c in project.get("clarifications", []) if c.get("status") == "RESOLVED"]
+                    if resolved_clrs:
+                        prompt_text += "\n\n=== ĐIỂM ĐẶC TẢ ĐÃ LÀM RÕ TẠI GATE 1 (RESOLVED CLARIFICATIONS) ===\n"
+                        for r in resolved_clrs:
+                            prompt_text += f"- [{r.get('id')}] {r.get('label')}: {r.get('user_resolution')}\n"
                     prompt_text += (
                         "\n\nRàng buộc cấu hình dự án: "
                         f"tech_stack={json.dumps(project.get('tech_stack') or 'python-fastapi')}, "
@@ -953,6 +961,12 @@ class SDCOrchestrator:
                         await ui_prototyper.generate_prototype(project)
                     except Exception as _e:
                         logger.warning(f"Failed to auto-generate UI prototype ({type(_e).__name__})")
+                    try:
+                        from app.spec_clarifier import analyze_spec_ambiguities
+                        clarifications = analyze_spec_ambiguities(final_content, project_id)
+                        project["clarifications"] = clarifications
+                    except Exception as _e:
+                        logger.warning(f"Failed to analyze spec ambiguities ({type(_e).__name__})")
 
                 if stage_id in (2, 3, 4):
                     try:

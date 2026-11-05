@@ -3659,6 +3659,12 @@ volumes:
         reg_path = os.path.join(docs_dir, "00_DOCUMENT_REGISTER.md")
         self._write_workspace_text_safely(ws_path, "docs/00_DOCUMENT_REGISTER.md", register_md)
 
+        # Auto-sync GitHub Spec Kit (.specify/) directory structure into workspace
+        try:
+            self.sync_speckit_to_workspace(project)
+        except Exception as _e:
+            pass
+
         commit_sha = self.commit_workspace(project_id, f"docs(sdlc): sync {release_ver} document register & 9 stage dossiers")
         return {
             "register_path": "docs/00_DOCUMENT_REGISTER.md",
@@ -3668,6 +3674,59 @@ volumes:
             "change_requests": crs,
             "git_commit": commit_sha
         }
+
+    def sync_speckit_to_workspace(self, project: Dict[str, Any]) -> Dict[str, Any]:
+        """Auto-syncs GitHub Spec Kit (.specify/) directory structure into workspace."""
+        project_id = project["id"]
+        ws_path = self.get_workspace_path(project_id)
+        if not os.path.exists(ws_path):
+            return {}
+
+        # 1. Constitution (.specify/memory/constitution.md)
+        constitution = project.get("constitution") or ""
+        if constitution:
+            self._ensure_workspace_parent(ws_path, ".specify/memory/constitution.md")
+            self._write_workspace_text_safely(ws_path, ".specify/memory/constitution.md", constitution)
+            # Also sync to docs/00_CONSTITUTION.md
+            self._ensure_workspace_parent(ws_path, "docs/00_CONSTITUTION.md")
+            self._write_workspace_text_safely(ws_path, "docs/00_CONSTITUTION.md", constitution)
+
+        stages = project.get("stages", {})
+        spec_dir = ".specify/specs/default"
+
+        # 2. Spec (.specify/specs/default/spec.md from Stage 02 PRD)
+        st2_content = (stages.get("2", {}).get("content") or "").strip()
+        if st2_content:
+            clean_spec = re.sub(r"^<!-- AISDO_DOC_CONTROL_START -->[\s\S]*?<!-- AISDO_DOC_CONTROL_END -->\s*", "", st2_content)
+            self._ensure_workspace_parent(ws_path, f"{spec_dir}/spec.md")
+            self._write_workspace_text_safely(ws_path, f"{spec_dir}/spec.md", clean_spec)
+
+        # 3. Technical Plan (.specify/specs/default/plan.md from Stage 03 Architecture)
+        st3_content = (stages.get("3", {}).get("content") or "").strip()
+        if st3_content:
+            clean_plan = re.sub(r"^<!-- AISDO_DOC_CONTROL_START -->[\s\S]*?<!-- AISDO_DOC_CONTROL_END -->\s*", "", st3_content)
+            self._ensure_workspace_parent(ws_path, f"{spec_dir}/plan.md")
+            self._write_workspace_text_safely(ws_path, f"{spec_dir}/plan.md", clean_plan)
+
+        # 4. Tasks (.specify/specs/default/tasks.md from Stage 04 WBS Tasks)
+        wbs_tasks = project.get("wbs_tasks")
+        if not wbs_tasks:
+            try:
+                from app.storage import project_storage
+                wbs_tasks = project_storage.get_wbs_tasks(project_id)
+            except Exception:
+                wbs_tasks = []
+        if wbs_tasks:
+            lines = ["# Implementation Tasks (Spec Kit Tasks)\n", f"Feature: `{project.get('name', project_id)}`\n\n"]
+            for t in wbs_tasks:
+                chk = "[x]" if t.get("status") in ("COMPLETED", "DONE", "VERIFIED") else "[ ]"
+                p_tag = " [P]" if t.get("is_parallel") else ""
+                dep_info = f" (depends on: {t.get('depends_on')})" if t.get("depends_on") else ""
+                lines.append(f"- {chk} **{t.get('task_id')}**{p_tag}: {t.get('title')}{dep_info}\n  - Module: `{t.get('module_name')}`\n  - Criteria: {str(t.get('acceptance_criteria', ''))[:140]}\n")
+            self._ensure_workspace_parent(ws_path, f"{spec_dir}/tasks.md")
+            self._write_workspace_text_safely(ws_path, f"{spec_dir}/tasks.md", "".join(lines))
+
+        return {"synced": True, "spec_dir": spec_dir}
 
 
 real_runner = RealExecutionRunner()

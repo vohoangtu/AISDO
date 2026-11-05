@@ -511,6 +511,14 @@ class IntakeClarificationPayload(BaseModel):
     auto_rerun: bool = True
 
 
+class ConstitutionUpdatePayload(BaseModel):
+    constitution: str = Field(max_length=200_000)
+
+
+class SpecClarificationResolvePayload(BaseModel):
+    resolution: str = Field(min_length=1, max_length=10_000)
+
+
 class ChangeRequestPayload(BaseModel):
     title: str = Field(min_length=1, max_length=256)
     description: str = Field(min_length=1, max_length=20000)
@@ -1774,6 +1782,65 @@ async def sync_project_spec_items(project_id: str):
             "saved_items": saved,
             "breakdown": {t: sum(1 for it in items if it["item_type"] == t) for t in set(it["item_type"] for it in items)}
         }
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/api/projects/{project_id}/constitution")
+async def get_project_constitution_endpoint(project_id: str):
+    try:
+        content = project_storage.get_project_constitution(project_id)
+        return {"project_id": project_id, "constitution": content}
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.put("/api/projects/{project_id}/constitution")
+async def update_project_constitution_endpoint(project_id: str, payload: ConstitutionUpdatePayload):
+    try:
+        updated = project_storage.update_project_constitution(project_id, payload.constitution)
+        real_runner.sync_speckit_to_workspace(updated)
+        return {"status": "SUCCESS", "project_id": project_id, "constitution": payload.constitution}
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/api/projects/{project_id}/clarifications")
+async def get_project_clarifications_endpoint(project_id: str):
+    try:
+        items = project_storage.get_project_clarifications(project_id)
+        return {"project_id": project_id, "clarifications": items}
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/api/projects/{project_id}/clarifications/{item_id}/resolve")
+async def resolve_project_clarification_endpoint(project_id: str, item_id: str, payload: SpecClarificationResolvePayload):
+    try:
+        updated = project_storage.resolve_spec_clarification(project_id, item_id, payload.resolution)
+        return {"status": "SUCCESS", "project_id": project_id, "item_id": item_id, "resolution": payload.resolution}
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/api/projects/{project_id}/speckit/sync")
+async def sync_speckit_workspace_endpoint(project_id: str):
+    try:
+        project = project_storage.get_project(project_id)
+        if not project:
+            raise HTTPException(status_code=404, detail="Project not found")
+        res = real_runner.sync_speckit_to_workspace(project)
+        return {"status": "SUCCESS", "project_id": project_id, "result": res}
     except HTTPException:
         raise
     except Exception as e:

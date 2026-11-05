@@ -28,6 +28,23 @@ PROJECT_SCOPED_TABLES = (
     "spec_items", "spec_links", "spec_references", "agent_memories",
 )
 
+DEFAULT_PROJECT_CONSTITUTION = """# HIẾN PHÁP DỰ ÁN (PROJECT CONSTITUTION)
+## 1. Nguyên Tắc Cốt Lõi (Core Principles)
+- **Specification as Truth:** Mọi dòng mã nguồn và test case phải bắt nguồn từ các mã yêu cầu (REQ/US/INV) đã được phê duyệt tại Gate. Tuyệt đối không tự suy diễn thêm tính năng ngoài phạm vi.
+- **Strict Separation of Concerns:** Tách biệt rõ ràng tầng nghiệp vụ (Domain Logic) khỏi tầng hạ tầng (Database, Network, UI).
+- **Determinism & Reproducibility:** Các quy trình build, test và migrate phải chạy được hoàn toàn độc lập, không phụ thuộc tài nguyên bên ngoài không kiểm soát.
+
+## 2. Tiêu Chuẩn Bảo Mật & An Toàn (Security Baseline)
+- **Zero Hardcoded Secrets:** Tuyệt đối không ghi cứng mật khẩu, token, API key, private key vào mã nguồn. Sử dụng biến môi trường hoặc Secret Manager.
+- **Defense in Depth:** Xác thực và validate dữ liệu ở mọi tầng biên tiếp nhận (Input Validation, Sanitization, Parameterized SQL queries, No raw OS exec injection).
+- **Tamper-Evident Integrity:** Mọi thay đổi tài liệu và mã nguồn phải được kiểm toán qua chuỗi băm bảo mật.
+
+## 3. Quy Chuẩn Kiểm Thử & Chất Lượng (Quality & Testing Standards)
+- **Test-Driven Development (TDD):** Mọi module phải có unit test bao phủ Happy path, Error cases, Boundary conditions (8 biên ECC).
+- **Code Coverage Target:** Tối thiểu 80% coverage cho core domain logic.
+- **Fail Fast, Self-Healing:** Khi phát hiện lỗi hoặc sai lệch so với Spec, hệ thống phải ngắt mạch hoặc tự động đề xuất bản vá có căn cứ.
+"""
+
 
 class _ClosingConnection(sqlite3.Connection):
     """Complete the transaction and release the per-operation connection."""
@@ -1723,7 +1740,70 @@ class ProjectStorage:
             proj["subsystems"] = self.get_subsystems(canonical_id)
             proj["contracts"] = self.get_contracts(canonical_id)
             proj["audit_verification"] = self.verify_audit_chain(canonical_id)
+            if not proj.get("constitution"):
+                proj["constitution"] = DEFAULT_PROJECT_CONSTITUTION
+            if not isinstance(proj.get("clarifications"), list):
+                proj["clarifications"] = []
             return proj
+
+    def get_project_constitution(self, project_id: str) -> str:
+        proj = self.get_project(project_id)
+        if not proj:
+            raise ValueError(f"Project '{project_id}' not found")
+        return proj.get("constitution") or DEFAULT_PROJECT_CONSTITUTION
+
+    def update_project_constitution(self, project_id: str, content: str) -> Dict[str, Any]:
+        proj = self.get_project(project_id)
+        if not proj:
+            raise ValueError(f"Project '{project_id}' not found")
+        proj["constitution"] = content
+        self.append_audit_event(proj, {
+            "action": "CONSTITUTION_UPDATE",
+            "actor": "Human Architect / PO",
+            "timestamp": datetime.now().isoformat(),
+            "details": f"Cập nhật Hiến pháp dự án ({len(content)} bytes)"
+        })
+        self.save_project(proj)
+        return proj
+
+    def get_project_clarifications(self, project_id: str) -> List[Dict[str, Any]]:
+        proj = self.get_project(project_id)
+        if not proj:
+            raise ValueError(f"Project '{project_id}' not found")
+        return proj.get("clarifications", [])
+
+    def save_project_clarifications(self, project_id: str, clarifications: List[Dict[str, Any]]) -> Dict[str, Any]:
+        proj = self.get_project(project_id)
+        if not proj:
+            raise ValueError(f"Project '{project_id}' not found")
+        proj["clarifications"] = clarifications
+        self.save_project(proj)
+        return proj
+
+    def resolve_spec_clarification(self, project_id: str, item_id: str, resolution: str) -> Dict[str, Any]:
+        proj = self.get_project(project_id)
+        if not proj:
+            raise ValueError(f"Project '{project_id}' not found")
+        clarifications = proj.get("clarifications", [])
+        found = False
+        for c in clarifications:
+            if c.get("id") == item_id:
+                c["status"] = "RESOLVED"
+                c["user_resolution"] = resolution
+                c["resolved_at"] = datetime.now().isoformat()
+                found = True
+                break
+        if not found:
+            raise ValueError(f"Clarification item '{item_id}' not found")
+        proj["clarifications"] = clarifications
+        self.append_audit_event(proj, {
+            "action": "SPEC_CLARIFICATION_RESOLVED",
+            "actor": "Human PO (Fox)",
+            "timestamp": datetime.now().isoformat(),
+            "details": f"Đã làm rõ {item_id}: {resolution[:120]}"
+        })
+        self.save_project(proj)
+        return proj
 
     def get_project_privacy_mode(self, project_id: str) -> Optional[bool]:
         """Read only the persisted privacy policy for request-scoped engine routing."""

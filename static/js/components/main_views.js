@@ -481,6 +481,7 @@ function renderTaskManagerPanel() {
     contractCount.append(contractIcon, document.createTextNode(` ${contracts.length} Contracts Active`));
     right.append(contractCount);
     [
+      ['fa-scroll', 'Hiến Pháp (Constitution)', 'openConstitutionModal'],
       ['fa-brain', 'Agentic RL', 'openAgenticRlModal'],
       ['fa-network-wired', 'Sơ Đồ Topology', 'openTopologyModal'],
       ['fa-diagram-project', 'Spec Graph', 'openSpecGraphModal'],
@@ -765,6 +766,7 @@ function renderGateFooter() {
     gateLabel.innerHTML = `<i class="fa-solid fa-stamp" style="color:var(--primary); font-size:1.1rem; margin-right:8px;"></i> <span><b>Gate 1 (PRD Approval):</b> Trạng thái: <span class="badge ${g1.status === 'APPROVED' ? 'badge-success' : 'badge-warning'}">${escapeMainViewHtml(g1.status)}</span> | Hồ sơ: ${statusBadge}</span>`;
     if (g1.status === 'APPROVED') {
       gateActions.innerHTML = `
+        <button class="btn btn-secondary" style="border:1px solid #10b981; color:#34d399; font-weight:600;" onclick="openClarificationModal()"><i class="fa-solid fa-comments"></i> 💬 Đối Thoại Spec</button>
         <button class="btn btn-secondary" style="border:1px solid #3b82f6; color:#60a5fa; font-weight:600;" onclick="openPrototypeModal()"><i class="fa-solid fa-desktop"></i> 👁️ Xem Demo Giao Diện (UI Prototype)</button>
         <button class="btn btn-primary" onclick="triggerRunStage(this)"><i class="fa-solid fa-wand-magic-sparkles"></i> ⚡ Sinh Lại PRD Bằng AI</button>
         <button class="btn btn-secondary" onclick="submitGateDecision('gate_1', 'APPROVED', this)"><i class="fa-solid fa-signature"></i> Ký Xác Thực Lại Gate 1</button>
@@ -779,6 +781,7 @@ function renderGateFooter() {
         `;
       } else {
         gateActions.innerHTML = `
+          <button class="btn btn-secondary" style="border:1px solid #10b981; color:#34d399; font-weight:600;" onclick="openClarificationModal()"><i class="fa-solid fa-comments-question-check"></i> 💬 Đối Thoại Làm Rõ Spec</button>
           <button class="btn btn-secondary" style="border:1px solid #3b82f6; color:#60a5fa; font-weight:600;" onclick="openPrototypeModal()"><i class="fa-solid fa-desktop"></i> 👁️ Xem Demo Giao Diện (UI Prototype)</button>
           <button class="btn btn-primary" onclick="triggerRunStage(this)"><i class="fa-solid fa-wand-magic-sparkles"></i> ⚡ Sinh Lại PRD Bằng AI</button>
           <button class="btn btn-danger" style="background:#d13438; color:white; border:none;" onclick="submitGateDecision('gate_1', 'REJECTED', this)"><i class="fa-solid fa-xmark"></i> Từ Chối</button>
