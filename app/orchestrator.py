@@ -2915,6 +2915,11 @@ Hãy viết ngắn gọn Phân tích Tác động Kỹ thuật (Impact Analysis)
             project = project_storage.get_project(project_id) or project
         elif action_name == "sync_tracker_comments":
             extra["comments"] = self._pull_tracker_comments(project)
+        elif action_name in {"apply_cms_blueprint", "set_product_stacks", "set_locale_string", "run_product_gates"}:
+            from app.cms_product import apply_cms_action
+            project["project_context"] = apply_cms_action(
+                project, action_name, payload or {}, actor or "Fox (CTO)"
+            )
         elif action_name in {"add_analysis_item", "assign_analysis_item", "resolve_analysis_item"}:
             from app.analysis_board import apply_analysis_action
             project["project_context"] = apply_analysis_action(
@@ -3029,6 +3034,9 @@ Hãy viết ngắn gọn Phân tích Tác động Kỹ thuật (Impact Analysis)
         if project.get("delivery_scenario") == "migration" and assessment.get("status") == "CLOSED":
             from app.company_operating import render_handover
             documents.append(("docs/ENGAGEMENT/HANDOVER.md", render_handover(project)))
+        if isinstance(context.get("cms_product"), dict):
+            from app.cms_product import render_cms_markdown
+            documents.append(("docs/CMS.md", render_cms_markdown(context)))
         documents.append(("docs/ENGAGEMENT/wayfinder/MAP.md", render_map_markdown(context)))
         for ticket in (context.get("wayfinder") or {}).get("tickets") or []:
             documents.append((f"{TICKET_DIR}/{ticket['id']}.md", render_ticket_markdown(ticket)))

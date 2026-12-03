@@ -817,6 +817,10 @@ def apply_engagement_mutation(context: Dict[str, Any], action: str, payload: Dic
         line = ensure_operating_fields(ctx)
         if line.get("channel") == "hotfix":
             raise ValueError("Đang có vá nóng. Đóng vá trước khi phát hành lịch quý.")
+        from app.cms_product import release_blockers
+        blocked = release_blockers(ctx)
+        if blocked:
+            raise ValueError("Chưa phát hành được. Cổng sản phẩm chưa xanh: " + ", ".join(blocked) + ".")
         item = _find(ctx["release_trains"], _clip(data.get("id"), 16, required=True, label="mã lịch"))
         if item.get("status") == "SHIPPED":
             raise ValueError("Lịch này đã phát hành.")
