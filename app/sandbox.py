@@ -305,7 +305,6 @@ def run_workspace_command(
         if not os.path.isdir(source_path) or not (source_path == home or source_path.startswith(home + os.sep)):
             continue
         staged_path = f"/tmp/aisdo-runtime/{index}"
-        args.extend(["--dir", staged_path, "--ro-bind", source_path, staged_path])
         mounted_runtime_paths.append((source_path, os.path.join(home, relative_path), staged_path))
 
     # Replace the host home with a clean mount, then expose only read-only
@@ -321,7 +320,7 @@ def run_workspace_command(
                 if current not in created_dirs:
                     args.extend(["--dir", current])
                     created_dirs.add(current)
-        args.extend(["--dir", alias_path, "--ro-bind", staged_path, alias_path])
+        args.extend(["--dir", alias_path, "--ro-bind", source_path, alias_path])
 
     hidden_paths = []
     # The root filesystem is available read-only for system libraries, but that

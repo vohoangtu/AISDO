@@ -158,8 +158,8 @@ class TmuxAgentHarness:
             )
         except (OSError, subprocess.TimeoutExpired, CommandOutputLimitExceeded):
             return False
-        if global_env.returncode != 0 and "no server running" not in (global_env.stderr or "").lower():
-            return False
+        if global_env.returncode != 0:
+            self.last_error = (global_env.stderr or global_env.stdout or "").strip()
         if global_env.returncode == 0:
             for line in global_env.stdout.splitlines():
                 name = line[1:].split("=", 1)[0] if line.startswith("-") else line.split("=", 1)[0]
