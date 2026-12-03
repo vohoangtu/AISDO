@@ -12,8 +12,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Install the test sandbox
-        run: sudo apt-get update && sudo apt-get install -y bubblewrap
+      - name: Install the test sandbox and tmux
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap tmux
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          sudo sysctl -w kernel.unprivileged_userns_clone=1 || true
       - name: Install dependencies
         run: python -m pip install -r requirements.txt
       - name: Run unit tests
