@@ -1,0 +1,122 @@
+[
+  {
+    "step": "login",
+    "status": 200,
+    "detail": "{\"authenticated\": true, \"expires_in\": 28800}",
+    "extra": ""
+  },
+  {
+    "step": "reuse_project",
+    "status": 200,
+    "detail": "{\"id\": \"cms_song_ngu\"}",
+    "extra": ""
+  },
+  {
+    "step": "analysis_before",
+    "status": 200,
+    "detail": "{\"ready\": false, \"blockers\": [\"DEC-02\"]}",
+    "extra": ""
+  },
+  {
+    "step": "add_risk",
+    "status": 200,
+    "detail": "{\"ok\": true}",
+    "extra": ""
+  },
+  {
+    "step": "resolve_decision",
+    "status": 200,
+    "detail": "{\"id\": \"DEC-02\"}",
+    "extra": ""
+  },
+  {
+    "step": "analysis_after",
+    "status": 200,
+    "detail": "{\"ready\": true, \"summary\": \"Sẵn sàng vào giai đoạn code.\", \"blockers\": []}",
+    "extra": ""
+  },
+  {
+    "step": "run_stage_1",
+    "status": 503,
+    "detail": "{\"detail\":{\"code\":\"AI_ENGINE_UNAVAILABLE\",\"message\":\"Engine AI đang cấu hình không khả dụng.\",\"action\":\"Mở Cấu hình AI, kiểm tra cài đặt engine và kiểm tra kết nối trước khi thử lại.\",\"engine\":\"antigravity\",\"stage_id\":1}}",
+    "extra": ""
+  },
+  {
+    "step": "run_stage_5",
+    "status": 409,
+    "detail": "{\"detail\":\"Không thể thực thi Giai đoạn 05: 01 Intake chưa được thực thi hoàn tất hoặc cần được thực thi lại trước!\"}",
+    "extra": ""
+  },
+  {
+    "step": "upload_code",
+    "status": 200,
+    "detail": "{\"files\": [{\"path\": \"README.md\", \"status\": 200}, {\"path\": \"cms/__init__.py\", \"status\": 200}, {\"path\": \"cms/__main__.py\", \"status\": 200}, {\"path\": \"cms/app.py\", \"status\": 200}, {\"path\": \"tests/__init__.py\", \"status\": 200}, {\"path\": \"tests/test_cms.py\", \"status\": 200}]}",
+    "extra": ""
+  },
+  {
+    "step": "run_test",
+    "status": 200,
+    "detail": "{\"keys\": [\"passed\", \"exit_code\", \"runtime\", \"output_log\"], \"snippet\": \"{\\\"passed\\\": true, \\\"exit_code\\\": 0, \\\"runtime\\\": \\\"python\\\", \\\"output_log\\\": \\\"test_bilingual_post_is_listed_by_locale (tests.test_cms.CmsTests.test_bilingual_post_is_listed_by_locale) ... ok\\\\ntest_editor_cannot_install_a_plugin_and_author_cannot_publish (tests.test_cms.CmsTests.test_editor_cannot_install_a_plugin_and_author_cannot_publish) ... ok\\\\ntest_hook_rejects_a_payload_missing_a_field (tests.test_cms.CmsTests.test_hook_rejects_a_payload_missing_a_field) ... ok\\\\ntest_page_and_media_round_trip (tests.test_cms.CmsTests.test_page_and_media_round_trip) ... ok\\\\ntest_rest_requires_a_known_locale (tests.test_cms.CmsTests.test_rest_requires_a_known_locale) ... ok\\\\ntest_theme_uses_the_locale_catalog (tes\"}",
+    "extra": ""
+  },
+  {
+    "step": "reload_project",
+    "status": 200,
+    "detail": "{\"stages\": [\"1\", \"2\", \"3\", \"4\", \"5\", \"6\", \"7\", \"8\", \"9\"]}",
+    "extra": ""
+  },
+  {
+    "step": "mark_stage_2",
+    "status": 200,
+    "detail": "{\"chars\": 2660}",
+    "extra": ""
+  },
+  {
+    "step": "mark_stage_3",
+    "status": 200,
+    "detail": "{\"chars\": 455}",
+    "extra": ""
+  },
+  {
+    "step": "mark_stage_4",
+    "status": 200,
+    "detail": "{\"chars\": 11716}",
+    "extra": ""
+  },
+  {
+    "step": "run_product_gates",
+    "status": 200,
+    "detail": "{\"python\": {\"tests\": \"PASS\", \"lint\": \"PASS\", \"typecheck\": \"PASS\", \"security\": \"PASS\", \"docs\": \"PASS\", \"i18n\": \"PASS\", \"contracts\": \"PASS\"}}",
+    "extra": ""
+  },
+  {
+    "step": "add_release_train",
+    "status": 200,
+    "detail": "{\"id\": \"RT-01\"}",
+    "extra": ""
+  },
+  {
+    "step": "bind_release_train",
+    "status": 200,
+    "detail": "{\"ok\": true}",
+    "extra": ""
+  },
+  {
+    "step": "freeze_release_train",
+    "status": 200,
+    "detail": "{\"ok\": true}",
+    "extra": ""
+  },
+  {
+    "step": "ship_release_train",
+    "status": 200,
+    "detail": "{\"ok\": true}",
+    "extra": ""
+  },
+  {
+    "step": "approve_gate_1",
+    "status": 401,
+    "detail": "{\"detail\":\"Gate approval requires a valid AISDO_GATE_PIN or AISDO_TOTP_SECRET code configured on the server.\"}",
+    "extra": ""
+  }
+]

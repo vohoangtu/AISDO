@@ -1,0 +1,57 @@
+{
+  "project_id": "cms_song_ngu",
+  "name": "CMS Song Ngu",
+  "scenario": "greenfield",
+  "stage_id": 1,
+  "stage_name": "01 Intake",
+  "release": {
+    "version": "v1.0.0",
+    "channel": "main",
+    "open_hotfix_id": ""
+  },
+  "gates": [
+    {
+      "key": "gate_1",
+      "name": "Gate 1 — PRD Approval",
+      "status": "PENDING"
+    },
+    {
+      "key": "gate_2",
+      "name": "Gate 2 — Architecture Approval",
+      "status": "PENDING"
+    },
+    {
+      "key": "gate_3",
+      "name": "Gate 3 — Release Approval",
+      "status": "PENDING"
+    }
+  ],
+  "overdue_milestones": [],
+  "open_questions": 0,
+  "open_debt": 0,
+  "open_gaps": 0,
+  "open_parity": 0,
+  "frontier": 0,
+  "wave_id": "",
+  "overdue_risks": [],
+  "next_train": {
+    "id": "",
+    "quarter": "",
+    "status": "",
+    "freeze_date": "",
+    "version": "",
+    "milestone_ids": []
+  },
+  "overdue_freezes": [],
+  "analysis_ready": true,
+  "analysis_blockers": [],
+  "analysis_outstanding": 9,
+  "product_enabled": true,
+  "product_ready": true,
+  "product_blockers": [],
+  "product_stacks": [
+    "python"
+  ],
+  "headline": "Đang ở 01 Intake, phát hành v1.0.0.",
+  "markdown": "## Báo cáo tiến độ\n\n- **Tóm tắt:** Đang ở 01 Intake, phát hành v1.0.0.\n- **Kịch bản:** `greenfield`\n- **Giai đoạn:** 01 Intake\n- **Phát hành:** `v1.0.0` kênh `main`\n- **Vá nóng đang mở:** `—`\n- **Cổng:** gate_1 PENDING, gate_2 PENDING, gate_3 PENDING\n- **Cột mốc quá hạn:** không\n- **Câu hỏi mở:** 0\n- **Nợ đang mở:** 0\n- **Khoảng trống đang mở:** 0\n- **Kiểm tra tương đương chưa khớp:** 0\n- **Frontier:** 0\n- **Wave đang mở:** `—`\n- **Rủi ro quá hạn rà:** không\n- **Release train kế:** `—`\n- **Cột mốc của lịch kế:** —\n- **Sẵn sàng vào code:** có\n- **Việc chặn trước code:** không\n- **Cổng sản phẩm:** xanh\n"
+}
