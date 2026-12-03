@@ -1,0 +1,6 @@
+{
+  "passed": true,
+  "exit_code": 0,
+  "runtime": "python",
+  "output_log": "test_bilingual_post_is_listed_by_locale (tests.test_cms.CmsTests.test_bilingual_post_is_listed_by_locale) ... ok\ntest_editor_cannot_install_a_plugin_and_author_cannot_publish (tests.test_cms.CmsTests.test_editor_cannot_install_a_plugin_and_author_cannot_publish) ... ok\ntest_hook_rejects_a_payload_missing_a_field (tests.test_cms.CmsTests.test_hook_rejects_a_payload_missing_a_field) ... ok\ntest_page_and_media_round_trip (tests.test_cms.CmsTests.test_page_and_media_round_trip) ... ok\ntest_rest_requires_a_known_locale (tests.test_cms.CmsTests.test_rest_requires_a_known_locale) ... ok\ntest_theme_uses_the_locale_catalog (tests.test_cms.CmsTests.test_theme_uses_the_locale_catalog) ... ok\n\n----------------------------------------------------------------------\nRan 6 tests in 0.000s\n\nOK"
+}

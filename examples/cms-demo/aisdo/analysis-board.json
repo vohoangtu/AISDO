@@ -1,0 +1,403 @@
+{
+  "project_id": "cms_song_ngu",
+  "scenario": "greenfield",
+  "stages": [
+    {
+      "id": "1",
+      "name": "Tiếp nhận"
+    },
+    {
+      "id": "2",
+      "name": "Yêu cầu"
+    },
+    {
+      "id": "3",
+      "name": "Kiến trúc"
+    },
+    {
+      "id": "4",
+      "name": "Kế hoạch"
+    },
+    {
+      "id": "discovery",
+      "name": "Khám phá"
+    }
+  ],
+  "kinds": [
+    {
+      "id": "question",
+      "name": "Câu hỏi"
+    },
+    {
+      "id": "decision",
+      "name": "Quyết định"
+    },
+    {
+      "id": "debt",
+      "name": "Nợ"
+    },
+    {
+      "id": "risk",
+      "name": "Rủi ro"
+    },
+    {
+      "id": "requirement",
+      "name": "Yêu cầu"
+    },
+    {
+      "id": "dependency",
+      "name": "Phụ thuộc"
+    },
+    {
+      "id": "finding",
+      "name": "Phát hiện"
+    }
+  ],
+  "items": [
+    {
+      "id": "RISK-01",
+      "stage": "1",
+      "kind": "risk",
+      "title": "Trượt phạm vi CMS",
+      "status": "OPEN",
+      "owner_role": "",
+      "suggested_role": "PM",
+      "severity": "P1",
+      "blocking": false,
+      "source": "derived",
+      "resolution": ""
+    },
+    {
+      "id": "RISK-02",
+      "stage": "1",
+      "kind": "risk",
+      "title": "Trượt phạm vi CMS",
+      "status": "OPEN",
+      "owner_role": "",
+      "suggested_role": "PM",
+      "severity": "P1",
+      "blocking": false,
+      "source": "derived",
+      "resolution": ""
+    },
+    {
+      "id": "FOG-01",
+      "stage": "2",
+      "kind": "question",
+      "title": "Những quyết định chỉ hiện ra sau khi lát cắt đầu được chốt.",
+      "status": "OPEN",
+      "owner_role": "",
+      "suggested_role": "PM",
+      "severity": "P2",
+      "blocking": false,
+      "source": "derived",
+      "resolution": ""
+    },
+    {
+      "id": "AN-01",
+      "stage": "3",
+      "kind": "finding",
+      "title": "Trình soạn khối trực quan kiểu block editor.",
+      "status": "ASSIGNED",
+      "owner_role": "ARCHITECT",
+      "suggested_role": "ARCHITECT",
+      "severity": "P1",
+      "blocking": false,
+      "source": "board",
+      "resolution": ""
+    },
+    {
+      "id": "AN-02",
+      "stage": "discovery",
+      "kind": "finding",
+      "title": "Kho plugin có chữ ký và cô lập tiến trình.",
+      "status": "ASSIGNED",
+      "owner_role": "ARCHITECT",
+      "suggested_role": "ARCHITECT",
+      "severity": "P1",
+      "blocking": false,
+      "source": "board",
+      "resolution": ""
+    },
+    {
+      "id": "AN-03",
+      "stage": "discovery",
+      "kind": "finding",
+      "title": "Nhiều site trên một lần cài.",
+      "status": "ASSIGNED",
+      "owner_role": "ARCHITECT",
+      "suggested_role": "ARCHITECT",
+      "severity": "P1",
+      "blocking": false,
+      "source": "board",
+      "resolution": ""
+    },
+    {
+      "id": "AN-04",
+      "stage": "4",
+      "kind": "dependency",
+      "title": "Chạy phpunit, phpstan và eslint thật trong sandbox.",
+      "status": "ASSIGNED",
+      "owner_role": "ARCHITECT",
+      "suggested_role": "PM",
+      "severity": "P1",
+      "blocking": false,
+      "source": "board",
+      "resolution": ""
+    },
+    {
+      "id": "AN-05",
+      "stage": "4",
+      "kind": "requirement",
+      "title": "Biến đổi ảnh và CDN cho thư viện phương tiện.",
+      "status": "ASSIGNED",
+      "owner_role": "ARCHITECT",
+      "suggested_role": "PM",
+      "severity": "P1",
+      "blocking": false,
+      "source": "board",
+      "resolution": ""
+    },
+    {
+      "id": "AN-06",
+      "stage": "discovery",
+      "kind": "finding",
+      "title": "Nhập dữ liệu từ một site WordPress có sẵn.",
+      "status": "ASSIGNED",
+      "owner_role": "ARCHITECT",
+      "suggested_role": "ARCHITECT",
+      "severity": "P1",
+      "blocking": false,
+      "source": "board",
+      "resolution": ""
+    }
+  ],
+  "matrix": [
+    {
+      "stage": "1",
+      "name": "Tiếp nhận",
+      "cells": {
+        "question": {
+          "count": 0,
+          "blocking": 0,
+          "ids": []
+        },
+        "decision": {
+          "count": 0,
+          "blocking": 0,
+          "ids": []
+        },
+        "debt": {
+          "count": 0,
+          "blocking": 0,
+          "ids": []
+        },
+        "risk": {
+          "count": 2,
+          "blocking": 0,
+          "ids": [
+            "RISK-01",
+            "RISK-02"
+          ]
+        },
+        "requirement": {
+          "count": 0,
+          "blocking": 0,
+          "ids": []
+        },
+        "dependency": {
+          "count": 0,
+          "blocking": 0,
+          "ids": []
+        },
+        "finding": {
+          "count": 0,
+          "blocking": 0,
+          "ids": []
+        }
+      }
+    },
+    {
+      "stage": "2",
+      "name": "Yêu cầu",
+      "cells": {
+        "question": {
+          "count": 1,
+          "blocking": 0,
+          "ids": [
+            "FOG-01"
+          ]
+        },
+        "decision": {
+          "count": 0,
+          "blocking": 0,
+          "ids": []
+        },
+        "debt": {
+          "count": 0,
+          "blocking": 0,
+          "ids": []
+        },
+        "risk": {
+          "count": 0,
+          "blocking": 0,
+          "ids": []
+        },
+        "requirement": {
+          "count": 0,
+          "blocking": 0,
+          "ids": []
+        },
+        "dependency": {
+          "count": 0,
+          "blocking": 0,
+          "ids": []
+        },
+        "finding": {
+          "count": 0,
+          "blocking": 0,
+          "ids": []
+        }
+      }
+    },
+    {
+      "stage": "3",
+      "name": "Kiến trúc",
+      "cells": {
+        "question": {
+          "count": 0,
+          "blocking": 0,
+          "ids": []
+        },
+        "decision": {
+          "count": 0,
+          "blocking": 0,
+          "ids": []
+        },
+        "debt": {
+          "count": 0,
+          "blocking": 0,
+          "ids": []
+        },
+        "risk": {
+          "count": 0,
+          "blocking": 0,
+          "ids": []
+        },
+        "requirement": {
+          "count": 0,
+          "blocking": 0,
+          "ids": []
+        },
+        "dependency": {
+          "count": 0,
+          "blocking": 0,
+          "ids": []
+        },
+        "finding": {
+          "count": 1,
+          "blocking": 0,
+          "ids": [
+            "AN-01"
+          ]
+        }
+      }
+    },
+    {
+      "stage": "4",
+      "name": "Kế hoạch",
+      "cells": {
+        "question": {
+          "count": 0,
+          "blocking": 0,
+          "ids": []
+        },
+        "decision": {
+          "count": 0,
+          "blocking": 0,
+          "ids": []
+        },
+        "debt": {
+          "count": 0,
+          "blocking": 0,
+          "ids": []
+        },
+        "risk": {
+          "count": 0,
+          "blocking": 0,
+          "ids": []
+        },
+        "requirement": {
+          "count": 1,
+          "blocking": 0,
+          "ids": [
+            "AN-05"
+          ]
+        },
+        "dependency": {
+          "count": 1,
+          "blocking": 0,
+          "ids": [
+            "AN-04"
+          ]
+        },
+        "finding": {
+          "count": 0,
+          "blocking": 0,
+          "ids": []
+        }
+      }
+    },
+    {
+      "stage": "discovery",
+      "name": "Khám phá",
+      "cells": {
+        "question": {
+          "count": 0,
+          "blocking": 0,
+          "ids": []
+        },
+        "decision": {
+          "count": 0,
+          "blocking": 0,
+          "ids": []
+        },
+        "debt": {
+          "count": 0,
+          "blocking": 0,
+          "ids": []
+        },
+        "risk": {
+          "count": 0,
+          "blocking": 0,
+          "ids": []
+        },
+        "requirement": {
+          "count": 0,
+          "blocking": 0,
+          "ids": []
+        },
+        "dependency": {
+          "count": 0,
+          "blocking": 0,
+          "ids": []
+        },
+        "finding": {
+          "count": 3,
+          "blocking": 0,
+          "ids": [
+            "AN-02",
+            "AN-03",
+            "AN-06"
+          ]
+        }
+      }
+    }
+  ],
+  "outstanding": 9,
+  "readiness": {
+    "ready_for_code": true,
+    "summary": "Sẵn sàng vào giai đoạn code.",
+    "blockers": []
+  }
+}

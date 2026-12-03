@@ -1,0 +1,638 @@
+<!DOCTYPE html>
+<html lang="vi" class="h-full bg-slate-950 text-slate-100">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>CMS Song Ngu — Standalone Web Application (PRD 2.3 Verified)</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <style>
+        body { font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+        ::-webkit-scrollbar { width: 6px; height: 6px; }
+        ::-webkit-scrollbar-track { background: #070b14; }
+        ::-webkit-scrollbar-thumb { background: #1e293b; border-radius: 3px; }
+        ::-webkit-scrollbar-thumb:hover { background: #334155; }
+        .nav-btn.active { background: #2563eb; color: #ffffff; font-weight: 600; border-color: #3b82f6; }
+        .diff-highlight { background-color: rgba(245, 158, 11, 0.18) !important; border-left: 3px solid #f59e0b !important; }
+        .aisdo-inspect-hover {
+            outline: 2px dashed #38bdf8 !important;
+            outline-offset: 2px !important;
+            cursor: crosshair !important;
+            background-color: rgba(56, 189, 248, 0.08) !important;
+        }
+    </style>
+</head>
+<body class="min-h-full flex flex-col bg-[#070b14] text-slate-100 antialiased selection:bg-blue-600 selection:text-white">
+
+    <!-- PRD SPEC DATA EMBEDDED -->
+    <script id="spec-data" type="application/json">
+{"project_name": "CMS Song Ngu", "project_idea": "Xây dựng một CMS kiểu WordPress: quản lý bài viết/trang, media, người dùng và phân quyền, plugin/hook, theme, REST API, đa ngôn ngữ vi/en", "domain": "general_enterprise", "stories": [{"id": "US01", "title": "Tra cứu \u0026 Tổng quan CMS Song Ngu", "persona": "Người dùng", "intent": "Xem dashboard thống kê và chỉ số hoạt động", "benefit": "Nắm bắt bức tranh tổng thể tức thời", "criteria": ["AC-01.1: Tải dữ liệu dưới 1 giây", "AC-01.2: Hiển thị biểu đồ trực quan"]}, {"id": "US02", "title": "Tìm kiếm \u0026 Lọc dữ liệu thông minh", "persona": "Chuyên viên nghiệp vụ", "intent": "Tìm kiếm nhanh không dấu và lọc đa chiều", "benefit": "Thu hẹp phạm vi tra cứu chính xác", "criteria": ["AC-02.1: Hỗ trợ tiếng Việt", "AC-02.2: Phản hồi tức thì"]}, {"id": "US03", "title": "Khởi tạo \u0026 Cập nhật bản ghi nghiệp vụ", "persona": "Nhân viên vận hành", "intent": "Nhập form dữ liệu với kiểm tra hợp lệ", "benefit": "Đảm bảo dữ liệu chính xác và đầy đủ", "criteria": ["AC-03.1: Kiểm tra ràng buộc bắt buộc", "AC-03.2: Lưu vết thay đổi"]}], "invariants": [{"id": "INV-01", "name": "Bảo Toàn Dữ Liệu Hợp Lệ", "rule": "Mọi trường dữ liệu số lượng/giá trị bắt buộc là số nguyên dương và không được để trống.", "enforcement": "Schema Validation \u0026 Type Check", "violation": "Từ chối ghi dữ liệu, trả về lỗi 422 Unprocessable Entity"}, {"id": "INV-02", "name": "Định Danh Duy Nhất (Uniqueness)", "rule": "Mỗi thực thể nghiệp vụ bắt buộc có mã định danh duy nhất trong toàn hệ thống.", "enforcement": "UNIQUE Database Constraint", "violation": "Báo lỗi DuplicateKeyException, yêu cầu sinh mã mới"}, {"id": "INV-03", "name": "Nhật Ký Kiểm Toán Bất Biến (Audit Trail)", "rule": "Mọi hành động thêm/sửa/xóa đều được ghi vết dạng Append-Only kèm thời gian thực.", "enforcement": "Immutable Event Stream", "violation": "Hủy giao dịch nếu không thể ghi nhật ký kiểm toán"}], "screens": [{"id": "SCR-01", "name": "Bảng Điều Khiển Trung Tâm", "path": "/dashboard", "purpose": "Tổng quan hoạt động và các chỉ số KPI nghiệp vụ", "loading": "Skeleton Cards shimmer animation", "empty": "Chưa có bản ghi hoạt động nào", "error": "Lỗi kết nối máy chủ dịch vụ", "success": "Hiển thị đầy đủ số liệu và đồ thị thống kê"}, {"id": "SCR-02", "name": "Danh Mục Dữ Liệu \u0026 Tìm Kiếm", "path": "/catalog", "purpose": "Duyệt danh sách, tìm kiếm không dấu và lọc đa tiêu chí", "loading": "Skeleton Grid dữ liệu kèm bộ lọc", "empty": "Không có bản ghi phù hợp với tiêu chí lọc", "error": "Lỗi nạp danh mục dữ liệu", "success": "Hiển thị danh sách đầy đủ với phân trang và tìm kiếm"}, {"id": "SCR-03", "name": "Chi Tiết \u0026 Biểu Mẫu Thao Tác", "path": "/details", "purpose": "Xem chi tiết bản ghi và cập nhật theo luật bất biến", "loading": "Skeleton Form nạp thông tin", "empty": "Bản ghi không tồn tại hoặc đã bị lưu trữ", "error": "Cập nhật thất bại do vi phạm ràng buộc dữ liệu", "success": "Form cập nhật mượt mà với kiểm tra tính toàn vẹn (Invariants)"}], "raw_prd_length": 2660, "design_tokens": {"primary": "#3b82f6", "primary_light": "#60a5fa", "accent": "#10b981", "bg_dark": "#0b0f17", "bg_card": "#111827", "border": "#1f2937", "font_family": "'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif", "colors": {"primary": "#3b82f6", "primary_light": "#60a5fa", "accent": "#10b981", "bg_dark": "#0b0f17", "bg_card": "#111827", "border": "#1f2937", "text_primary": "#f8fafc", "text_secondary": "#94a3b8"}, "spacing": {"container_max_w": "max-w-7xl", "card_padding": "p-5", "border_radius": "rounded-2xl"}, "typography": {"heading_1": "text-2xl font-extrabold tracking-tight", "body": "text-xs font-normal leading-relaxed"}}}
+    </script>
+
+    <!-- HEADER & MULTI-SCREEN NAVIGATOR (PRD 2.3) -->
+    <header class="sticky top-0 z-40 border-b border-slate-800/80 bg-slate-900/90 backdrop-blur-md px-4 lg:px-8 py-3 flex flex-wrap items-center justify-between gap-3">
+        <!-- Brand & App Identity -->
+        <div class="flex items-center gap-3">
+            <div class="w-10 h-10 rounded-xl bg-gradient-to-tr from-blue-600 via-indigo-600 to-purple-600 flex items-center justify-center text-white font-bold text-lg shadow-lg shadow-blue-500/20">
+                <i class="fa-solid fa-shapes"></i>
+            </div>
+            <div>
+                <div class="flex items-center gap-2">
+                    <span class="font-bold text-white text-base tracking-tight">CMS Song Ngu</span>
+                    <span class="px-2.5 py-0.5 text-[10px] font-semibold uppercase rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/30">PRD 2.3 Verified</span>
+                </div>
+                <div class="text-xs text-slate-400 truncate max-w-xs md:max-w-md">Xây dựng một CMS kiểu WordPress: quản lý bài viết/trang, media, người dùng và phân quyền, plugin/hook, theme, REST API, đa ngôn ngữ vi/en</div>
+            </div>
+        </div>
+
+        <!-- DYNAMIC SCREEN TABS -->
+        <nav class="flex items-center bg-slate-950 p-1 rounded-xl border border-slate-800 overflow-x-auto max-w-full">
+            
+            <button onclick="switchScreen(&quot;SCR-01&quot;)" id="tab-SCR-01" class="nav-btn active px-3 py-1.5 rounded-lg text-xs font-medium text-slate-400 hover:text-white transition whitespace-nowrap flex items-center gap-1.5">
+                <i class="fa-solid fa-window-maximize text-xs"></i> SCR-01: Bảng Điều Khiển Trung Tâm
+            </button>
+            <button onclick="switchScreen(&quot;SCR-02&quot;)" id="tab-SCR-02" class="nav-btn  px-3 py-1.5 rounded-lg text-xs font-medium text-slate-400 hover:text-white transition whitespace-nowrap flex items-center gap-1.5">
+                <i class="fa-solid fa-filter text-xs"></i> SCR-02: Danh Mục Dữ Liệu &amp; Tìm Kiếm
+            </button>
+            <button onclick="switchScreen(&quot;SCR-03&quot;)" id="tab-SCR-03" class="nav-btn  px-3 py-1.5 rounded-lg text-xs font-medium text-slate-400 hover:text-white transition whitespace-nowrap flex items-center gap-1.5">
+                <i class="fa-solid fa-circle-info text-xs"></i> SCR-03: Chi Tiết &amp; Biểu Mẫu Thao Tác
+            </button>
+        </nav>
+
+        <!-- Invariants Badge & Status -->
+        <div class="flex items-center gap-2">
+            <button onclick="toggleInvariantsDrawer()" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold border border-slate-700 transition flex items-center gap-1.5">
+                <i class="fa-solid fa-scale-balanced text-blue-400"></i> 3 Luật Bất Biến (INV)
+            </button>
+        </div>
+    </header>
+
+    <!-- MAIN MULTI-SCREEN CONTAINER -->
+    <main class="flex-1 max-w-7xl w-full mx-auto px-4 lg:px-8 py-6">
+        
+            <div id="screen-SCR-01" class="screen-view  space-y-6">
+                <div class="state-loading hidden">
+            <div class="space-y-4">
+                <div class="text-xs text-blue-400 font-mono flex items-center gap-2">
+                    <i class="fa-solid fa-spinner fa-spin"></i> Skeleton Cards shimmer animation
+                </div>
+                <div class="grid grid-cols-2 md:grid-cols-4 gap-4 animate-pulse">
+                    <div class="h-60 bg-slate-900/60 border border-slate-800 rounded-2xl p-4 space-y-3"><div class="h-28 bg-slate-800/60 rounded-xl"></div><div class="h-4 bg-slate-800 rounded w-3/4"></div><div class="h-4 bg-slate-800 rounded w-1/2"></div></div><div class="h-60 bg-slate-900/60 border border-slate-800 rounded-2xl p-4 space-y-3"><div class="h-28 bg-slate-800/60 rounded-xl"></div><div class="h-4 bg-slate-800 rounded w-3/4"></div><div class="h-4 bg-slate-800 rounded w-1/2"></div></div><div class="h-60 bg-slate-900/60 border border-slate-800 rounded-2xl p-4 space-y-3"><div class="h-28 bg-slate-800/60 rounded-xl"></div><div class="h-4 bg-slate-800 rounded w-3/4"></div><div class="h-4 bg-slate-800 rounded w-1/2"></div></div><div class="h-60 bg-slate-900/60 border border-slate-800 rounded-2xl p-4 space-y-3"><div class="h-28 bg-slate-800/60 rounded-xl"></div><div class="h-4 bg-slate-800 rounded w-3/4"></div><div class="h-4 bg-slate-800 rounded w-1/2"></div></div>
+                </div>
+            </div></div>
+                <div class="state-empty hidden">
+        <div class="p-12 text-center rounded-2xl bg-slate-900/40 border border-dashed border-slate-800 space-y-4">
+            <div class="w-16 h-16 rounded-2xl bg-slate-800/60 flex items-center justify-center text-slate-400 text-2xl mx-auto">
+                <i class="fa-solid fa-inbox"></i>
+            </div>
+            <div class="space-y-1">
+                <h4 class="font-bold text-white text-base">Trạng Thái Rỗng (Bảng Điều Khiển Trung Tâm)</h4>
+                <p class="text-xs text-slate-400 max-w-md mx-auto">Chưa có bản ghi hoạt động nào</p>
+            </div>
+            <div class="pt-2">
+                <button onclick="setScreenState('success')" class="px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white rounded-xl text-xs font-semibold shadow-lg shadow-blue-600/20 transition flex items-center gap-2 mx-auto">
+                    <i class="fa-solid fa-plus"></i> Khởi tạo dữ liệu mẫu
+                </button>
+            </div>
+        </div></div>
+                <div class="state-error hidden">
+        <div class="p-5 rounded-2xl bg-red-950/30 border border-red-800/50 flex flex-wrap items-center justify-between gap-4">
+            <div class="flex items-center gap-3.5">
+                <div class="w-10 h-10 rounded-xl bg-red-500/20 text-red-400 flex items-center justify-center text-lg flex-shrink-0">
+                    <i class="fa-solid fa-triangle-exclamation"></i>
+                </div>
+                <div>
+                    <div class="font-bold text-sm text-red-300">Cảnh Báo Lỗi / Vi Phạm Hệ Thống (HTTP Error / Invariant Broken)</div>
+                    <div class="text-xs text-red-400/90">Lỗi kết nối máy chủ dịch vụ</div>
+                </div>
+            </div>
+            <div class="flex items-center gap-2">
+                <button onclick="setScreenState('success')" class="px-3.5 py-1.5 bg-red-600 hover:bg-red-500 text-white rounded-xl text-xs font-semibold shadow transition flex items-center gap-1.5">
+                    <i class="fa-solid fa-rotate-right"></i> Thử lại
+                </button>
+            </div>
+        </div></div>
+                <div class="state-success space-y-6">
+            <div class="space-y-6">
+                <!-- Enterprise Dashboard & KPI -->
+                <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+                    <div class="p-4 rounded-2xl bg-slate-900/60 border border-slate-800">
+                        <div class="text-[11px] text-slate-400 uppercase font-semibold">Tổng Bản Ghi Hoạt Động</div>
+                        <div class="text-2xl font-extrabold text-white mt-1">2,845 <span class="text-xs text-emerald-400 font-normal">↑ 12%</span></div>
+                    </div>
+                    <div class="p-4 rounded-2xl bg-slate-900/60 border border-slate-800">
+                        <div class="text-[11px] text-slate-400 uppercase font-semibold">Tuân Thủ Bất Biến (Invariants)</div>
+                        <div class="text-2xl font-extrabold text-emerald-400 mt-1">100% <span class="text-xs text-slate-400 font-normal">Verified</span></div>
+                    </div>
+                    <div class="p-4 rounded-2xl bg-slate-900/60 border border-slate-800">
+                        <div class="text-[11px] text-slate-400 uppercase font-semibold">Tình Trạng Hệ Thống</div>
+                        <div class="text-2xl font-extrabold text-blue-400 mt-1 flex items-center gap-2">
+                            <span class="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse"></span> ACTIVE
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Dynamic Entity Datatable -->
+                <div class="p-6 rounded-2xl bg-slate-900/60 border border-slate-800 space-y-4">
+                    <div class="flex flex-wrap items-center justify-between gap-3">
+                        <div>
+                            <h3 class="font-bold text-white text-base">Bảng Điều Khiển Trung Tâm</h3>
+                            <p class="text-xs text-slate-400">Tổng quan hoạt động và các chỉ số KPI nghiệp vụ</p>
+                        </div>
+                        <div class="flex items-center gap-2">
+                            <button onclick="promptGenericRecord()" class="px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white rounded-xl text-xs font-semibold shadow transition flex items-center gap-1.5">
+                                <i class="fa-solid fa-plus"></i> Thêm Bản Ghi Mới
+                            </button>
+                        </div>
+                    </div>
+
+                    <div class="overflow-x-auto rounded-xl border border-slate-800">
+                        <table class="w-full text-left text-xs text-slate-300">
+                            <thead class="bg-slate-950 text-slate-400 font-semibold border-b border-slate-800">
+                                <tr>
+                                    <th class="p-3">MÃ ĐỊNH DANH</th>
+                                    <th class="p-3">TIÊU ĐỀ / ĐỐI TƯỢNG</th>
+                                    <th class="p-3">PHÂN LOẠI</th>
+                                    <th class="p-3">THỜI GIAN TẠO</th>
+                                    <th class="p-3">TRẠNG THÁI</th>
+                                    <th class="p-3">THAO TÁC</th>
+                                </tr>
+                            </thead>
+                            <tbody id="genericTableBody" class="divide-y divide-slate-800/60 bg-slate-900/30">
+                                <tr>
+                                    <td class="p-3 font-mono text-blue-400 font-bold">REC-001</td>
+                                    <td class="p-3 font-semibold text-white">Khởi tạo quy trình kiểm toán tự động</td>
+                                    <td class="p-3">Hệ thống</td>
+                                    <td class="p-3 text-slate-400">10:30:15</td>
+                                    <td class="p-3"><span class="px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 text-[10px] font-bold">APPROVED</span></td>
+                                    <td class="p-3"><button onclick="showToast('Đã lưu thay đổi!')" class="text-blue-400 hover:text-white font-medium">Chi tiết</button></td>
+                                </tr>
+                                <tr>
+                                    <td class="p-3 font-mono text-blue-400 font-bold">REC-002</td>
+                                    <td class="p-3 font-semibold text-white">Xác nhận phân quyền người dùng</td>
+                                    <td class="p-3">Bảo mật</td>
+                                    <td class="p-3 text-slate-400">10:31:00</td>
+                                    <td class="p-3"><span class="px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 text-[10px] font-bold">VERIFIED</span></td>
+                                    <td class="p-3"><button onclick="showToast('Đã lưu thay đổi!')" class="text-blue-400 hover:text-white font-medium">Chi tiết</button></td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div></div>
+            </div>
+            <div id="screen-SCR-02" class="screen-view hidden space-y-6">
+                <div class="state-loading hidden">
+            <div class="space-y-4">
+                <div class="text-xs text-blue-400 font-mono flex items-center gap-2">
+                    <i class="fa-solid fa-spinner fa-spin"></i> Skeleton Grid dữ liệu kèm bộ lọc
+                </div>
+                <div class="grid grid-cols-2 md:grid-cols-4 gap-4 animate-pulse">
+                    <div class="h-60 bg-slate-900/60 border border-slate-800 rounded-2xl p-4 space-y-3"><div class="h-28 bg-slate-800/60 rounded-xl"></div><div class="h-4 bg-slate-800 rounded w-3/4"></div><div class="h-4 bg-slate-800 rounded w-1/2"></div></div><div class="h-60 bg-slate-900/60 border border-slate-800 rounded-2xl p-4 space-y-3"><div class="h-28 bg-slate-800/60 rounded-xl"></div><div class="h-4 bg-slate-800 rounded w-3/4"></div><div class="h-4 bg-slate-800 rounded w-1/2"></div></div><div class="h-60 bg-slate-900/60 border border-slate-800 rounded-2xl p-4 space-y-3"><div class="h-28 bg-slate-800/60 rounded-xl"></div><div class="h-4 bg-slate-800 rounded w-3/4"></div><div class="h-4 bg-slate-800 rounded w-1/2"></div></div><div class="h-60 bg-slate-900/60 border border-slate-800 rounded-2xl p-4 space-y-3"><div class="h-28 bg-slate-800/60 rounded-xl"></div><div class="h-4 bg-slate-800 rounded w-3/4"></div><div class="h-4 bg-slate-800 rounded w-1/2"></div></div>
+                </div>
+            </div></div>
+                <div class="state-empty hidden">
+        <div class="p-12 text-center rounded-2xl bg-slate-900/40 border border-dashed border-slate-800 space-y-4">
+            <div class="w-16 h-16 rounded-2xl bg-slate-800/60 flex items-center justify-center text-slate-400 text-2xl mx-auto">
+                <i class="fa-solid fa-inbox"></i>
+            </div>
+            <div class="space-y-1">
+                <h4 class="font-bold text-white text-base">Trạng Thái Rỗng (Danh Mục Dữ Liệu &amp; Tìm Kiếm)</h4>
+                <p class="text-xs text-slate-400 max-w-md mx-auto">Không có bản ghi phù hợp với tiêu chí lọc</p>
+            </div>
+            <div class="pt-2">
+                <button onclick="setScreenState('success')" class="px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white rounded-xl text-xs font-semibold shadow-lg shadow-blue-600/20 transition flex items-center gap-2 mx-auto">
+                    <i class="fa-solid fa-plus"></i> Khởi tạo dữ liệu mẫu
+                </button>
+            </div>
+        </div></div>
+                <div class="state-error hidden">
+        <div class="p-5 rounded-2xl bg-red-950/30 border border-red-800/50 flex flex-wrap items-center justify-between gap-4">
+            <div class="flex items-center gap-3.5">
+                <div class="w-10 h-10 rounded-xl bg-red-500/20 text-red-400 flex items-center justify-center text-lg flex-shrink-0">
+                    <i class="fa-solid fa-triangle-exclamation"></i>
+                </div>
+                <div>
+                    <div class="font-bold text-sm text-red-300">Cảnh Báo Lỗi / Vi Phạm Hệ Thống (HTTP Error / Invariant Broken)</div>
+                    <div class="text-xs text-red-400/90">Lỗi nạp danh mục dữ liệu</div>
+                </div>
+            </div>
+            <div class="flex items-center gap-2">
+                <button onclick="setScreenState('success')" class="px-3.5 py-1.5 bg-red-600 hover:bg-red-500 text-white rounded-xl text-xs font-semibold shadow transition flex items-center gap-1.5">
+                    <i class="fa-solid fa-rotate-right"></i> Thử lại
+                </button>
+            </div>
+        </div></div>
+                <div class="state-success space-y-6">
+            <div class="space-y-6">
+                <!-- Enterprise Dashboard & KPI -->
+                <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+                    <div class="p-4 rounded-2xl bg-slate-900/60 border border-slate-800">
+                        <div class="text-[11px] text-slate-400 uppercase font-semibold">Tổng Bản Ghi Hoạt Động</div>
+                        <div class="text-2xl font-extrabold text-white mt-1">2,845 <span class="text-xs text-emerald-400 font-normal">↑ 12%</span></div>
+                    </div>
+                    <div class="p-4 rounded-2xl bg-slate-900/60 border border-slate-800">
+                        <div class="text-[11px] text-slate-400 uppercase font-semibold">Tuân Thủ Bất Biến (Invariants)</div>
+                        <div class="text-2xl font-extrabold text-emerald-400 mt-1">100% <span class="text-xs text-slate-400 font-normal">Verified</span></div>
+                    </div>
+                    <div class="p-4 rounded-2xl bg-slate-900/60 border border-slate-800">
+                        <div class="text-[11px] text-slate-400 uppercase font-semibold">Tình Trạng Hệ Thống</div>
+                        <div class="text-2xl font-extrabold text-blue-400 mt-1 flex items-center gap-2">
+                            <span class="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse"></span> ACTIVE
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Dynamic Entity Datatable -->
+                <div class="p-6 rounded-2xl bg-slate-900/60 border border-slate-800 space-y-4">
+                    <div class="flex flex-wrap items-center justify-between gap-3">
+                        <div>
+                            <h3 class="font-bold text-white text-base">Danh Mục Dữ Liệu &amp; Tìm Kiếm</h3>
+                            <p class="text-xs text-slate-400">Duyệt danh sách, tìm kiếm không dấu và lọc đa tiêu chí</p>
+                        </div>
+                        <div class="flex items-center gap-2">
+                            <button onclick="promptGenericRecord()" class="px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white rounded-xl text-xs font-semibold shadow transition flex items-center gap-1.5">
+                                <i class="fa-solid fa-plus"></i> Thêm Bản Ghi Mới
+                            </button>
+                        </div>
+                    </div>
+
+                    <div class="overflow-x-auto rounded-xl border border-slate-800">
+                        <table class="w-full text-left text-xs text-slate-300">
+                            <thead class="bg-slate-950 text-slate-400 font-semibold border-b border-slate-800">
+                                <tr>
+                                    <th class="p-3">MÃ ĐỊNH DANH</th>
+                                    <th class="p-3">TIÊU ĐỀ / ĐỐI TƯỢNG</th>
+                                    <th class="p-3">PHÂN LOẠI</th>
+                                    <th class="p-3">THỜI GIAN TẠO</th>
+                                    <th class="p-3">TRẠNG THÁI</th>
+                                    <th class="p-3">THAO TÁC</th>
+                                </tr>
+                            </thead>
+                            <tbody id="genericTableBody" class="divide-y divide-slate-800/60 bg-slate-900/30">
+                                <tr>
+                                    <td class="p-3 font-mono text-blue-400 font-bold">REC-001</td>
+                                    <td class="p-3 font-semibold text-white">Khởi tạo quy trình kiểm toán tự động</td>
+                                    <td class="p-3">Hệ thống</td>
+                                    <td class="p-3 text-slate-400">10:30:15</td>
+                                    <td class="p-3"><span class="px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 text-[10px] font-bold">APPROVED</span></td>
+                                    <td class="p-3"><button onclick="showToast('Đã lưu thay đổi!')" class="text-blue-400 hover:text-white font-medium">Chi tiết</button></td>
+                                </tr>
+                                <tr>
+                                    <td class="p-3 font-mono text-blue-400 font-bold">REC-002</td>
+                                    <td class="p-3 font-semibold text-white">Xác nhận phân quyền người dùng</td>
+                                    <td class="p-3">Bảo mật</td>
+                                    <td class="p-3 text-slate-400">10:31:00</td>
+                                    <td class="p-3"><span class="px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 text-[10px] font-bold">VERIFIED</span></td>
+                                    <td class="p-3"><button onclick="showToast('Đã lưu thay đổi!')" class="text-blue-400 hover:text-white font-medium">Chi tiết</button></td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div></div>
+            </div>
+            <div id="screen-SCR-03" class="screen-view hidden space-y-6">
+                <div class="state-loading hidden">
+            <div class="p-8 rounded-2xl bg-slate-900/60 border border-slate-800 animate-pulse space-y-4">
+                <div class="h-6 w-1/3 bg-slate-800 rounded-lg"></div>
+                <div class="text-xs text-blue-400 font-mono flex items-center gap-2">
+                    <i class="fa-solid fa-spinner fa-spin"></i> Skeleton Form nạp thông tin
+                </div>
+                <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+                    <div class="h-24 bg-slate-800/50 rounded-xl"></div>
+                    <div class="h-24 bg-slate-800/50 rounded-xl"></div>
+                    <div class="h-24 bg-slate-800/50 rounded-xl"></div>
+                </div>
+            </div></div>
+                <div class="state-empty hidden">
+        <div class="p-12 text-center rounded-2xl bg-slate-900/40 border border-dashed border-slate-800 space-y-4">
+            <div class="w-16 h-16 rounded-2xl bg-slate-800/60 flex items-center justify-center text-slate-400 text-2xl mx-auto">
+                <i class="fa-solid fa-inbox"></i>
+            </div>
+            <div class="space-y-1">
+                <h4 class="font-bold text-white text-base">Trạng Thái Rỗng (Chi Tiết &amp; Biểu Mẫu Thao Tác)</h4>
+                <p class="text-xs text-slate-400 max-w-md mx-auto">Bản ghi không tồn tại hoặc đã bị lưu trữ</p>
+            </div>
+            <div class="pt-2">
+                <button onclick="setScreenState('success')" class="px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white rounded-xl text-xs font-semibold shadow-lg shadow-blue-600/20 transition flex items-center gap-2 mx-auto">
+                    <i class="fa-solid fa-plus"></i> Khởi tạo dữ liệu mẫu
+                </button>
+            </div>
+        </div></div>
+                <div class="state-error hidden">
+        <div class="p-5 rounded-2xl bg-red-950/30 border border-red-800/50 flex flex-wrap items-center justify-between gap-4">
+            <div class="flex items-center gap-3.5">
+                <div class="w-10 h-10 rounded-xl bg-red-500/20 text-red-400 flex items-center justify-center text-lg flex-shrink-0">
+                    <i class="fa-solid fa-triangle-exclamation"></i>
+                </div>
+                <div>
+                    <div class="font-bold text-sm text-red-300">Cảnh Báo Lỗi / Vi Phạm Hệ Thống (HTTP Error / Invariant Broken)</div>
+                    <div class="text-xs text-red-400/90">Cập nhật thất bại do vi phạm ràng buộc dữ liệu</div>
+                </div>
+            </div>
+            <div class="flex items-center gap-2">
+                <button onclick="setScreenState('success')" class="px-3.5 py-1.5 bg-red-600 hover:bg-red-500 text-white rounded-xl text-xs font-semibold shadow transition flex items-center gap-1.5">
+                    <i class="fa-solid fa-rotate-right"></i> Thử lại
+                </button>
+            </div>
+        </div></div>
+                <div class="state-success space-y-6">
+            <div class="space-y-6">
+                <!-- Enterprise Dashboard & KPI -->
+                <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+                    <div class="p-4 rounded-2xl bg-slate-900/60 border border-slate-800">
+                        <div class="text-[11px] text-slate-400 uppercase font-semibold">Tổng Bản Ghi Hoạt Động</div>
+                        <div class="text-2xl font-extrabold text-white mt-1">2,845 <span class="text-xs text-emerald-400 font-normal">↑ 12%</span></div>
+                    </div>
+                    <div class="p-4 rounded-2xl bg-slate-900/60 border border-slate-800">
+                        <div class="text-[11px] text-slate-400 uppercase font-semibold">Tuân Thủ Bất Biến (Invariants)</div>
+                        <div class="text-2xl font-extrabold text-emerald-400 mt-1">100% <span class="text-xs text-slate-400 font-normal">Verified</span></div>
+                    </div>
+                    <div class="p-4 rounded-2xl bg-slate-900/60 border border-slate-800">
+                        <div class="text-[11px] text-slate-400 uppercase font-semibold">Tình Trạng Hệ Thống</div>
+                        <div class="text-2xl font-extrabold text-blue-400 mt-1 flex items-center gap-2">
+                            <span class="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse"></span> ACTIVE
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Dynamic Entity Datatable -->
+                <div class="p-6 rounded-2xl bg-slate-900/60 border border-slate-800 space-y-4">
+                    <div class="flex flex-wrap items-center justify-between gap-3">
+                        <div>
+                            <h3 class="font-bold text-white text-base">Chi Tiết &amp; Biểu Mẫu Thao Tác</h3>
+                            <p class="text-xs text-slate-400">Xem chi tiết bản ghi và cập nhật theo luật bất biến</p>
+                        </div>
+                        <div class="flex items-center gap-2">
+                            <button onclick="promptGenericRecord()" class="px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white rounded-xl text-xs font-semibold shadow transition flex items-center gap-1.5">
+                                <i class="fa-solid fa-plus"></i> Thêm Bản Ghi Mới
+                            </button>
+                        </div>
+                    </div>
+
+                    <div class="overflow-x-auto rounded-xl border border-slate-800">
+                        <table class="w-full text-left text-xs text-slate-300">
+                            <thead class="bg-slate-950 text-slate-400 font-semibold border-b border-slate-800">
+                                <tr>
+                                    <th class="p-3">MÃ ĐỊNH DANH</th>
+                                    <th class="p-3">TIÊU ĐỀ / ĐỐI TƯỢNG</th>
+                                    <th class="p-3">PHÂN LOẠI</th>
+                                    <th class="p-3">THỜI GIAN TẠO</th>
+                                    <th class="p-3">TRẠNG THÁI</th>
+                                    <th class="p-3">THAO TÁC</th>
+                                </tr>
+                            </thead>
+                            <tbody id="genericTableBody" class="divide-y divide-slate-800/60 bg-slate-900/30">
+                                <tr>
+                                    <td class="p-3 font-mono text-blue-400 font-bold">REC-001</td>
+                                    <td class="p-3 font-semibold text-white">Khởi tạo quy trình kiểm toán tự động</td>
+                                    <td class="p-3">Hệ thống</td>
+                                    <td class="p-3 text-slate-400">10:30:15</td>
+                                    <td class="p-3"><span class="px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 text-[10px] font-bold">APPROVED</span></td>
+                                    <td class="p-3"><button onclick="showToast('Đã lưu thay đổi!')" class="text-blue-400 hover:text-white font-medium">Chi tiết</button></td>
+                                </tr>
+                                <tr>
+                                    <td class="p-3 font-mono text-blue-400 font-bold">REC-002</td>
+                                    <td class="p-3 font-semibold text-white">Xác nhận phân quyền người dùng</td>
+                                    <td class="p-3">Bảo mật</td>
+                                    <td class="p-3 text-slate-400">10:31:00</td>
+                                    <td class="p-3"><span class="px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 text-[10px] font-bold">VERIFIED</span></td>
+                                    <td class="p-3"><button onclick="showToast('Đã lưu thay đổi!')" class="text-blue-400 hover:text-white font-medium">Chi tiết</button></td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div></div>
+            </div>
+    </main>
+
+    <!-- INVARIANTS DRAWER -->
+    <div id="invariantsDrawer" class="hidden fixed inset-y-0 right-0 z-50 w-full max-w-md bg-slate-900 border-l border-slate-800 p-6 shadow-2xl flex flex-col justify-between overflow-y-auto">
+        <div class="space-y-4">
+            <div class="flex items-center justify-between border-b border-slate-800 pb-3">
+                <h3 class="font-bold text-white text-base flex items-center gap-2">
+                    <i class="fa-solid fa-scale-balanced text-blue-400"></i> Bảng Luật Bất Biến (Domain Invariants)
+                </h3>
+                <button onclick="toggleInvariantsDrawer()" class="text-slate-400 hover:text-white"><i class="fa-solid fa-xmark text-lg"></i></button>
+            </div>
+            <div class="space-y-3">
+                
+            <div class="p-3.5 rounded-xl bg-slate-950 border border-slate-800 space-y-1">
+                <div class="flex items-center justify-between">
+                    <span class="font-mono text-xs font-bold text-blue-400">INV-01</span>
+                    <span class="text-[10px] px-2 py-0.5 rounded bg-blue-500/10 text-blue-300 font-semibold">Schema Validation &amp; Type Check</span>
+                </div>
+                <div class="font-semibold text-white text-xs">Bảo Toàn Dữ Liệu Hợp Lệ</div>
+                <p class="text-[11px] text-slate-400 leading-relaxed">Mọi trường dữ liệu số lượng/giá trị bắt buộc là số nguyên dương và không được để trống.</p>
+                <div class="text-[10px] text-red-400 font-mono mt-1">Vi phạm: Từ chối ghi dữ liệu, trả về lỗi 422 Unprocessable Entity</div>
+            </div>
+            <div class="p-3.5 rounded-xl bg-slate-950 border border-slate-800 space-y-1">
+                <div class="flex items-center justify-between">
+                    <span class="font-mono text-xs font-bold text-blue-400">INV-02</span>
+                    <span class="text-[10px] px-2 py-0.5 rounded bg-blue-500/10 text-blue-300 font-semibold">UNIQUE Database Constraint</span>
+                </div>
+                <div class="font-semibold text-white text-xs">Định Danh Duy Nhất (Uniqueness)</div>
+                <p class="text-[11px] text-slate-400 leading-relaxed">Mỗi thực thể nghiệp vụ bắt buộc có mã định danh duy nhất trong toàn hệ thống.</p>
+                <div class="text-[10px] text-red-400 font-mono mt-1">Vi phạm: Báo lỗi DuplicateKeyException, yêu cầu sinh mã mới</div>
+            </div>
+            <div class="p-3.5 rounded-xl bg-slate-950 border border-slate-800 space-y-1">
+                <div class="flex items-center justify-between">
+                    <span class="font-mono text-xs font-bold text-blue-400">INV-03</span>
+                    <span class="text-[10px] px-2 py-0.5 rounded bg-blue-500/10 text-blue-300 font-semibold">Immutable Event Stream</span>
+                </div>
+                <div class="font-semibold text-white text-xs">Nhật Ký Kiểm Toán Bất Biến (Audit Trail)</div>
+                <p class="text-[11px] text-slate-400 leading-relaxed">Mọi hành động thêm/sửa/xóa đều được ghi vết dạng Append-Only kèm thời gian thực.</p>
+                <div class="text-[10px] text-red-400 font-mono mt-1">Vi phạm: Hủy giao dịch nếu không thể ghi nhật ký kiểm toán</div>
+            </div>
+            </div>
+        </div>
+        <div class="pt-4 border-t border-slate-800">
+            <button onclick="toggleInvariantsDrawer()" class="w-full py-2 bg-slate-800 hover:bg-slate-700 text-white rounded-xl text-xs font-semibold">Đóng Bảng Tra Cứu</button>
+        </div>
+    </div>
+
+    
+
+    <!-- OCC CONFLICT 409 MODAL -->
+    <div id="modalOCC" class="hidden fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+        <div class="bg-slate-900 border border-amber-500/40 rounded-3xl max-w-lg w-full p-6 space-y-4 shadow-2xl">
+            <div class="flex items-center gap-3 text-amber-400">
+                <div class="w-10 h-10 rounded-xl bg-amber-500/10 flex items-center justify-center text-xl flex-shrink-0 border border-amber-500/30">
+                    <i class="fa-solid fa-triangle-exclamation"></i>
+                </div>
+                <div>
+                    <h3 class="font-bold text-white text-base">Xung Đột Cập Nhật Đồng Thời (HTTP 409 Conflict)</h3>
+                    <p class="text-xs text-slate-400">Optimistic Concurrency Control Invariant Violated</p>
+                </div>
+            </div>
+            <div class="p-3.5 rounded-xl bg-slate-950 border border-slate-800 text-xs space-y-2">
+                <div class="text-slate-300">Bản ghi đã bị cập nhật bởi phiên làm việc khác trong khi bạn đang thao tác:</div>
+                <div class="grid grid-cols-2 gap-2 text-[11px]">
+                    <div class="p-2 rounded bg-slate-900 border border-slate-800"><span class="text-slate-500">Phiên bản của bạn:</span><div class="font-bold text-red-400">v1.0 (Stale)</div></div>
+                    <div class="p-2 rounded bg-slate-900 border border-slate-800"><span class="text-slate-500">Phiên bản hiện hành:</span><div class="font-bold text-emerald-400">v1.1 (Committed)</div></div>
+                </div>
+            </div>
+            <div class="flex items-center gap-2">
+                <button onclick="closeModalOCC()" class="flex-1 py-2 bg-amber-600 hover:bg-amber-500 text-white rounded-xl text-xs font-bold transition">Tải Lại Dữ Liệu Mới Nhất</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- TOAST NOTIFICATION -->
+    <div id="toast" class="hidden fixed bottom-6 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-white text-xs font-medium shadow-2xl flex items-center gap-2">
+        <i class="fa-solid fa-circle-check text-emerald-400"></i> <span id="toastMsg">Thao tác thành công!</span>
+    </div>
+
+    <!-- CLIENT INTERACTIVE ENGINE -->
+    <script>
+        let currentScreen = "SCR-01";
+        let currentSimulationState = 'success';
+        const specData = JSON.parse(document.getElementById('spec-data').textContent);
+        function escapeHtml(value) {
+            return String(value).replace(/[&<>"']/g, (char) => ({
+                '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+            })[char]);
+        }
+
+        const mockProducts = [];
+
+        // Screen Switcher
+        function switchScreen(screenId) {
+            currentScreen = screenId;
+            document.querySelectorAll('.screen-view').forEach(el => el.classList.add('hidden'));
+            document.querySelectorAll('.nav-btn').forEach(btn => btn.classList.remove('active'));
+
+            const target = document.getElementById('screen-' + screenId);
+            if (target) target.classList.remove('hidden');
+
+            const tab = document.getElementById('tab-' + screenId);
+            if (tab) tab.classList.add('active');
+
+            // Apply current simulation state to the active screen
+            setScreenState(currentSimulationState);
+        }
+
+        // PRD 2.3 4-State Simulator (Loading, Empty, Error, Success)
+        function setScreenState(state) {
+            currentSimulationState = state;
+            const activeView = document.getElementById('screen-' + currentScreen);
+            if (!activeView) return;
+
+            activeView.querySelectorAll('.state-loading, .state-empty, .state-error, .state-success').forEach(el => el.classList.add('hidden'));
+
+            if (state === 'loading') {
+                const el = activeView.querySelector('.state-loading');
+                if (el) el.classList.remove('hidden');
+            } else if (state === 'empty') {
+                const el = activeView.querySelector('.state-empty');
+                if (el) el.classList.remove('hidden');
+            } else if (state === 'error') {
+                const el = activeView.querySelector('.state-error');
+                if (el) el.classList.remove('hidden');
+            } else {
+                const el = activeView.querySelector('.state-success');
+                if (el) el.classList.remove('hidden');
+            }
+        }
+
+        function toggleInvariantsDrawer() {
+            const d = document.getElementById('invariantsDrawer');
+            d.classList.toggle('hidden');
+        }
+
+                function promptGenericRecord() {
+            const title = prompt("Nhập tiêu đề bản ghi nghiệp vụ mới:");
+            if (!title || !title.trim()) return;
+            const tbody = document.getElementById('genericTableBody');
+            if (tbody) {
+                const recId = 'REC-00' + (tbody.children.length + 1);
+                const tr = document.createElement('tr');
+                tr.innerHTML = `
+                    <td class="p-3 font-mono text-blue-400 font-bold">${recId}</td>
+                    <td class="p-3 font-semibold text-white">${escapeHtml(title)}</td>
+                    <td class="p-3">Người dùng</td>
+                    <td class="p-3 text-slate-400">Vừa xong</td>
+                    <td class="p-3"><span class="px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 text-[10px] font-bold">CREATED</span></td>
+                    <td class="p-3"><button onclick="showToast('Đã lưu thay đổi!')" class="text-blue-400 hover:text-white font-medium">Chi tiết</button></td>
+                `;
+                tbody.prepend(tr);
+                showToast("Đã tạo bản ghi " + recId + " thành công!");
+            }
+        }
+
+
+        function showToast(msg) {
+            const t = document.getElementById('toast');
+            document.getElementById('toastMsg').innerText = msg;
+            t.classList.remove('hidden');
+            setTimeout(() => t.classList.add('hidden'), 3000);
+        }
+
+        // =====================================================================
+        // TWO-WAY HOST BRIDGE (OPEN-DESIGN ARCHITECTURE PATTERN)
+        // =====================================================================
+        window.__AISDO_BRIDGE__ = {
+            inspectMode: false,
+            init() {
+                window.addEventListener('message', (event) => {
+                    if (event.source !== window.parent || window.parent === window) return;
+                    const data = event.data;
+                    if (!data || typeof data !== 'object') return;
+                    if (data.type === 'AISDO_SET_STATE') {
+                        setScreenState(data.state);
+                    } else if (data.type === 'AISDO_SWITCH_SCREEN') {
+                        switchScreen(data.screenId);
+                    } else if (data.type === 'AISDO_TOGGLE_INSPECT') {
+                        this.inspectMode = !!data.enabled;
+                        if (!this.inspectMode) {
+                            document.querySelectorAll('.aisdo-inspect-hover').forEach(el => el.classList.remove('aisdo-inspect-hover'));
+                        }
+                    }
+                });
+
+                document.addEventListener('mouseover', (e) => {
+                    if (!this.inspectMode) return;
+                    e.stopPropagation();
+                    e.target.classList.add('aisdo-inspect-hover');
+                }, true);
+
+                document.addEventListener('mouseout', (e) => {
+                    if (!this.inspectMode) return;
+                    e.target.classList.remove('aisdo-inspect-hover');
+                }, true);
+
+                document.addEventListener('click', (e) => {
+                    if (!this.inspectMode) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const el = e.target;
+                    el.classList.remove('aisdo-inspect-hover');
+                    const tag = el.tagName.toLowerCase();
+                    const id = el.id ? '#' + el.id : '';
+                    const cls = el.className ? '.' + String(el.className).trim().split(/\s+/).slice(0, 3).join('.') : '';
+                    const preview = (el.innerText || el.textContent || '').trim().slice(0, 60);
+
+                    window.parent.postMessage({
+                        type: 'AISDO_ELEMENT_SELECTED',
+                        selector: tag + id + cls,
+                        tag: tag,
+                        preview: preview
+                    }, '*');
+                }, true);
+
+                window.parent.postMessage({ type: 'AISDO_SPEC_DATA', spec: specData }, '*');
+                window.parent.postMessage({ type: 'AISDO_BRIDGE_READY' }, '*');
+            }
+        };
+        window.__AISDO_BRIDGE__.init();
+
+        // Boot
+        switchScreen("SCR-01");
+    </script>
+</body>
+</html>
