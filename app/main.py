@@ -830,6 +830,8 @@ async def mutate_project_engagement(project_id: str, req: EngagementMutationPayl
             payload=req.payload,
             actor=req.actor or "Fox (CTO)",
         )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
