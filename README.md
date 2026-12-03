@@ -17,6 +17,13 @@
   8. `08 Ops & Monitor` — Vận hành, Giám sát SLA & Kịch bản ứng phó sự cố (DevOps David)
   9. `09 Close & Learn` — Nghiệm thu, AST Codemap & Tổng kết tri thức (PM & Team)
 
+- **Ba kịch bản bàn giao** (độc lập với loại SDLC Enterprise / Agile / Hotfix / Maintenance):
+  1. **Xây mới dài hạn (`greenfield`)** — sản phẩm lớn làm từ workspace trống, giữ ADR và cột mốc MS-01 → MS-04 trong nhiều tháng.
+  2. **Phát triển tiếp mã có sẵn (`brownfield`)** — vào Git repository đang chạy, chụp baseline, onboard, rồi thêm tính năng sau test bảo vệ.
+  3. **Tiếp quản dự án dở dang (`migration`)** — đánh giá hiện trạng, khoảng trống, nợ kỹ thuật và cắt chuyển theo WAVE-0 → WAVE-3.
+
+  Hồ sơ sống nằm ở `docs/ENGAGEMENT/CONTEXT.md` và đồng bộ hai chiều với `project_context`. Xây mới và tiếp quản dùng bản đồ quyết định Wayfinder. Mã có sẵn và tiếp quản hiểu codebase bằng Graphify cục bộ. Ký ức phân rã theo cường độ: episode phai dần, gist được thăng khi sổ đầy, brief chỉ nhận quy tắc công ty, gist và fact gần việc đang làm. Hướng dẫn: [docs/kich-ban-ban-giao.md](docs/kich-ban-ban-giao.md).
+
 - **Cổng Phê Duyệt An Toàn (Human-in-the-loop Gates):**
   - **Gate 1:** Phê duyệt PRD trước khi thiết kế kiến trúc.
   - **Gate 2:** Phê duyệt Kiến trúc trước khi phân rã task & viết mã.
@@ -128,6 +135,7 @@ python -m unittest discover -s tests -p "test_*.py" -v
 Bộ kiểm thử bao gồm:
 * `tests/test_aisdo_enterprise.py`: Kiểm tra toàn bộ chu trình 9 giai đoạn, RBAC, phân rã WBS, Git branching, chữ ký mật mã Gate và chuỗi Audit SHA-256.
 * `tests/test_sast_security.py`: Kiểm tra bộ quét AST SAST phát hiện Command Injection, SQL Injection, mã hóa yếu, hardcoded Secrets/Tokens.
+* `tests/test_delivery_scenarios.py`: Kiểm tra ba kịch bản bàn giao, baseline repository, wave cắt chuyển và hồ sơ sống.
 
 ---
 
@@ -145,7 +153,10 @@ AISDO/
 │   ├── circuit_breaker.py      # Circuit Breaker chống cascade failure
 │   ├── llm_client.py           # Định tuyến đa tầng OmniRoute / LLM Gateway
 │   ├── templates.py            # Mẫu chuẩn cho 9 giai đoạn tài liệu kỹ thuật
+│   ├── delivery_scenarios.py   # Ba kịch bản bàn giao, lộ trình, onboard và cắt chuyển
 │   └── seed_data.py            # Dữ liệu dự án mẫu khởi tạo
+├── docs/                       # Hướng dẫn vận hành
+│   └── kich-ban-ban-giao.md    # Cách dùng greenfield, brownfield và migration
 ├── data/                       # Dữ liệu hoạt động
 │   ├── aisdo_enterprise.db     # Cơ sở dữ liệu SQLite chế độ WAL
 │   └── projects.json           # Bản sao lưu snapshot JSON định kỳ

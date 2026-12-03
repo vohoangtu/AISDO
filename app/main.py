@@ -33,6 +33,7 @@ from app.real_runner import (
     real_runner, RELEASES_ROOT, WorkspaceFileTooLargeError, validate_git_remote_url
 )
 from app.templates import STAGE_SECTIONS
+from app.delivery_scenarios import list_delivery_scenarios
 
 app = FastAPI(title="AISDO Enterprise Platform — Company Production Edition", version="3.0.0")
 
@@ -460,6 +461,15 @@ class CreateProjectRequest(BaseModel):
     scale_tier: str = Field(default="1k", max_length=32)
     test_command: Optional[str] = Field(default="", max_length=2048)
     strict_production_mode: bool = False
+    delivery_scenario: str = Field(default="", max_length=64)
+    source_stack: str = Field(default="", max_length=128)
+    takeover_notes: str = Field(default="", max_length=4000)
+
+
+class EngagementMutationPayload(BaseModel):
+    action: str = Field(min_length=1, max_length=64)
+    payload: Dict[str, Any] = Field(default_factory=dict)
+    actor: Optional[str] = Field(default="Fox (CTO)", max_length=128)
 
 
 class GateDecisionRequest(BaseModel):
@@ -744,6 +754,11 @@ async def list_engine_models(payload: EngineTestPayload):
         raise HTTPException(status_code=503, detail="Không tải được danh sách model. Kiểm tra kết nối, đăng nhập và cấu hình engine.") from None
 
 
+@app.get("/api/delivery-scenarios")
+async def get_delivery_scenarios():
+    return list_delivery_scenarios()
+
+
 @app.get("/api/projects")
 async def get_projects():
     return project_storage.list_projects()
@@ -778,13 +793,37 @@ async def create_project(req: CreateProjectRequest):
             tech_stack=req.tech_stack,
             scale_tier=req.scale_tier,
             test_command=req.test_command or "",
-            strict_production_mode=req.strict_production_mode
+            strict_production_mode=req.strict_production_mode,
+            delivery_scenario=req.delivery_scenario,
+            source_stack=req.source_stack,
+            takeover_notes=req.takeover_notes,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
         _logger.exception("Failed to create project")
         raise HTTPException(status_code=500, detail=f"Lỗi khởi tạo dự án: {exc}") from exc
+
+
+@app.get("/api/projects/{project_id}/engagement")
+async def get_project_engagement(project_id: str):
+    try:
+        return orchestrator.get_engagement(project_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/projects/{project_id}/engagement")
+async def mutate_project_engagement(project_id: str, req: EngagementMutationPayload):
+    try:
+        return orchestrator.mutate_engagement(
+            project_id=project_id,
+            action=req.action,
+            payload=req.payload,
+            actor=req.actor or "Fox (CTO)",
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.delete("/api/projects/{project_id}")

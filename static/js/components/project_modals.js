@@ -12,6 +12,32 @@ function escapeProjectModalHtml(value) {
 
 function openNewProjectModal() {
   document.getElementById('newProjectModal').style.display = 'flex';
+  if (typeof syncNewProjectScenarioFields === 'function') syncNewProjectScenarioFields();
+}
+
+const NEW_PROJECT_SCENARIO_HINTS = {
+  greenfield: 'Workspace trống. AISDO giữ quyết định kiến trúc và bốn cột mốc suốt nhiều tháng. Không nhập repository có sẵn.',
+  brownfield: 'Cần gốc Git của hệ thống đang chạy. AISDO chụp baseline, lập checklist onboard, rồi mới thêm tính năng sau test bảo vệ.',
+  migration: 'Cần gốc Git của phần việc dở dang. AISDO lập phiếu hiện trạng, sổ nợ và bốn wave cắt chuyển. Stack đích là tech stack đã chọn.'
+};
+
+function syncNewProjectScenarioFields() {
+  const scenario = (document.getElementById('npScenario') || {}).value || 'greenfield';
+  const hint = document.getElementById('npScenarioHint');
+  if (hint) hint.textContent = NEW_PROJECT_SCENARIO_HINTS[scenario] || '';
+  const migration = document.getElementById('npMigrationFields');
+  if (migration) migration.style.display = scenario === 'migration' ? 'block' : 'none';
+  const repo = document.getElementById('npRepoPath');
+  const inPlace = document.getElementById('npInPlaceRepo');
+  const needsRepo = scenario === 'brownfield' || scenario === 'migration';
+  if (repo) {
+    repo.disabled = !needsRepo;
+    if (!needsRepo) repo.value = '';
+  }
+  if (inPlace) {
+    inPlace.disabled = !needsRepo;
+    if (!needsRepo) inPlace.checked = false;
+  }
 }
 
 function closeNewProjectModal() {
@@ -22,8 +48,11 @@ async function submitNewProject(btn) {
   const name = document.getElementById('npName').value.trim();
   const idea = document.getElementById('npIdea').value.trim();
   const type = document.getElementById('npType').value;
+  const scenario = (document.getElementById('npScenario') && document.getElementById('npScenario').value) || 'greenfield';
   const privacy = document.getElementById('npPrivacy').checked;
   const existing_repo_path = (document.getElementById('npRepoPath') && document.getElementById('npRepoPath').value.trim()) || '';
+  const source_stack = (document.getElementById('npSourceStack') && document.getElementById('npSourceStack').value.trim()) || '';
+  const takeover_notes = (document.getElementById('npTakeoverNotes') && document.getElementById('npTakeoverNotes').value.trim()) || '';
   const in_place_repo = !!(document.getElementById('npInPlaceRepo') && document.getElementById('npInPlaceRepo').checked);
   const tech_stack = (document.getElementById('npTechStack') && document.getElementById('npTechStack').value) || 'php-laravel13';
   const scale_tier = (document.getElementById('npScaleTier') && document.getElementById('npScaleTier').value) || '1k';
@@ -32,6 +61,10 @@ async function submitNewProject(btn) {
 
   if (!name || !idea) {
     showToast("Thiếu thông tin", "Vui lòng nhập đầy đủ tên và ý tưởng dự án!", "warning");
+    return;
+  }
+  if ((scenario === 'brownfield' || scenario === 'migration') && !existing_repo_path) {
+    showToast("Thiếu repository", "Kịch bản này cần đường dẫn gốc của Git repository.", "warning");
     return;
   }
 
@@ -43,6 +76,9 @@ async function submitNewProject(btn) {
         name,
         idea,
         project_type: type,
+        delivery_scenario: scenario,
+        source_stack,
+        takeover_notes,
         privacy_mode: privacy,
         existing_repo_path,
         in_place_repo,

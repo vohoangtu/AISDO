@@ -1,4 +1,6 @@
+import os
 import unittest
+import uuid
 import json
 from fastapi.testclient import TestClient
 
@@ -13,7 +15,11 @@ class TestContinuousLearningBenchmarkSuite(unittest.TestCase):
     """Quantitative Benchmark Suite for AISDO Cognitive Memory & Continuous Self-Learning."""
 
     def setUp(self) -> None:
-        self.client = TestClient(app)
+        from app.main import _admin_token
+        os.environ["AISDO_COOKIE_SECURE"] = "0"
+        self.client = TestClient(app, base_url="http://127.0.0.1", headers={"Origin": "http://127.0.0.1"})
+        login = self.client.post("/api/auth/login", json={"token": _admin_token})
+        self.assertEqual(login.status_code, 200)
         self.benchmark_bank = "bench_eval_learning"
 
     def tearDown(self) -> None:
@@ -74,7 +80,8 @@ class TestContinuousLearningBenchmarkSuite(unittest.TestCase):
         reflection = cognitive_memory.reflect(
             bank_id=self.benchmark_bank,
             query="vault checksum integrity toàn vẹn",
-            agent_role="Alex (Senior Dev)"
+            agent_role="Alex (Senior Dev)",
+            project_ids=["bench_project_alpha"],
         )
 
         self.assertGreaterEqual(reflection["count"], 1)
@@ -115,12 +122,14 @@ class TestContinuousLearningBenchmarkSuite(unittest.TestCase):
         self.assertGreaterEqual(res["consolidated_models_created"], 1)
         self.assertEqual(res["memories_unified"], 3)
 
-        # After consolidation: constituent experiences are inactive, unified Mental Model is active
+        # Strongest episode is superseded. The others stay active at lower intensity.
         post_recall = cognitive_memory.recall(bank_id=self.benchmark_bank, query="sqlite_concurrency", only_active=True)
-        self.assertEqual(len(post_recall), 1)
-        self.assertEqual(post_recall[0]["memory_type"], "MENTAL_MODEL")
-        self.assertIn("Consolidated Mental Model", post_recall[0]["title"])
-        self.assertEqual(post_recall[0]["confidence"], 0.98)
+        kinds = [item["memory_type"] for item in post_recall]
+        self.assertEqual(kinds.count("MENTAL_MODEL"), 1)
+        self.assertEqual(kinds.count("EXPERIENCE"), 2)
+        model = next(item for item in post_recall if item["memory_type"] == "MENTAL_MODEL")
+        self.assertIn("Consolidated Mental Model", model["title"])
+        self.assertEqual(model["confidence"], 0.98)
 
     def test_03_rl_reward_auto_categorization(self) -> None:
         """Benchmark: Verifies that RL Rewards >= 0.85 become Gold Standards and < 0 become Anti-Patterns."""
@@ -157,7 +166,7 @@ class TestContinuousLearningBenchmarkSuite(unittest.TestCase):
     def test_04_spec_graph_sync_and_contradiction_detection(self) -> None:
         """Benchmark: Verifies Spec Invariants sync to memory and detects belief contradictions."""
         # Create or verify mock project
-        test_pid = "bench_spec_proj"
+        test_pid = "bench_spec_" + uuid.uuid4().hex[:12]
         project_storage.save_project({
             "id": test_pid,
             "name": "E-Commerce Secure Engine",

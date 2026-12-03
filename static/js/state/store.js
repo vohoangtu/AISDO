@@ -30,7 +30,8 @@ async function fetchProjects() {
     list.forEach(p => {
       const opt = document.createElement('option');
       opt.value = p.id;
-      opt.textContent = `${p.name} (${p.project_type})`;
+      const scenarioMark = p.delivery_scenario ? ` / ${p.delivery_scenario}` : '';
+      opt.textContent = `${p.name} (${p.project_type}${scenarioMark})`;
       sel.appendChild(opt);
     });
     if (list.length > 0) {

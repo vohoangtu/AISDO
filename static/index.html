@@ -52,6 +52,10 @@
         <!-- Group: Quản Trị Sprint & WBS -->
         <div class="sidebar-group">
           <div class="sidebar-group-title">Quản Trị Sprint & WBS</div>
+          <button class="sidebar-nav-item" onclick="openEngagementModal()" title="Kịch bản bàn giao, quyết định, lộ trình và đánh giá tiếp quản">
+            <i class="fa-solid fa-route" style="color:#0f6cbd;"></i>
+            <span class="nav-item-label">Kịch Bản & Bối Cảnh</span>
+          </button>
           <button class="sidebar-nav-item" onclick="openDocsRegisterModal()" title="Sổ Hồ Sơ & Đăng Ký Tài Liệu Baseline">
             <i class="fa-solid fa-book-bookmark" style="color:#0f6cbd;"></i>
             <span class="nav-item-label">Sổ Hồ Sơ (Docs Register)</span>
@@ -141,6 +145,7 @@
           <div class="navbar-project-meta">
             <span id="projName">Đang tải...</span>
             <span class="badge badge-primary" id="projType">Enterprise</span>
+            <span class="badge" id="projScenario" style="background:#e8f3ec; color:#0b6a0b;">Xây mới dài hạn</span>
             <span class="badge badge-success" id="projPrivacy"><i class="fa-solid fa-shield-halved"></i> Source Privacy</span>
             <span class="badge" id="projTraceBadge" style="background:#f2eafd; color:#5c2d91;"><i class="fa-solid fa-sitemap"></i> RTM: 100% REQ</span>
           </div>
@@ -371,8 +376,27 @@
         </select>
       </div>
       <div class="form-group">
-        <label>Đường Dẫn Mã Nguồn Có Sẵn Trên Máy (Brownfield Repo Import / In-Place Git)</label>
-        <input type="text" id="npRepoPath" class="form-control" placeholder="Để trống nếu tạo mới, hoặc nhập VD: /home/fox/Projects/my-company-repo">
+        <label>Kịch Bản Bàn Giao</label>
+        <select id="npScenario" class="form-control" onchange="syncNewProjectScenarioFields()">
+          <option value="greenfield">Xây mới dài hạn — kế hoạch, kiến trúc, lộ trình nhiều tháng</option>
+          <option value="brownfield">Phát triển tiếp mã có sẵn — onboard, hiểu hệ thống, thêm tính năng an toàn</option>
+          <option value="migration">Tiếp quản dự án dở dang — hiện trạng, nợ kỹ thuật, cắt chuyển từng wave</option>
+        </select>
+        <p id="npScenarioHint" style="font-size:0.78rem; color:var(--text-secondary); margin:6px 0 0;"></p>
+      </div>
+      <div id="npMigrationFields" style="display:none;">
+        <div class="form-group">
+          <label>Stack nguồn đang dở (nếu đã biết)</label>
+          <input type="text" id="npSourceStack" class="form-control" placeholder="VD: php-laravel, java-spring, chưa xác định">
+        </div>
+        <div class="form-group">
+          <label>Ghi chú bàn giao từ đội trước</label>
+          <textarea id="npTakeoverNotes" class="form-control" placeholder="Phần đã chạy, phần còn dở, dữ liệu phải giữ..."></textarea>
+        </div>
+      </div>
+      <div class="form-group">
+        <label id="npRepoLabel">Đường Dẫn Gốc Git Repository (bắt buộc với mã có sẵn và tiếp quản)</label>
+        <input type="text" id="npRepoPath" class="form-control" placeholder="Để trống khi xây mới. VD: /home/fox/Projects/my-company-repo">
       </div>
       <div style="display:grid; grid-template-columns: 1fr 1fr; gap:10px;">
         <div class="form-group">
@@ -478,6 +502,7 @@
   <script src="/static/js/components/multirepo_modal.js"></script>
   <script src="/static/js/components/task_modals.js"></script>
   <script src="/static/js/components/project_modals.js"></script>
+  <script src="/static/js/components/engagement_modal.js"></script>
   <script src="/static/js/components/memory_modal.js"></script>
   <script src="/static/js/components/tmux_modal.js"></script>
   <script src="/static/js/components/prototype_modal.js"></script>

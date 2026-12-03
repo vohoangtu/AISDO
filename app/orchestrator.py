@@ -2,6 +2,7 @@ import os
 import hmac
 import re
 import json
+import stat as stat_module
 import logging
 import subprocess
 import unicodedata
@@ -23,11 +24,151 @@ from app.agents import (
 from app.reviewer import auto_reviewer
 from app.circuit_breaker import circuit_breaker
 from app.templates import LIFECYCLE_STAGES, get_sections_for_stage
+from app.delivery_scenarios import (
+    DELIVERY_SCENARIOS,
+    ENGAGEMENT_DOC_REL,
+    apply_engagement_mutation,
+    build_initial_context,
+    engagement_brief,
+    engagement_view,
+    legacy_greenfield_context,
+    render_engagement_markdown,
+    resolve_delivery_scenario,
+    summarize_source_repo,
+)
+from app.code_graph import get_code_graph, load_saved_graph, refresh_fact_staleness
+from app.wayfinder import (
+    GitHubIssueTracker,
+    TICKET_DIR,
+    github_token,
+    guard_open_wave,
+    import_map_markdown,
+    import_ticket_markdown,
+    project_decisions,
+    render_map_markdown,
+    render_ticket_markdown,
+)
 from app.real_runner import real_runner, validate_git_remote_url
 from app.git_security import safe_git_command, safe_git_environment
 from app.command_runner import run_bounded_command
 from app.system_binaries import trusted_system_binary
 from app.worker_pool import dag_worker_pool
+
+
+def _flag(value: Any) -> bool:
+    return str(value or "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _safe_code_graph(source_root: str, output_dir: str, incremental: bool = False, allow_llm: bool = False) -> Dict[str, Any]:
+    try:
+        summary = get_code_graph().build(
+            source_root, output_dir, incremental=incremental, allow_llm=allow_llm,
+        )
+    except Exception as exc:
+        return {
+            "available": False,
+            "engine": "graphify",
+            "degraded": True,
+            "mode": "filename_inventory",
+            "reason": str(exc)[:300],
+            "allow_llm": allow_llm,
+        }
+    summary["built_from_commit"] = _head_commit(source_root)
+    summary["built_at"] = datetime.now().isoformat()
+    summary["head_commit"] = summary["built_from_commit"]
+    return summary
+
+
+def _head_commit(path: str) -> str:
+    if not path:
+        return ""
+    try:
+        result = run_bounded_command(
+            safe_git_command(["-C", path, "rev-parse", "HEAD"], path),
+            cwd=path, env=safe_git_environment(), text=True, timeout=5,
+        )
+    except Exception:
+        return ""
+    if result.returncode != 0:
+        return ""
+    return (result.stdout or "").strip()[:64]
+
+
+def _tick_project_memory(project: Dict[str, Any]) -> None:
+    context = project.get("project_context")
+    if not isinstance(context, dict):
+        return
+    try:
+        from app.memory_engine import cognitive_memory
+        from app.memory_ledger import decay_project_context
+        decay_project_context(context)
+        ticked = cognitive_memory.tick(str(project.get("id") or ""))
+        context["memory_index"] = ticked.get("index") or []
+        graph = context.get("code_graph") or {}
+        if graph.get("built_from_commit"):
+            head = _head_commit(project.get("source_repo_path") or real_runner.get_workspace_path(project["id"]))
+            if head:
+                graph["head_commit"] = head
+    except Exception as exc:
+        logger.warning("Memory tick skipped: %s", exc)
+
+
+def _record_correction(project: Dict[str, Any], payload: Dict[str, Any]) -> Dict[str, Any]:
+    from app.memory_engine import cognitive_memory
+    target = str(payload.get("target") or payload.get("id") or "").strip()
+    statement = str(payload.get("statement") or payload.get("evidence") or "").strip()
+    if not target or not statement:
+        raise ValueError("Đính chính cần mã DEC/FACT và nội dung đo được.")
+    evidence = {
+        "commit": str(payload.get("commit") or ""),
+        "test": str(payload.get("test") or ""),
+        "trace": str(payload.get("trace") or statement),
+    }
+    saved = cognitive_memory.correct(project["id"], target, statement, evidence=evidence)
+    context = project.setdefault("project_context", {})
+    if target.startswith("FACT-"):
+        for fact in context.get("code_facts") or []:
+            if fact.get("id") == target:
+                fact["stale"] = True
+                fact["active"] = False
+                fact["caused_by"] = list(dict.fromkeys([*(fact.get("caused_by") or []), saved["id"]]))
+    if target.startswith("DEC-"):
+        for ticket in (context.get("wayfinder") or {}).get("tickets") or []:
+            if ticket.get("id") == target:
+                ticket["decision_status"] = "SUPERSEDED"
+                ticket["intensity"] = 0.01
+                ticket["caused_by"] = list(dict.fromkeys([*(ticket.get("caused_by") or []), saved["id"]]))
+    return {"id": saved["id"], "caused_by": (saved.get("metadata") or {}).get("caused_by") or [], "supersedes_ref": target}
+
+
+def _read_workspace_text(project_id: str, relative: str) -> str:
+    try:
+        return real_runner.read_workspace_file(project_id, relative).get("content") or ""
+    except Exception:
+        return ""
+
+
+def _ticket_ids_on_disk(project_id: str) -> List[str]:
+    root = real_runner.get_workspace_path(project_id)
+    folder = os.path.join(root, "docs", "ENGAGEMENT", "wayfinder", "tickets")
+    if not os.path.isdir(folder):
+        return []
+    found = []
+    try:
+        iterator = os.scandir(folder)
+    except OSError:
+        return []
+    with iterator:
+        for entry in iterator:
+            try:
+                info = entry.stat(follow_symlinks=False)
+            except OSError:
+                continue
+            if stat_module.S_ISLNK(info.st_mode) or not stat_module.S_ISREG(info.st_mode):
+                continue
+            if re.fullmatch(r"DEC-\d{1,4}\.md", entry.name):
+                found.append(entry.name[:-3])
+    return found
 
 
 class GateAuthenticationError(PermissionError):
@@ -198,7 +339,10 @@ class SDCOrchestrator:
         scale_tier: str = "1k",
         test_command: str = "",
         strict_production_mode: bool = False,
-        actor: str = "Human Approver (Fox)"
+        actor: str = "Human Approver (Fox)",
+        delivery_scenario: str = "",
+        source_stack: str = "",
+        takeover_notes: str = "",
     ) -> Dict[str, Any]:
         base_id = _project_id_base(name)
         project_id = project_storage.reserve_project_id(base_id, real_runner.workspaces_dir)
@@ -216,6 +360,9 @@ class SDCOrchestrator:
                 test_command=test_command,
                 strict_production_mode=strict_production_mode,
                 actor=actor,
+                delivery_scenario=delivery_scenario,
+                source_stack=source_stack,
+                takeover_notes=takeover_notes,
             )
         finally:
             project_storage.release_project_id(project_id)
@@ -234,6 +381,9 @@ class SDCOrchestrator:
         test_command: str,
         strict_production_mode: bool,
         actor: str,
+        delivery_scenario: str = "",
+        source_stack: str = "",
+        takeover_notes: str = "",
     ) -> Dict[str, Any]:
         now_iso = datetime.now().isoformat()
 
@@ -241,6 +391,7 @@ class SDCOrchestrator:
         use_in_place = bool(in_place_repo)
         if clean_repo:
             clean_repo = _validate_local_repo_root(clean_repo)
+        scenario = resolve_delivery_scenario(delivery_scenario, has_repo=bool(clean_repo))
         if use_in_place:
             real_runner.set_custom_workspace_path(project_id, clean_repo)
         else:
@@ -263,6 +414,9 @@ class SDCOrchestrator:
         stages_map = {}
         for st in LIFECYCLE_STAGES:
             s_id = st["id"]
+            summary = f"Sẵn sàng thực thi giai đoạn {st['name']}."
+            if s_id == 1:
+                summary = f"Kịch bản {DELIVERY_SCENARIOS[scenario]['name']}. {summary}"
             stages_map[str(s_id)] = {
                 "stage_id": s_id,
                 "code": st["code"],
@@ -270,7 +424,7 @@ class SDCOrchestrator:
                 "status": "READY",
                 "needs_execution": True,
                 "agent": st["agent"],
-                "summary": f"Sẵn sàng thực thi giai đoạn {st['name']}.",
+                "summary": summary,
                 "content": "",
                 "review": {
                     "overall_score": 0.0,
@@ -286,6 +440,23 @@ class SDCOrchestrator:
         subsystems = []
         contracts = []
         trace_init = auto_reviewer.verify_cross_stage_traceability("", "", "", wbs_tasks=[])
+        project_context = build_initial_context(
+            scenario=scenario,
+            idea=idea,
+            tech_stack=tech_stack or "python-fastapi",
+            source_repo=clean_repo,
+            in_place=use_in_place,
+            import_info=brownfield_info,
+            repo_summary=summarize_source_repo(clean_repo) if clean_repo else {},
+            source_stack=source_stack,
+            takeover_notes=takeover_notes,
+            now_iso=now_iso,
+        )
+        if scenario in {"brownfield", "migration"} and clean_repo:
+            project_context["code_graph"] = _safe_code_graph(
+                clean_repo, os.path.join(ws_info["workspace_path"], "graphify-out")
+            )
+            refresh_fact_staleness(project_context.setdefault("code_facts", []), project_context["code_graph"])
 
         project = {
             "id": project_id,
@@ -296,6 +467,8 @@ class SDCOrchestrator:
                 for i, line in enumerate((line for line in idea.splitlines() if line.strip()), 1)
             ],
             "project_type": project_type,
+            "delivery_scenario": scenario,
+            "project_context": project_context,
             "architecture_mode": "hierarchical",
             "subsystems": subsystems,
             "contracts": contracts,
@@ -362,14 +535,18 @@ class SDCOrchestrator:
                     "timestamp": now_iso,
                     "actor": actor or "Human Approver (Fox)",
                     "action": "PROJECT_CREATED",
-                    "details": f"Khởi tạo dự án '{name}' ({project_type}, stack: {tech_stack}) với tài liệu trống, chờ AI phân tích & Git Workspace tại {ws_info['workspace_path']}."
+                    "details": (
+                        f"Khởi tạo dự án '{name}' ({project_type}, kịch bản {scenario}, stack: {tech_stack}) "
+                        f"với tài liệu trống, chờ AI phân tích & Git Workspace tại {ws_info['workspace_path']}."
+                    )
                 }
             ]
         }
         project_storage.save_project(project)
         saved = project_storage.get_project(project_id)
+        self._write_engagement_dossier(saved, commit=False)
         real_runner.sync_project_docs_to_workspace(saved)
-        return saved
+        return project_storage.get_project(project_id)
 
     async def run_stage(self, project_id: str, stage_id: int) -> Dict[str, Any]:
         """Executes the designated SDLC stage with real LLM reasoning, real workspace code/test execution, SAST & Circuit Breaker."""
@@ -466,13 +643,19 @@ class SDCOrchestrator:
 
                 stage_data = project.get("stages", {}).get(stage_str, {})
                 curr_content = stage_data.get("content", "")
+                stage_brief = self.stage_engagement_brief(project, stage_id)
+
+                def _with_stage_brief(text: str) -> str:
+                    if not stage_brief:
+                        return text
+                    return f"{text}\n\n{stage_brief}"
 
                 if stage_id == 1:  # Executive Discovery, Scope & Risk Intake (Reasoning Model)
                     ws_p = real_runner.get_workspace_path(project_id)
                     po_clarifications = stage_data.get("clarifications")
                     content_v1 = await pm_agent.generate_intake_dossier(
                         project["name"],
-                        project["idea"],
+                        _with_stage_brief(project["idea"]),
                         project.get("project_type", "enterprise"),
                         project.get("privacy_mode", True),
                         ws_p,
@@ -493,7 +676,7 @@ class SDCOrchestrator:
                     intake_c = project.get("stages", {}).get("1", {}).get("content", "")
                     content_v1 = await pm_agent.generate_full_prd(
                         project["name"],
-                        project["idea"],
+                        _with_stage_brief(project["idea"]),
                         project.get("project_type", "enterprise"),
                         project.get("privacy_mode", True),
                         intake_content=intake_c,
@@ -523,6 +706,7 @@ class SDCOrchestrator:
                     if spec_items:
                         from app.spec_registry import build_prompt_context
                         prompt_text += "\n\n" + build_prompt_context(spec_items, stage_id=3)
+                    prompt_text = _with_stage_brief(prompt_text)
 
                     content_v1 = await architect_agent.generate_section(
                         {"title": "Kiến Trúc Giải Pháp Doanh Nghiệp", "prompt": prompt_text},
@@ -565,7 +749,7 @@ class SDCOrchestrator:
                                 prd_c,
                                 arch_c,
                                 project["name"],
-                                idea=project.get("idea", "") + extra_prompt,
+                                idea=_with_stage_brief(project.get("idea", "") + extra_prompt),
                                 tech_stack=project.get("tech_stack") or "python-fastapi",
                                 scale_tier=project.get("scale_tier") or "1k",
                                 on_progress=on_plan_progress,
@@ -578,7 +762,7 @@ class SDCOrchestrator:
                                 prd_c,
                                 arch_c,
                                 project["name"],
-                                idea=project.get("idea", "") + extra_prompt,
+                                idea=_with_stage_brief(project.get("idea", "") + extra_prompt),
                                 tech_stack=project.get("tech_stack") or "python-fastapi",
                                 scale_tier=project.get("scale_tier") or "1k",
                             )
@@ -590,6 +774,7 @@ class SDCOrchestrator:
                         tasks = planner_agent.extract_structured_tasks(wbs_md, project["name"], project["idea"])
                         project_storage.save_wbs_tasks(project_id, tasks)
                         tasks = project_storage.get_wbs_tasks(project_id)
+                    guard_open_wave(project, tasks)
 
                     waves = dag_worker_pool.partition_into_waves(tasks)
                     activity_tracker.update(
@@ -946,6 +1131,8 @@ class SDCOrchestrator:
                         pending_task_updates.append(task)
                 stage_data["status"] = "COMPLETED" if is_passed else ("FAILED" if not execution_passed else "REVISED")
                 stage_data["needs_execution"] = not is_passed
+                if is_passed:
+                    _tick_project_memory(project)
                 if stage_id in (5, 6, 7, 8, 9):
                     stage_data["execution_passed"] = execution_passed
                 project["stages"][stage_str] = stage_data
@@ -1276,12 +1463,19 @@ class SDCOrchestrator:
 
         p_stack = project.get("tech_stack") or "python-fastapi"
         p_tier = project.get("scale_tier") or "1k"
+        stage_brief = self.stage_engagement_brief(project, stage_id)
+
+        def _with_stage_brief(text: str) -> str:
+            if not stage_brief:
+                return text
+            return f"{text}\n\n{stage_brief}"
+
         if stage_id in (1, 2):
-            revised = await pm_agent.revise_section({"title": st_name}, curr_content, critiques, recs, human_feedback=feedback, project_name=project["name"], idea=project["idea"], tech_stack=p_stack, scale_tier=p_tier)
+            revised = await pm_agent.revise_section({"title": st_name}, curr_content, critiques, recs, human_feedback=feedback, project_name=project["name"], idea=_with_stage_brief(project["idea"]), tech_stack=p_stack, scale_tier=p_tier)
         elif stage_id == 3:
-            revised = await architect_agent.revise_section({"title": "Kiến Trúc Enterprise"}, curr_content, critiques, recs, human_feedback=feedback, tech_stack=p_stack, scale_tier=p_tier)
+            revised = await architect_agent.revise_section({"title": "Kiến Trúc Enterprise"}, curr_content, critiques, recs, human_feedback=_with_stage_brief(feedback), tech_stack=p_stack, scale_tier=p_tier)
         elif stage_id == 4:
-            revised = await planner_agent.revise_tasks(curr_content, critiques, recs, human_feedback=feedback, tech_stack=p_stack)
+            revised = await planner_agent.revise_tasks(curr_content, critiques, recs, human_feedback=_with_stage_brief(feedback), tech_stack=p_stack)
             tasks = planner_agent.extract_structured_tasks(revised, project["name"], project["idea"])
             project_storage.save_wbs_tasks(project_id, tasks)
         else:
@@ -2336,6 +2530,7 @@ Hãy viết ngắn gọn Phân tích Tác động Kỹ thuật (Impact Analysis)
                        if statuses.get(dependency) != "VERIFIED"]
             if blocked:
                 raise ValueError(f"Task '{clean_tid}' requires VERIFIED dependencies: {', '.join(sorted(blocked))}")
+            guard_open_wave(project, [task])
 
             task = self._begin_task_code_change(project, task, all_tasks)
             activity_tracker.start(project_id, f"Thực thi Task {clean_tid} ({task['module_name']}.py)", total_steps=2)
@@ -2569,6 +2764,141 @@ Hãy viết ngắn gọn Phân tích Tác động Kỹ thuật (Impact Analysis)
         })
         project_storage.save_project(project, privacy_mode=settings.get("privacy_mode"), task_updates=task_updates)
         return project_storage.get_project(project_id)
+
+    def stage_engagement_brief(self, project: Dict[str, Any], stage_id: int) -> str:
+        """Scenario guidance injected into stage generation. Empty for projects created before scenarios existed."""
+        context = project.get("project_context") if isinstance(project.get("project_context"), dict) else None
+        graph = (context or {}).get("code_graph") or {}
+        if graph.get("built_from_commit"):
+            head = _head_commit(project.get("source_repo_path") or real_runner.get_workspace_path(project["id"]))
+            if head:
+                graph["head_commit"] = head
+        return engagement_brief(project, stage_id)
+
+    def get_engagement(self, project_id: str) -> Dict[str, Any]:
+        project = project_storage.get_project(project_id)
+        if not project:
+            raise ValueError("Project not found")
+        return engagement_view(project)
+
+    def mutate_engagement(self, project_id: str, action: str, payload: Dict[str, Any], actor: str = "Fox (CTO)") -> Dict[str, Any]:
+        """Persists a decision, milestone, gap, debt item, wave, or note on the living engagement dossier."""
+        project = project_storage.get_project(project_id)
+        if not project:
+            raise ValueError("Project not found")
+        self._ensure_workspace_binding(project)
+        if project.get("delivery_scenario") not in DELIVERY_SCENARIOS or not isinstance(project.get("project_context"), dict):
+            project["delivery_scenario"] = "greenfield"
+            project["project_context"] = legacy_greenfield_context(project)
+        self._import_engagement_files(project)
+        action_name = (action or "").strip()
+        extra: Dict[str, Any] = {}
+        if action_name == "sync_from_workspace":
+            _tick_project_memory(project)
+        elif action_name == "record_correction":
+            extra["correction"] = _record_correction(project, payload or {})
+        elif action_name == "refresh_code_graph":
+            self._refresh_code_graph(project, payload or {})
+        elif action_name == "impact":
+            extra["impact"] = self._code_impact(project, str((payload or {}).get("focus") or ""))
+        elif action_name == "install_graph_hook":
+            extra["hook"] = get_code_graph().install_hook(real_runner.get_workspace_path(project_id))
+        else:
+            project["project_context"] = apply_engagement_mutation(
+                project["project_context"], action, payload or {}, actor=actor or "Fox (CTO)"
+            )
+        self._push_issue_tracker(project)
+        project["updated_at"] = project["project_context"].get("updated_at") or datetime.now().isoformat()
+        self._write_engagement_dossier(project, commit=True)
+        project_storage.append_audit_event(project, {
+            "timestamp": datetime.now().isoformat(),
+            "actor": actor or "Fox (CTO)",
+            "action": "ENGAGEMENT_CONTEXT_UPDATED",
+            "details": f"Cập nhật bối cảnh kịch bản {project['delivery_scenario']} bằng thao tác {action}.",
+        })
+        project_storage.save_project(project)
+        view = self.get_engagement(project_id)
+        view.update(extra)
+        return view
+
+    def _write_engagement_dossier(self, project: Dict[str, Any], commit: bool = True) -> str:
+        self._ensure_workspace_binding(project)
+        workspace = real_runner.get_workspace_path(project["id"])
+        documents = [(ENGAGEMENT_DOC_REL, render_engagement_markdown(project))]
+        context = project.get("project_context") or {}
+        documents.append(("docs/ENGAGEMENT/wayfinder/MAP.md", render_map_markdown(context)))
+        for ticket in (context.get("wayfinder") or {}).get("tickets") or []:
+            documents.append((f"{TICKET_DIR}/{ticket['id']}.md", render_ticket_markdown(ticket)))
+        for relative, text in documents:
+            real_runner._ensure_workspace_parent(workspace, relative)
+            real_runner._write_workspace_text_safely(workspace, relative, text)
+        if not commit:
+            return ""
+        return real_runner.commit_workspace(
+            project["id"], "docs(engagement): cập nhật bối cảnh kịch bản bàn giao"
+        )
+
+    def _import_engagement_files(self, project: Dict[str, Any]) -> None:
+        context = project.get("project_context")
+        if not isinstance(context, dict):
+            return
+        for relative in (ENGAGEMENT_DOC_REL, "docs/ENGAGEMENT/wayfinder/MAP.md"):
+            text = _read_workspace_text(project["id"], relative)
+            if text:
+                import_map_markdown(text, context)
+        known = [ticket.get("id") for ticket in (context.get("wayfinder") or {}).get("tickets") or []]
+        for ticket_id in list(dict.fromkeys([*known, *_ticket_ids_on_disk(project["id"])])):
+            text = _read_workspace_text(project["id"], f"{TICKET_DIR}/{ticket_id}.md")
+            if text:
+                import_ticket_markdown(text, context, ticket_id)
+        project_decisions(context)
+
+    def _refresh_code_graph(self, project: Dict[str, Any], payload: Dict[str, Any]) -> None:
+        workspace = real_runner.get_workspace_path(project["id"])
+        source = project.get("source_repo_path") or workspace
+        summary = _safe_code_graph(
+            source,
+            os.path.join(workspace, "graphify-out"),
+            incremental=_flag(payload.get("incremental")),
+            allow_llm=_flag(payload.get("allow_llm")),
+        )
+        context = project.setdefault("project_context", {})
+        context["code_graph"] = summary
+        if summary.get("available"):
+            refresh_fact_staleness(context.setdefault("code_facts", []), load_saved_graph(os.path.join(workspace, "graphify-out")))
+            for fact in context.get("code_facts") or []:
+                if not fact.get("stale"):
+                    fact["ticks_since_validation"] = 0
+                    fact["active"] = True
+
+    def _code_impact(self, project: Dict[str, Any], focus: str) -> Dict[str, Any]:
+        workspace = real_runner.get_workspace_path(project["id"])
+        graph = load_saved_graph(os.path.join(workspace, "graphify-out"))
+        if not graph.get("available"):
+            return {"focus": focus, "available": False, "matched": [], "tests": [], "files": [], "edges": []}
+        result = get_code_graph().impact(graph, focus)
+        result["available"] = True
+        return result
+
+    def _push_issue_tracker(self, project: Dict[str, Any]) -> None:
+        context = project.get("project_context") or {}
+        tracker = context.get("issue_tracker") or {}
+        if tracker.get("provider") != "github":
+            return
+        token = github_token()
+        if not token:
+            context["tracker_warning"] = "Thiếu AISDO_GITHUB_TOKEN. Bản đồ giữ ở markdown cục bộ."
+            return
+        try:
+            from app import wayfinder as wayfinder_module
+            GitHubIssueTracker(
+                tracker.get("github_repo") or "",
+                token,
+                transport=wayfinder_module.github_transport,
+            ).push(context)
+            context["tracker_warning"] = ""
+        except ValueError as exc:
+            context["tracker_warning"] = str(exc)
 
     @staticmethod
     def _unverified_task_updates(tasks: List[Dict[str, Any]]) -> List[Dict[str, Any]]:

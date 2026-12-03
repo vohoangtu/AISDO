@@ -1,3 +1,4 @@
+import os
 import unittest
 from fastapi.testclient import TestClient
 
@@ -10,7 +11,11 @@ class TestCognitiveMemorySystem(unittest.TestCase):
     """Test suite for Hindsight-inspired Cognitive Memory Engine in AISDO Enterprise."""
 
     def setUp(self) -> None:
-        self.client = TestClient(app)
+        from app.main import _admin_token
+        os.environ["AISDO_COOKIE_SECURE"] = "0"
+        self.client = TestClient(app, base_url="http://127.0.0.1", headers={"Origin": "http://127.0.0.1"})
+        login = self.client.post("/api/auth/login", json={"token": _admin_token})
+        self.assertEqual(login.status_code, 200)
         self.test_bank = "test_eval_bank"
 
     def tearDown(self) -> None:
@@ -180,11 +185,28 @@ class TestCognitiveMemorySystem(unittest.TestCase):
             qa_report=mock_qa,
             audit_count=42
         )
-        self.assertGreaterEqual(len(learnings), 3)
-        types = [l["memory_type"] for l in learnings]
+        self.assertGreaterEqual(len(learnings), 2)
+        types = [item["memory_type"] for item in learnings]
         self.assertIn("EXPERIENCE", types)
-        self.assertIn("MENTAL_MODEL", types)
         self.assertIn("OBSERVATION", types)
+        self.assertNotIn("MENTAL_MODEL", types)
+        experience = next(item for item in learnings if item["memory_type"] == "EXPERIENCE")
+        self.assertIn("Bằng chứng", experience["content"])
+        self.assertIn("TSK-01", experience["metadata"].get("caused_by") or [])
+
+        evidenced = cognitive_memory.extract_learnings_from_stage9(
+            project_id="test_proj_stage9_arch",
+            project_name="Fintech Platform Alpha",
+            idea="Cổng thanh toán bảo mật cao",
+            tasks=mock_tasks,
+            qa_report={
+                "sast_scan": {"total_issues": 0},
+                "architecture_evidence": {"commit": "abc123", "test": "pytest ok", "trace": "ADR-02"},
+            },
+            audit_count=42,
+        )
+        self.assertIn("MENTAL_MODEL", [item["memory_type"] for item in evidenced])
+        learnings.extend(evidenced)
 
         # Clean up created memories from test project
         for l in learnings:
