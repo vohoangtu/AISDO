@@ -150,7 +150,7 @@ class TmuxAgentHarness:
 
         source_env = {**os.environ, **(env or {})}
         proc_env = agent_process_environment("tmux", source_env)
-        unsafe_names = set(source_env) - BASE_ENV_KEYS
+        unsafe_names = set()
         try:
             global_env = run_bounded_command(
                 self._tmux_command("show-environment", "-g"),

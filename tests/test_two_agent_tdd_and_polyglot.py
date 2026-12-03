@@ -113,7 +113,7 @@ class TestTwoAgentTDDAndPolyglot(unittest.TestCase):
                 update_codemap=True
             ))
 
-        self.assertEqual(res["status"], "VERIFIED")
+        self.assertEqual(res["status"], "VERIFIED", res.get("evidence", "") + "\n" + str(res.get("test_output", ""))[-800:])
         self.assertTrue(res["test_passed"])
         self.assertEqual(res["developer"], "Alex (Senior Dev)")
         self.assertEqual(res["qa_lead"], "Charlie (QA Lead)")

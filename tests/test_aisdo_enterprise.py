@@ -130,7 +130,7 @@ class TestAISDOEnterprisePlatform(unittest.TestCase):
         # 2. Run single task (Code & Test) for fraud_shield
         after_run = asyncio.run(orchestrator.run_single_wbs_task(pid, added_task["task_id"]))
         ran_task = next(t for t in after_run["wbs_tasks"] if t["task_id"] == added_task["task_id"])
-        self.assertEqual(ran_task["status"], "VERIFIED")
+        self.assertEqual(ran_task["status"], "VERIFIED", after_run["stages"]["5"].get("content", "")[-1200:])
         self.assertGreater(ran_task["loc"], 20)
         self.assertTrue(os.path.exists(ran_task["source_file"]))
 
@@ -234,7 +234,7 @@ class TestAISDOEnterprisePlatform(unittest.TestCase):
         nested_task = next(t for t in after_nested["wbs_tasks"] if t["module_name"] == "services/risk_engine")
         ran_nested = asyncio.run(orchestrator.run_single_wbs_task(pid, nested_task["task_id"]))
         verified_nested = next(t for t in ran_nested["wbs_tasks"] if t["task_id"] == nested_task["task_id"])
-        self.assertEqual(verified_nested["status"], "VERIFIED")
+        self.assertEqual(verified_nested["status"], "VERIFIED", ran_nested["stages"]["5"].get("content", "")[-1200:])
         self.assertTrue(verified_nested["source_file"].replace("\\", "/").endswith("src/services/risk_engine.py"))
         self.assertTrue(os.path.exists(verified_nested["source_file"]))
 
