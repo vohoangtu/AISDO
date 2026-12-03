@@ -76,6 +76,7 @@ function paintEngagement(data) {
       <div style="margin-top:4px;">${escapeEngagementHtml(profile.use_when || '')}</div>
       <div style="margin-top:4px;">Hồ sơ sống: <code>${escapeEngagementHtml(data.doc_path || 'docs/ENGAGEMENT/CONTEXT.md')}</code></div>
     </div>
+    ${renderWayfinderSummary(data)}
     <details>
       <summary style="cursor:pointer; font-weight:650;">Cách đi 9 giai đoạn</summary>
       <ol style="margin:8px 0 0 18px; line-height:1.45;">${guidance}</ol>
@@ -121,6 +122,54 @@ function paintEngagement(data) {
       <button class="btn btn-secondary" style="margin-top:8px;" onclick="saveEngagementNotes(this)">Lưu ghi chú</button>
     </section>
   `;
+}
+
+function renderWayfinderSummary(data) {
+  const context = data.context || {};
+  const wayfinder = context.wayfinder || {};
+  if (!wayfinder.enabled) return '';
+  const frontier = (data.frontier || []).map(item =>
+    `<li><b>${escapeEngagementHtml(item.title)}</b> <code>${escapeEngagementHtml(item.id)}</code> ${escapeEngagementHtml(item.type)}/${escapeEngagementHtml(item.loop)}</li>`
+  ).join('') || '<li>Không có ticket mở, chưa nhận, không bị chặn.</li>';
+  const fog = (wayfinder.fog || []).map(item => `<li>${escapeEngagementHtml(item.id)} ${escapeEngagementHtml(item.text)}</li>`).join('') || '<li>Không còn sương mù.</li>';
+  const scoped = (wayfinder.out_of_scope || []).map(item => `<li>${escapeEngagementHtml(item.text)}</li>`).join('') || '<li>Chưa loại việc nào.</li>';
+  const overdue = (data.overdue_milestones || []).map(item => `<li>${escapeEngagementHtml(item.id)} hạn ${escapeEngagementHtml(item.target)}</li>`).join('');
+  const graph = context.code_graph || {};
+  const graphLine = graph.available
+    ? `Đồ thị ${escapeEngagementHtml(graph.engine)}: ${escapeEngagementHtml(graph.node_count || 0)} nút, chế độ ${escapeEngagementHtml(graph.mode || 'ast')}.`
+    : 'Đồ thị mã chưa chạy hoặc graphifyy chưa được cài. AISDO dùng kiểm kê tên file.';
+  return `
+    <section>
+      <h4 style="margin:8px 0 6px;">Bản đồ quyết định</h4>
+      <div>${escapeEngagementHtml(wayfinder.destination || '')}</div>
+      <div style="margin-top:6px;"><b>Frontier</b><ul style="margin:4px 0 0 18px;">${frontier}</ul></div>
+      <div style="margin-top:6px;"><b>Not yet specified</b><ul style="margin:4px 0 0 18px;">${fog}</ul></div>
+      <div style="margin-top:6px;"><b>Out of scope</b><ul style="margin:4px 0 0 18px;">${scoped}</ul></div>
+      ${overdue ? `<div style="margin-top:6px;"><b>Cột mốc quá hạn</b><ul style="margin:4px 0 0 18px;">${overdue}</ul></div>` : ''}
+      <div style="margin-top:6px;">${graphLine}</div>
+      <div style="display:grid; grid-template-columns: 1fr 140px auto; gap:8px; margin-top:8px;">
+        <input id="engTicketTitle" class="form-control" placeholder="Câu hỏi quyết định">
+        <select id="engTicketType" class="form-control">
+          <option value="grilling">grilling / HITL</option>
+          <option value="research">research / AFK</option>
+          <option value="prototype">prototype / HITL</option>
+          <option value="task">task / AFK</option>
+        </select>
+        <button class="btn btn-secondary" onclick="addEngagementTicket(this)">Thêm ticket</button>
+      </div>
+    </section>
+  `;
+}
+
+function addEngagementTicket(btn) {
+  const type = document.getElementById('engTicketType').value;
+  const title = document.getElementById('engTicketTitle').value.trim();
+  return postEngagement('add_ticket', {
+    title,
+    question: title,
+    type,
+    loop: type === 'task' ? 'AFK' : ''
+  }, btn);
 }
 
 function renderEngagementRows(items, painter) {

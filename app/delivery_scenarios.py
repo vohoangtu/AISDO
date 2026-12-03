@@ -15,6 +15,18 @@ from copy import deepcopy
 from datetime import datetime
 from typing import Any, Dict, List
 
+from app.wayfinder import (
+    apply_wayfinder_action,
+    frontier_tickets,
+    map_index,
+    overdue_milestones,
+    open_wave,
+    project_decisions,
+    remember_decision_ticket,
+    render_map_markdown,
+    seed_wayfinder,
+)
+
 ENGAGEMENT_DOC_REL = "docs/ENGAGEMENT/CONTEXT.md"
 SCENARIO_ORDER = ("greenfield", "brownfield", "migration")
 
@@ -325,7 +337,7 @@ def build_initial_context(
     imported = import_info or {}
     imported_files = [str(name) for name in (imported.get("imported_files") or [])][:20]
     summary = repo_summary or {}
-    idea_clip = _clip(idea, 500)
+    idea_clip = _clip((idea or "")[:500], 500)
     context: Dict[str, Any] = {
         "scenario": scenario,
         "legacy_inferred": False,
@@ -372,8 +384,9 @@ def build_initial_context(
         ]
         context["baseline"] = _baseline(source_repo, in_place, imported, imported_files, summary, now_iso)
         context["notes"] = (
-            "Bản đồ AST phản ánh các module Python đã nhập (tối đa 20 file). "
-            "Sổ kiểm kê filename phủ rộng hơn và không đọc nội dung file."
+            "Đồ thị mã cục bộ (Graphify, chỉ AST) là cách hiểu codebase. "
+            "Khi graphifyy chưa được cài, AISDO dùng kiểm kê tên file và không đọc nội dung. "
+            "Bản sao vào workspace cô lập vẫn giới hạn 20 file Python."
         )
     else:
         source = _clip(source_stack, 128) or "chưa xác định"
@@ -410,6 +423,7 @@ def build_initial_context(
         ))
         context["baseline"] = _baseline(source_repo, in_place, imported, imported_files, summary, now_iso)
         context["notes"] = "Cập nhật phiếu hiện trạng, sổ khoảng trống và sổ nợ trước khi mở WAVE-1."
+    seed_wayfinder(context, scenario, idea)
     return context
 
 
@@ -443,6 +457,11 @@ def legacy_greenfield_context(project: Dict[str, Any]) -> Dict[str, Any]:
     )
     context["legacy_inferred"] = True
     context["decisions"] = []
+    wayfinder = context.get("wayfinder") or {}
+    wayfinder["tickets"] = []
+    wayfinder["fog"] = []
+    wayfinder["out_of_scope"] = []
+    context["wayfinder"] = wayfinder
     context["notes"] = "Dự án tạo trước khi có kịch bản bàn giao. Lưu một mục sẽ ghi nhận kịch bản xây mới dài hạn."
     return context
 
@@ -465,6 +484,9 @@ def engagement_view(project: Dict[str, Any]) -> Dict[str, Any]:
         "inferred": inferred or bool(context.get("legacy_inferred")),
         "profile": public_profile(scenario),
         "context": context,
+        "frontier": frontier_tickets(context),
+        "map_index": map_index(context),
+        "overdue_milestones": overdue_milestones(context),
         "doc_path": ENGAGEMENT_DOC_REL,
         "markdown": render_engagement_markdown(view_project),
     }
@@ -518,7 +540,7 @@ def apply_engagement_mutation(context: Dict[str, Any], action: str, payload: Dic
     who = _clip(actor, 128) or "Fox (CTO)"
     name = (action or "").strip()
     if name == "add_decision":
-        _append_limited(ctx, "decisions", 200, _record(
+        decision = _record(
             _next_id(ctx["decisions"], "DEC"),
             title=_clip(data.get("title"), 200, required=True, label="tiêu đề quyết định"),
             status=_status(data.get("status") or "PROPOSED", _DECISION),
@@ -527,7 +549,10 @@ def apply_engagement_mutation(context: Dict[str, Any], action: str, payload: Dic
             consequences=_clip(data.get("consequences"), 4000),
             actor=who,
             created_at=_now(),
-        ))
+        )
+        _append_limited(ctx, "decisions", 200, decision)
+        remember_decision_ticket(ctx, decision)
+        project_decisions(ctx)
     elif name == "update_decision":
         item = _find(ctx["decisions"], _clip(data.get("id"), 16, required=True, label="mã quyết định"))
         _assign_text(item, data, {"title": 200, "context": 4000, "decision": 4000, "consequences": 4000})
@@ -621,6 +646,8 @@ def apply_engagement_mutation(context: Dict[str, Any], action: str, payload: Dic
                 assessment[key] = _clip(data[key], limit)
         if "status" in data:
             assessment["status"] = _status(data["status"], _ASSESSMENT)
+    elif apply_wayfinder_action(ctx, name, data, who):
+        project_decisions(ctx)
     else:
         raise ValueError("Thao tác bối cảnh không được hỗ trợ.")
     ctx["updated_at"] = _now()
@@ -661,6 +688,31 @@ def _stage_anchor(value: str) -> int:
     return int(text)
 
 
+def _memory_slice(context: Dict[str, Any], stage: int) -> List[str]:
+    """Code facts and graph summary for the stages that act on the codebase."""
+    lines: List[str] = []
+    graph = context.get("code_graph") or {}
+    if graph:
+        if graph.get("available"):
+            names = ", ".join(str(node.get("label")) for node in (graph.get("god_nodes") or [])[:5]) or "chưa có"
+            lines.append(
+                f"- Đồ thị mã ({graph.get('engine')}, {graph.get('mode')}): "
+                f"{graph.get('node_count', 0)} nút, {graph.get('edge_count', 0)} cạnh. God nodes: {names}."
+            )
+        elif graph.get("degraded"):
+            lines.append("- Đồ thị mã chưa chạy. Đang dùng kiểm kê tên file.")
+    if stage < 3:
+        return lines
+    fresh = [fact for fact in (context.get("code_facts") or []) if not fact.get("stale")]
+    stale = [fact for fact in (context.get("code_facts") or []) if fact.get("stale")]
+    for fact in fresh[:4]:
+        anchors = ", ".join(fact.get("anchors") or [])
+        lines.append(f"- Fact {fact.get('id')} ({anchors}): {_soft_clip(fact.get('statement'), 160)}")
+    if stale:
+        lines.append(f"- {len(stale)} fact đang stale vì điểm neo không còn trong đồ thị.")
+    return lines
+
+
 def engagement_brief(project: Dict[str, Any], stage_id: int) -> str:
     scenario = str(project.get("delivery_scenario") or "").strip().lower()
     if scenario not in DELIVERY_SCENARIOS:
@@ -678,12 +730,21 @@ def engagement_brief(project: Dict[str, Any], stage_id: int) -> str:
         f"Cách làm giai đoạn {stage}: {guidance}",
         "Hồ sơ sống: docs/ENGAGEMENT/CONTEXT.md. Quyết định ACCEPTED là ràng buộc. Việc chưa có dữ liệu ghi 'Chưa xác định'.",
     ]
-    for decision in (context.get("decisions") or [])[:12]:
-        lines.append(
-            f"- Quyết định {decision.get('id')} [{decision.get('status')}]: {decision.get('title')} — "
-            f"{_soft_clip(decision.get('decision'), 240)}"
-        )
-    for milestone in (context.get("milestones") or [])[:12]:
+    wayfinder = context.get("wayfinder") or {}
+    if wayfinder.get("destination"):
+        lines.append(f"Đích bản đồ: {_soft_clip(wayfinder.get('destination'), 180)}")
+    for row in map_index(context)[:4]:
+        lines.append(f"- Đã chốt {row['title']}: {_soft_clip(row.get('gist'), 160)} ({row['path']})")
+    for ticket in frontier_tickets(context)[:3]:
+        lines.append(f"- Frontier {ticket['title']} [{ticket['type']}/{ticket['loop']}]: {_soft_clip(ticket.get('question'), 160)}")
+    if stage == 3:
+        for ticket in (wayfinder.get("tickets") or []):
+            if ticket.get("adr_ref"):
+                lines.append(f"- ADR {ticket['adr_ref']} nằm ở ticket {ticket.get('title')} ({ticket.get('id')}).")
+    overdue = overdue_milestones(context)
+    if overdue:
+        lines.append("Cột mốc quá hạn: " + ", ".join(f"{item['id']} ({item['target']})" for item in overdue[:6]))
+    for milestone in (context.get("milestones") or [])[:8]:
         lines.append(
             f"- Cột mốc {milestone.get('id')} [{milestone.get('status')}]: {milestone.get('title')} "
             f"(neo giai đoạn {milestone.get('stage_anchor')})"
@@ -707,12 +768,20 @@ def engagement_brief(project: Dict[str, Any], stage_id: int) -> str:
             f"- Hiện trạng [{assessment.get('status', 'DRAFT')}]: nguồn `{assessment.get('source_stack', 'chưa xác định')}` "
             f"→ đích `{assessment.get('target_stack', '')}`. {_soft_clip(assessment.get('summary'), 300)}"
         )
-        for wave in (context.get("cutover_waves") or [])[:6]:
-            lines.append(f"- {wave.get('id')} [{wave.get('status')}]: {wave.get('title')}. Thoát: {_soft_clip(wave.get('exit_criteria'), 180)}")
-        for gap in (context.get("gaps") or [])[:6]:
+        wave_line = ", ".join(
+            f"{wave.get('id')} {wave.get('status')}" for wave in (context.get("cutover_waves") or [])[:6]
+        )
+        lines.append(f"- Wave: {wave_line}")
+        current = open_wave(context)
+        if current:
+            lines.append(
+                f"- Wave đang mở {current.get('id')}: {_soft_clip(current.get('exit_criteria'), 180)}"
+            )
+        for gap in (context.get("gaps") or [])[:3]:
             lines.append(f"- Khoảng trống {gap.get('id')} [{gap.get('severity')}/{gap.get('status')}]: {gap.get('title')}")
-        for debt in (context.get("tech_debt") or [])[:6]:
+        for debt in (context.get("tech_debt") or [])[:3]:
             lines.append(f"- Nợ {debt.get('id')} [{debt.get('severity')}/{debt.get('status')}]: {debt.get('title')}")
+    lines.extend(_memory_slice(context, stage))
     text = "\n".join(lines)
     if len(text) > 6000:
         return text[:6000] + "\n…(rút gọn)"
@@ -779,7 +848,11 @@ def render_engagement_markdown(project: Dict[str, Any]) -> str:
         "",
         "## Ghi chú đội dự án",
         "",
+        "<!-- aisdo:notes -->",
         context.get("notes") or "_Chưa có ghi chú._",
+        "<!-- /aisdo:notes -->",
+        "",
+        render_map_markdown(context),
         "",
     ]
     if scenario == "brownfield":

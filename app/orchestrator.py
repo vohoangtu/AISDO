@@ -2,6 +2,7 @@ import os
 import hmac
 import re
 import json
+import stat as stat_module
 import logging
 import subprocess
 import unicodedata
@@ -35,11 +36,73 @@ from app.delivery_scenarios import (
     resolve_delivery_scenario,
     summarize_source_repo,
 )
+from app.code_graph import get_code_graph, load_saved_graph, refresh_fact_staleness
+from app.wayfinder import (
+    GitHubIssueTracker,
+    TICKET_DIR,
+    github_token,
+    guard_open_wave,
+    import_map_markdown,
+    import_ticket_markdown,
+    project_decisions,
+    render_map_markdown,
+    render_ticket_markdown,
+)
 from app.real_runner import real_runner, validate_git_remote_url
 from app.git_security import safe_git_command, safe_git_environment
 from app.command_runner import run_bounded_command
 from app.system_binaries import trusted_system_binary
 from app.worker_pool import dag_worker_pool
+
+
+def _flag(value: Any) -> bool:
+    return str(value or "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _safe_code_graph(source_root: str, output_dir: str, incremental: bool = False, allow_llm: bool = False) -> Dict[str, Any]:
+    try:
+        return get_code_graph().build(
+            source_root, output_dir, incremental=incremental, allow_llm=allow_llm,
+        )
+    except Exception as exc:
+        return {
+            "available": False,
+            "engine": "graphify",
+            "degraded": True,
+            "mode": "filename_inventory",
+            "reason": str(exc)[:300],
+            "allow_llm": allow_llm,
+        }
+
+
+def _read_workspace_text(project_id: str, relative: str) -> str:
+    try:
+        return real_runner.read_workspace_file(project_id, relative).get("content") or ""
+    except Exception:
+        return ""
+
+
+def _ticket_ids_on_disk(project_id: str) -> List[str]:
+    root = real_runner.get_workspace_path(project_id)
+    folder = os.path.join(root, "docs", "ENGAGEMENT", "wayfinder", "tickets")
+    if not os.path.isdir(folder):
+        return []
+    found = []
+    try:
+        iterator = os.scandir(folder)
+    except OSError:
+        return []
+    with iterator:
+        for entry in iterator:
+            try:
+                info = entry.stat(follow_symlinks=False)
+            except OSError:
+                continue
+            if stat_module.S_ISLNK(info.st_mode) or not stat_module.S_ISREG(info.st_mode):
+                continue
+            if re.fullmatch(r"DEC-\d{1,4}\.md", entry.name):
+                found.append(entry.name[:-3])
+    return found
 
 
 class GateAuthenticationError(PermissionError):
@@ -323,6 +386,11 @@ class SDCOrchestrator:
             takeover_notes=takeover_notes,
             now_iso=now_iso,
         )
+        if scenario in {"brownfield", "migration"} and clean_repo:
+            project_context["code_graph"] = _safe_code_graph(
+                clean_repo, os.path.join(ws_info["workspace_path"], "graphify-out")
+            )
+            refresh_fact_staleness(project_context.setdefault("code_facts", []), project_context["code_graph"])
 
         project = {
             "id": project_id,
@@ -640,6 +708,7 @@ class SDCOrchestrator:
                         tasks = planner_agent.extract_structured_tasks(wbs_md, project["name"], project["idea"])
                         project_storage.save_wbs_tasks(project_id, tasks)
                         tasks = project_storage.get_wbs_tasks(project_id)
+                    guard_open_wave(project, tasks)
 
                     waves = dag_worker_pool.partition_into_waves(tasks)
                     activity_tracker.update(
@@ -2393,6 +2462,7 @@ Hãy viết ngắn gọn Phân tích Tác động Kỹ thuật (Impact Analysis)
                        if statuses.get(dependency) != "VERIFIED"]
             if blocked:
                 raise ValueError(f"Task '{clean_tid}' requires VERIFIED dependencies: {', '.join(sorted(blocked))}")
+            guard_open_wave(project, [task])
 
             task = self._begin_task_code_change(project, task, all_tasks)
             activity_tracker.start(project_id, f"Thực thi Task {clean_tid} ({task['module_name']}.py)", total_steps=2)
@@ -2646,9 +2716,22 @@ Hãy viết ngắn gọn Phân tích Tác động Kỹ thuật (Impact Analysis)
         if project.get("delivery_scenario") not in DELIVERY_SCENARIOS or not isinstance(project.get("project_context"), dict):
             project["delivery_scenario"] = "greenfield"
             project["project_context"] = legacy_greenfield_context(project)
-        project["project_context"] = apply_engagement_mutation(
-            project["project_context"], action, payload or {}, actor=actor or "Fox (CTO)"
-        )
+        self._import_engagement_files(project)
+        action_name = (action or "").strip()
+        extra: Dict[str, Any] = {}
+        if action_name == "sync_from_workspace":
+            pass
+        elif action_name == "refresh_code_graph":
+            self._refresh_code_graph(project, payload or {})
+        elif action_name == "impact":
+            extra["impact"] = self._code_impact(project, str((payload or {}).get("focus") or ""))
+        elif action_name == "install_graph_hook":
+            extra["hook"] = get_code_graph().install_hook(real_runner.get_workspace_path(project_id))
+        else:
+            project["project_context"] = apply_engagement_mutation(
+                project["project_context"], action, payload or {}, actor=actor or "Fox (CTO)"
+            )
+        self._push_issue_tracker(project)
         project["updated_at"] = project["project_context"].get("updated_at") or datetime.now().isoformat()
         self._write_engagement_dossier(project, commit=True)
         project_storage.append_audit_event(project, {
@@ -2658,19 +2741,84 @@ Hãy viết ngắn gọn Phân tích Tác động Kỹ thuật (Impact Analysis)
             "details": f"Cập nhật bối cảnh kịch bản {project['delivery_scenario']} bằng thao tác {action}.",
         })
         project_storage.save_project(project)
-        return self.get_engagement(project_id)
+        view = self.get_engagement(project_id)
+        view.update(extra)
+        return view
 
     def _write_engagement_dossier(self, project: Dict[str, Any], commit: bool = True) -> str:
         self._ensure_workspace_binding(project)
-        markdown = render_engagement_markdown(project)
         workspace = real_runner.get_workspace_path(project["id"])
-        real_runner._ensure_workspace_parent(workspace, ENGAGEMENT_DOC_REL)
-        real_runner._write_workspace_text_safely(workspace, ENGAGEMENT_DOC_REL, markdown)
+        documents = [(ENGAGEMENT_DOC_REL, render_engagement_markdown(project))]
+        context = project.get("project_context") or {}
+        documents.append(("docs/ENGAGEMENT/wayfinder/MAP.md", render_map_markdown(context)))
+        for ticket in (context.get("wayfinder") or {}).get("tickets") or []:
+            documents.append((f"{TICKET_DIR}/{ticket['id']}.md", render_ticket_markdown(ticket)))
+        for relative, text in documents:
+            real_runner._ensure_workspace_parent(workspace, relative)
+            real_runner._write_workspace_text_safely(workspace, relative, text)
         if not commit:
             return ""
         return real_runner.commit_workspace(
             project["id"], "docs(engagement): cập nhật bối cảnh kịch bản bàn giao"
         )
+
+    def _import_engagement_files(self, project: Dict[str, Any]) -> None:
+        context = project.get("project_context")
+        if not isinstance(context, dict):
+            return
+        for relative in (ENGAGEMENT_DOC_REL, "docs/ENGAGEMENT/wayfinder/MAP.md"):
+            text = _read_workspace_text(project["id"], relative)
+            if text:
+                import_map_markdown(text, context)
+        known = [ticket.get("id") for ticket in (context.get("wayfinder") or {}).get("tickets") or []]
+        for ticket_id in list(dict.fromkeys([*known, *_ticket_ids_on_disk(project["id"])])):
+            text = _read_workspace_text(project["id"], f"{TICKET_DIR}/{ticket_id}.md")
+            if text:
+                import_ticket_markdown(text, context, ticket_id)
+        project_decisions(context)
+
+    def _refresh_code_graph(self, project: Dict[str, Any], payload: Dict[str, Any]) -> None:
+        workspace = real_runner.get_workspace_path(project["id"])
+        source = project.get("source_repo_path") or workspace
+        summary = _safe_code_graph(
+            source,
+            os.path.join(workspace, "graphify-out"),
+            incremental=_flag(payload.get("incremental")),
+            allow_llm=_flag(payload.get("allow_llm")),
+        )
+        context = project.setdefault("project_context", {})
+        context["code_graph"] = summary
+        if summary.get("available"):
+            refresh_fact_staleness(context.setdefault("code_facts", []), load_saved_graph(os.path.join(workspace, "graphify-out")))
+
+    def _code_impact(self, project: Dict[str, Any], focus: str) -> Dict[str, Any]:
+        workspace = real_runner.get_workspace_path(project["id"])
+        graph = load_saved_graph(os.path.join(workspace, "graphify-out"))
+        if not graph.get("available"):
+            return {"focus": focus, "available": False, "matched": [], "tests": [], "files": [], "edges": []}
+        result = get_code_graph().impact(graph, focus)
+        result["available"] = True
+        return result
+
+    def _push_issue_tracker(self, project: Dict[str, Any]) -> None:
+        context = project.get("project_context") or {}
+        tracker = context.get("issue_tracker") or {}
+        if tracker.get("provider") != "github":
+            return
+        token = github_token()
+        if not token:
+            context["tracker_warning"] = "Thiếu AISDO_GITHUB_TOKEN. Bản đồ giữ ở markdown cục bộ."
+            return
+        try:
+            from app import wayfinder as wayfinder_module
+            GitHubIssueTracker(
+                tracker.get("github_repo") or "",
+                token,
+                transport=wayfinder_module.github_transport,
+            ).push(context)
+            context["tracker_warning"] = ""
+        except ValueError as exc:
+            context["tracker_warning"] = str(exc)
 
     @staticmethod
     def _unverified_task_updates(tasks: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
