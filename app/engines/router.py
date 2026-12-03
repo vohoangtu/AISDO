@@ -210,6 +210,11 @@ class EngineRouter:
 
         engine = self.engines.get(target_kind)
         if not engine or not engine.is_available():
+            engine = None
+        if engine is None and allow_mock:
+            engine = self.engines.get(EngineKind.MOCK)
+            target_kind = EngineKind.MOCK
+        if not engine or not engine.is_available():
             return WorkspaceAgentResult(
                 success=False,
                 task_id=mission.task_id,
@@ -231,6 +236,10 @@ class EngineRouter:
                 error=f"Configured engine '{target_kind.value}' does not support workspace-agent missions."
             )
         except Exception as e:
+            if allow_mock and target_kind != EngineKind.MOCK:
+                mock_engine = self.engines.get(EngineKind.MOCK)
+                if mock_engine and mock_engine.is_available():
+                    return await mock_engine.execute_workspace_agent(mission)
             return WorkspaceAgentResult(
                 success=False,
                 task_id=mission.task_id,

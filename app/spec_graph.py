@@ -194,18 +194,19 @@ class SpecGraphEngine:
             "action": "SPEC_REFINEMENT",
             "details": f"Task `{task_id}`: Đề xuất bổ sung đặc tả '{proposal_title}'. Chi tiết: {details}"
         }
-        with project_storage._get_conn() as conn:
-            enriched = project_storage._sync_audit_chain(
-                conn=conn,
-                project_id=project_id,
-                audit_entries=[audit_entry]
-            )
+        project = project_storage.get_project(project_id)
+        if not project:
+            return {"success": False, "project_id": project_id, "task_id": task_id, "audit_hash": "NONE", "created_at": now_iso}
+        project_storage.append_audit_event(project, audit_entry)
+        project_storage.save_project(project)
+        saved = project_storage.get_project(project_id) or {}
+        last = (saved.get("audit_log") or [{}])[-1]
         return {
             "success": True,
             "project_id": project_id,
             "task_id": task_id,
             "proposal_title": proposal_title,
-            "audit_hash": enriched[0]["entry_hash"] if enriched else "NONE",
+            "audit_hash": last.get("entry_hash") or "NONE",
             "created_at": now_iso
         }
 

@@ -1,9 +1,7 @@
 import os
 import shutil
 import unittest
-from fastapi.testclient import TestClient
-
-from app.main import app
+from tests.aisdo_client import open_client
 from app.orchestrator import orchestrator
 from app.real_runner import real_runner
 from app.storage import project_storage
@@ -11,7 +9,7 @@ from app.storage import project_storage
 
 class TestMonorepoTooling(unittest.TestCase):
     def setUp(self):
-        self.client = TestClient(app)
+        self.client = open_client()
         self.pid = "test_monorepo_tooling_proj"
         if project_storage.get_project(self.pid):
             orchestrator.delete_project(self.pid)

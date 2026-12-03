@@ -1,14 +1,12 @@
 import unittest
-from fastapi.testclient import TestClient
-
-from app.main import app
+from tests.aisdo_client import open_client
 from app.orchestrator import orchestrator
 from app.storage import project_storage
 
 
 class TestTopologyGraph(unittest.TestCase):
     def setUp(self):
-        self.client = TestClient(app)
+        self.client = open_client()
         self.pid = "test_topology_graph_proj"
         if project_storage.get_project(self.pid):
             orchestrator.delete_project(self.pid)

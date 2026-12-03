@@ -2,9 +2,8 @@ import os
 import uuid
 import urllib.parse
 import unittest
-from fastapi.testclient import TestClient
-
-from app.main import app, project_storage
+from tests.aisdo_client import open_client
+from app.main import project_storage
 from app.spec_registry import (
     extract_spec_items,
     build_prompt_context,
@@ -17,10 +16,7 @@ from app.spec_registry import (
 
 class TestSpecRegistry(unittest.TestCase):
     def setUp(self):
-        self.client = TestClient(app, base_url="http://localhost:8900")
-        res = self.client.post("/api/auth/login", json={"token": "fox@123"}, headers={"origin": "http://localhost:8900"})
-        self.cookie = res.cookies.get("aisdo_session", "")
-        self.client.cookies.set("aisdo_session", self.cookie)
+        self.client = open_client()
         self.sample_prd = """# Product Requirement Document (PRD)
 
 ## 1. Mục Tiêu Định Lượng
@@ -145,7 +141,18 @@ class TestSpecRegistry(unittest.TestCase):
         self.assertTrue(matrix["covered_requirements"] >= 2)
 
     def test_07_fastapi_spec_endpoints(self):
-        project_id = urllib.parse.quote("cửa_hàng_điện_thoại_di_động_tuzy")
+        raw_id = "shop_" + uuid.uuid4().hex[:8]
+        project_storage.save_project({
+            "id": raw_id,
+            "name": "Cửa hàng",
+            "idea": "Bán điện thoại",
+            "privacy_mode": False,
+            "project_type": "enterprise",
+        })
+        items = extract_spec_items(self.sample_prd)
+        project_storage.save_spec_items(raw_id, items, version=1)
+        self.addCleanup(lambda: project_storage.delete_project(raw_id) if project_storage.get_project(raw_id) else None)
+        project_id = urllib.parse.quote(raw_id)
         res = self.client.get(f"/api/projects/{project_id}/spec/items")
         self.assertEqual(res.status_code, 200)
         data = res.json()

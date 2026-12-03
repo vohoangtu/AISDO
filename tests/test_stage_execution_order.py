@@ -1,5 +1,7 @@
+import os
 import unittest
 import asyncio
+from unittest.mock import patch
 from app.storage import project_storage
 from app.orchestrator import orchestrator
 
@@ -13,6 +15,9 @@ class TestStageExecutionOrderAndInvalidation(unittest.TestCase):
     def setUp(self) -> None:
         self.proj_name = "Workflow Gate Execution Order Test"
         self.proj_id = "workflow_gate_execution_order_test"
+        self._pin = patch.dict(os.environ, {"AISDO_GATE_PIN": "2026"})
+        self._pin.start()
+        self.addCleanup(self._pin.stop)
         if project_storage.get_project(self.proj_id):
             orchestrator.delete_project(self.proj_id)
 

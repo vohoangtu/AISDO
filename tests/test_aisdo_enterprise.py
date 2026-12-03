@@ -1,6 +1,8 @@
 import os
 import unittest
 import asyncio
+import uuid
+from unittest.mock import patch
 from app.storage import project_storage
 from app.orchestrator import orchestrator
 from app.reviewer import auto_reviewer
@@ -11,8 +13,12 @@ class TestAISDOEnterprisePlatform(unittest.TestCase):
     """Comprehensive Regression Test Suite for AISDO Enterprise Platform v2.2."""
 
     def setUp(self) -> None:
-        self.test_proj_name = "AISDO Automated Verification Suite"
-        self.test_proj_id = "aisdo_automated_verification_suite"
+        self.test_proj_name = "AISDO Automated Verification Suite " + uuid.uuid4().hex[:8]
+        from app.orchestrator import _project_id_base
+        self.test_proj_id = _project_id_base(self.test_proj_name)
+        self._pin = patch.dict(os.environ, {"AISDO_GATE_PIN": "2026"})
+        self._pin.start()
+        self.addCleanup(self._pin.stop)
 
     def tearDown(self) -> None:
         if project_storage.get_project(self.test_proj_id):

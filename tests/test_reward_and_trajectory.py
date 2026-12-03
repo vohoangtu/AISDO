@@ -1,9 +1,7 @@
 import os
 import shutil
 import unittest
-from fastapi.testclient import TestClient
-
-from app.main import app
+from tests.aisdo_client import open_client
 from app.orchestrator import orchestrator
 from app.reward_engine import reward_engine
 from app.storage import project_storage
@@ -12,7 +10,7 @@ from app.trajectory_exporter import trajectory_exporter
 
 class TestRewardAndTrajectory(unittest.TestCase):
     def setUp(self):
-        self.client = TestClient(app)
+        self.client = open_client()
         self.pid = "rl_test_project"
         if project_storage.get_project(self.pid):
             orchestrator.delete_project(self.pid)

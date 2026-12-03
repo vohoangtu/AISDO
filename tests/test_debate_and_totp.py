@@ -1,19 +1,15 @@
 import unittest
 import os
 import uuid
-from fastapi.testclient import TestClient
-from app.main import app
+from unittest.mock import patch
+from tests.aisdo_client import open_client
 from app.storage import project_storage
 from app.totp import generate_totp_secret, get_totp_token, verify_totp
 
 
 class TestDebateAndTOTP(unittest.TestCase):
     def setUp(self):
-        self.client = TestClient(app, base_url="http://localhost:8900")
-        self.client.headers.update({"origin": "http://localhost:8900"})
-        res = self.client.post("/api/auth/login", json={"token": "fox@123"})
-        self.cookie = res.cookies.get("aisdo_session", "")
-        self.client.cookies.set("aisdo_session", self.cookie)
+        self.client = open_client()
 
         self.pid = f"test_deb_{uuid.uuid4().hex[:8]}"
         p = {
@@ -69,8 +65,9 @@ class TestDebateAndTOTP(unittest.TestCase):
         self.assertEqual(r.status_code, 200)
         data = r.json()
         self.assertEqual(data["issuer"], "AISDO Enterprise")
-        self.assertIn("secret", data)
-        self.assertEqual(len(data["current_code"]), 6)
+        self.assertNotIn("secret", data)
+        self.assertNotIn("current_code", data)
+        self.assertIn("configured", data)
 
     def test_multi_agent_debate_endpoint(self):
         r = self.client.post(f"/api/projects/{self.pid}/stages/2/debate")
@@ -86,6 +83,12 @@ class TestDebateAndTOTP(unittest.TestCase):
         self.assertIn("ARB CONSENSUS PROTOCOL", content)
 
     def test_gate_approval_with_totp_2fa(self):
+        self._totp_env = patch.dict(os.environ, {
+            "AISDO_GATE_PIN": "2026",
+            "AISDO_TOTP_SECRET": "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP",
+        })
+        self._totp_env.start()
+        self.addCleanup(self._totp_env.stop)
         # 1. Test failure with invalid PIN and invalid TOTP
         r_fail = self.client.post(
             f"/api/projects/{self.pid}/gates/gate_1/decision",
@@ -97,11 +100,11 @@ class TestDebateAndTOTP(unittest.TestCase):
                 "totp_code": "999999"
             }
         )
-        self.assertEqual(r_fail.status_code, 400)
-        self.assertIn("Mã xác thực", r_fail.text)
+        self.assertEqual(r_fail.status_code, 401)
+        self.assertIn("Gate PIN", r_fail.text)
 
         # 2. Test success with live TOTP code
-        totp_secret = os.getenv("AISDO_TOTP_SECRET", "JBSWY3DPEHPK3PXP")
+        totp_secret = os.environ["AISDO_TOTP_SECRET"]
         live_code = get_totp_token(totp_secret)
         r_ok = self.client.post(
             f"/api/projects/{self.pid}/gates/gate_1/decision",

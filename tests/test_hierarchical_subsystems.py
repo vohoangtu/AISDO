@@ -133,12 +133,19 @@ class TransactionRepository:
         subsystems = proj["subsystems"]
         target_sub = subsystems[0]["subsystem_id"]
 
-        with patch.object(orchestrator, "run_single_wbs_task", new_callable=AsyncMock) as mock_run:
-            mock_run.return_value = {}
-            asyncio.run(orchestrator.run_pending_wbs_tasks(pid, subsystem_id=target_sub))
+        async def mark_verified(project_id, task_id):
+            tasks = project_storage.get_wbs_tasks(project_id)
+            for task in tasks:
+                if task["task_id"] == task_id:
+                    task["status"] = "VERIFIED"
+            project_storage.save_wbs_tasks(project_id, tasks)
+            return {}
 
-            all_tasks = project_storage.get_wbs_tasks(pid)
-            expected_called_tids = [t["task_id"] for t in all_tasks if t.get("subsystem_id") == target_sub and t.get("status") != "VERIFIED"]
+        pending = project_storage.get_wbs_tasks(pid)
+        expected_called_tids = [t["task_id"] for t in pending if t.get("subsystem_id") == target_sub and t.get("status") != "VERIFIED"]
+        with patch.object(orchestrator, "run_single_wbs_task", new_callable=AsyncMock) as mock_run:
+            mock_run.side_effect = mark_verified
+            asyncio.run(orchestrator.run_pending_wbs_tasks(pid, subsystem_id=target_sub))
             actual_called_tids = [call.args[1] for call in mock_run.call_args_list]
             self.assertEqual(sorted(actual_called_tids), sorted(expected_called_tids))
 

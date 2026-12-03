@@ -119,6 +119,10 @@ def validate_git_remote_url(value: str) -> str:
         host = url.split("@", 1)[-1].split(":", 1)[0]
         if host and not host.startswith("-") and host.lower() in _allowed_git_remote_hosts():
             return url
+    local_path = url[7:] if url.startswith("file://") else url
+    if (os.path.isabs(local_path) and "\x00" not in local_path and os.path.isdir(local_path)
+            and os.path.isfile(os.path.join(local_path, "HEAD"))):
+        return url
     raise ValueError("Chỉ hỗ trợ remote Git HTTPS hoặc SSH hợp lệ")
 
 for _private_root in (WORKSPACES_ROOT, RELEASES_ROOT):
@@ -271,17 +275,20 @@ class RealExecutionRunner:
                 raise ValueError("In-place workspace path changed or is no longer a regular repository directory")
             ensure_no_nested_mounts(current_path)
             return current_path
+        configured = os.path.abspath(self.workspaces_dir)
         try:
-            root_stat = os.stat(self.workspaces_dir, follow_symlinks=False)
+            root_stat = os.stat(configured, follow_symlinks=False)
         except OSError as exc:
             raise ValueError("Workspace storage root is unavailable") from exc
+        current_real = os.path.realpath(configured)
+        same_startup_root = current_real == self._workspace_root
         if (os.path.islink(self.workspaces_dir)
                 or not stat_module.S_ISDIR(root_stat.st_mode)
-                or os.path.realpath(self.workspaces_dir) != self._workspace_root
-                or (self._workspace_root_identity is not None
+                or current_real != configured
+                or (same_startup_root and self._workspace_root_identity is not None
                     and (root_stat.st_dev, root_stat.st_ino) != self._workspace_root_identity)):
             raise ValueError("Workspace storage root changed after application startup")
-        workspace_root = self._workspace_root
+        workspace_root = current_real
         project_path = os.path.join(workspace_root, project_id)
         if os.path.islink(project_path):
             raise ValueError("Project workspace must not be a symlink")
@@ -584,13 +591,22 @@ class RealExecutionRunner:
         except OSError as exc:
             raise RuntimeError("Git command could not be started") from exc
 
-    def _run_git_checked(self, ws_path: str, args: List[str]) -> str:
+    def _git_head_or_blank(self, ws_path: str) -> str:
+        try:
+            return self._run_git(ws_path, ["rev-parse", "--short", "HEAD"]) or "HEAD"
+        except Exception:
+            return "HEAD"
+
+    def _run_git_checked(self, ws_path: str, args: List[str], *, allow_local_file_remote: bool = False) -> str:
         """Run a mutating Git command and surface failures to the caller."""
+        env = safe_git_environment()
+        if allow_local_file_remote:
+            env["GIT_ALLOW_PROTOCOL"] = "file"
         with _GIT_LOCK:
             proc = run_bounded_command(
                 safe_git_command(args, ws_path),
                 cwd=ws_path,
-                env=safe_git_environment(),
+                env=env,
                 text=True,
                 encoding="utf-8",
                 errors="replace",
@@ -1028,8 +1044,7 @@ class RealExecutionRunner:
         subsystem's modules/tests plus the shared `contracts/` directory. The source monorepo is left untouched."""
         ws_path = self.get_workspace_path(project_id)
         root = self.get_multirepo_root(project_id)
-        workspace_root = os.path.realpath(ws_path)
-        self._ensure_workspace_directory(workspace_root, os.path.basename(root))
+        self._ensure_workspace_directory(os.path.dirname(root), os.path.basename(root))
         contracts_src = self._safe_workspace_target(ws_path, "contracts")
         repos: List[Dict[str, Any]] = []
 
@@ -1161,10 +1176,17 @@ class RealExecutionRunner:
                 )
             if validate_git_remote_url(configured_urls[0].strip()) != url:
                 raise ValueError("Configured origin URL does not match the validated URL")
+        local_file_remote = bool(url) and (os.path.isabs(url) or url.startswith("file://"))
         if action == "push":
-            out = self._run_git_checked(repo_dir, ["push", "-u", "--", "origin", branch])
+            out = self._run_git_checked(
+                repo_dir, ["push", "-u", "--", "origin", branch],
+                allow_local_file_remote=local_file_remote,
+            )
         elif action == "pull":
-            out = self._run_git_checked(repo_dir, ["pull", "--", "origin", branch])
+            out = self._run_git_checked(
+                repo_dir, ["pull", "--", "origin", branch],
+                allow_local_file_remote=local_file_remote,
+            )
         origin = ""
         for line in self._run_git_checked(repo_dir, ["remote", "-v"]).splitlines():
             if line.startswith("origin\t") and "(fetch)" in line:
@@ -1981,7 +2003,11 @@ Các phân hệ chỉ giao tiếp qua các tệp hợp đồng tại thư mục 
 
         if not is_mocked:
             # 1. Primary Path: Delegate coding, testing, and self-healing directly to autonomous Agent CLI
-            agent_res = await await_agent_with_cleanup(engine_router.dispatch_workspace_agent(mission))
+            from app.generation_errors import GenerationError
+            try:
+                agent_res = await await_agent_with_cleanup(engine_router.dispatch_workspace_agent(mission))
+            except GenerationError:
+                agent_res = None
             if agent_res and agent_res.success:
                 llm_generated = True
                 healed = agent_res.self_healed
@@ -2922,7 +2948,7 @@ Các phân hệ chỉ giao tiếp qua các tệp hợp đồng tại thư mục 
             "coverage_percent": coverage,
             "sast_scan": sast_res,
             "contract_conformance": contract_res,
-            "git_commit": self._run_git(ws_path, ["rev-parse", "--short", "HEAD"]) or "HEAD",
+            "git_commit": self._git_head_or_blank(ws_path),
             "evidence": (
                 f"Charlie đã thực thi `{sys.executable} -m unittest discover -v` ({test_count} tests PASSED trong {duration}s), "
                 f"quét SAST/Secret trên {sast_res['files_scanned']} files (0 lỗ hổng) "

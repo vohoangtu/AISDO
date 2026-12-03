@@ -1,5 +1,5 @@
 import unittest
-from fastapi.testclient import TestClient
+from tests.aisdo_client import open_client
 
 from app.contract_sentinel import contract_sentinel
 from app.main import app
@@ -9,7 +9,7 @@ from app.storage import project_storage
 
 class TestContractSentinel(unittest.TestCase):
     def setUp(self):
-        self.client = TestClient(app)
+        self.client = open_client()
         self.pid = "sentinel_test_proj"
         if project_storage.get_project(self.pid):
             orchestrator.delete_project(self.pid)
