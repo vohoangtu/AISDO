@@ -150,6 +150,7 @@ class TmuxAgentHarness:
 
         source_env = {**os.environ, **(env or {})}
         proc_env = agent_process_environment("tmux", source_env)
+        proc_env.setdefault("TERM", "xterm-256color")
         unsafe_names = set()
         try:
             global_env = run_bounded_command(
