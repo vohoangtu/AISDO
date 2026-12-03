@@ -109,17 +109,31 @@ def diffuse_gists(
     return delivered
 
 
-def plan_cutover(waves: List[Dict[str, Any]], subsystems: List[Dict[str, Any]], tickets: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def plan_cutover(
+    waves: List[Dict[str, Any]],
+    subsystems: List[Dict[str, Any]],
+    tickets: List[Dict[str, Any]],
+    selected_ids: Optional[List[str]] = None,
+    wave_assignments: Optional[Dict[str, str]] = None,
+) -> List[Dict[str, Any]]:
     """Bind each subsystem repo to one migration wave and the tickets that name that wave."""
     ordered = [wave for wave in waves if wave.get("id")]
     if not ordered:
         ordered = [{"id": "WAVE-0", "title": "Kiểm kê", "status": "PLANNED"}]
+    chosen_ids = None if selected_ids is None else {str(item) for item in selected_ids}
+    assignments = wave_assignments or {}
     plan = []
-    for index, sub in enumerate(subsystems):
+    filtered = []
+    for sub in subsystems:
         sid = str(sub.get("subsystem_id") or "")
         if not sid:
             continue
-        chosen = str(sub.get("cutover_wave") or "")
+        if chosen_ids is not None and sid not in chosen_ids:
+            continue
+        filtered.append(sub)
+    for index, sub in enumerate(filtered):
+        sid = str(sub.get("subsystem_id") or "")
+        chosen = str(assignments.get(sid) or sub.get("cutover_wave") or "")
         if chosen not in {wave.get("id") for wave in ordered}:
             chosen = ordered[index % len(ordered)]["id"]
         wave = next(item for item in ordered if item.get("id") == chosen)
@@ -131,6 +145,8 @@ def plan_cutover(waves: List[Dict[str, Any]], subsystems: List[Dict[str, Any]], 
             "repo_name": sid,
             "ticket_ids": linked,
         })
+    if chosen_ids is not None and not filtered:
+        return []
     if not plan:
         for wave in ordered:
             plan.append({

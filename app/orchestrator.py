@@ -56,6 +56,26 @@ from app.system_binaries import trusted_system_binary
 from app.worker_pool import dag_worker_pool
 
 
+def _cutover_preview_files(plan: List[Dict[str, Any]], tasks: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    rows = []
+    for item in plan:
+        sid = item.get("subsystem_id") or ""
+        paths = ["README.md", ".gitignore", "src/__init__.py", "tests/__init__.py"]
+        for task in tasks:
+            if sid and task.get("subsystem_id") == sid:
+                module = str(task.get("module_name") or "module")
+                paths.append(f"src/{module}.py")
+                paths.append(f"tests/test_{module}.py")
+        rows.append({
+            "subsystem_id": sid,
+            "wave_id": item.get("wave_id"),
+            "repo_name": item.get("repo_name") or sid,
+            "ticket_ids": item.get("ticket_ids") or [],
+            "paths": paths,
+        })
+    return rows
+
+
 def _flag(value: Any) -> bool:
     return str(value or "").strip().lower() in {"1", "true", "yes", "on"}
 
@@ -2885,6 +2905,7 @@ Hãy viết ngắn gọn Phân tích Tác động Kỹ thuật (Impact Analysis)
             extra["diffusion"] = cognitive_memory.diffuse_company_gists(project, project_storage.list_projects())
         elif action_name == "plan_cutover":
             extra["cutover"] = self._plan_cutover(project, payload or {}, actor or "Fox (CTO)")
+            project = project_storage.get_project(project_id) or project
         elif action_name == "sync_tracker_comments":
             extra["comments"] = self._pull_tracker_comments(project)
         else:
@@ -2906,22 +2927,83 @@ Hãy viết ngắn gọn Phân tích Tác động Kỹ thuật (Impact Analysis)
         return view
 
     def _plan_cutover(self, project: Dict[str, Any], payload: Dict[str, Any], actor: str) -> Dict[str, Any]:
-        from app.company_followups import plan_cutover
         if project.get("delivery_scenario") != "migration":
             raise ValueError("Cắt chuyển nhiều repo chỉ dùng cho kịch bản tiếp quản.")
         context = project.setdefault("project_context", {})
-        subsystems = project_storage.get_subsystems(project["id"])
+        selected = [item.strip() for item in str(payload.get("subsystem_ids") or "").split(",") if item.strip()]
+        assignments = {}
+        raw_assign = str(payload.get("wave_assignments") or "")
+        for piece in raw_assign.split(","):
+            if "=" in piece:
+                sid, wave = piece.split("=", 1)
+                if sid.strip():
+                    assignments[sid.strip()] = wave.strip()
+        return self.review_cutover(
+            project["id"],
+            subsystem_ids=selected or None,
+            wave_assignments=assignments,
+            materialize=_flag(payload.get("materialize")),
+            confirm=_flag(payload.get("confirm")),
+            actor=actor,
+        )
+
+    def review_cutover(
+        self,
+        project_id: str,
+        subsystem_ids: Optional[List[str]] = None,
+        wave_assignments: Optional[Dict[str, str]] = None,
+        materialize: bool = False,
+        confirm: bool = False,
+        actor: str = "Fox (CTO)",
+    ) -> Dict[str, Any]:
+        """Preview or confirm a multi-repo cutover. materialize requires confirm and an explicit subsystem list."""
+        from app.company_followups import plan_cutover
+        project = project_storage.get_project(project_id)
+        if not project:
+            raise ValueError("Project not found")
+        if project.get("delivery_scenario") != "migration":
+            raise ValueError("Cắt chuyển nhiều repo chỉ dùng cho kịch bản tiếp quản.")
+        subsystems = project_storage.get_subsystems(project_id)
+        known = {sub["subsystem_id"] for sub in subsystems}
+        if subsystem_ids is not None:
+            unknown = sorted({str(item) for item in subsystem_ids} - known)
+            if unknown:
+                raise ValueError("Phân hệ không tồn tại: " + ", ".join(unknown))
+        context = project.setdefault("project_context", {})
         plan = plan_cutover(
             context.get("cutover_waves") or [],
             subsystems,
             (context.get("wayfinder") or {}).get("tickets") or [],
+            selected_ids=subsystem_ids,
+            wave_assignments=wave_assignments or {},
         )
-        context["cutover_plan"] = plan
+        tasks = project_storage.get_wbs_tasks(project_id)
+        preview = _cutover_preview_files(plan, tasks)
         materialized = False
-        if _flag(payload.get("materialize")) and subsystems:
-            self.split_project_into_repos(project["id"], actor=actor)
+        if materialize:
+            if not confirm:
+                raise ValueError("Cần confirm=true trước khi tách repo.")
+            if not subsystem_ids:
+                raise ValueError("Chọn ít nhất một phân hệ trước khi tách repo.")
+            self.split_project_into_repos(project_id, actor=actor, subsystem_ids=list(subsystem_ids))
             materialized = True
-        return {"plan": plan, "materialized": materialized}
+            project = project_storage.get_project(project_id)
+            context = project.setdefault("project_context", {})
+        context["cutover_plan"] = plan
+        project_storage.append_audit_event(project, {
+            "timestamp": datetime.now().isoformat(),
+            "actor": actor,
+            "action": "CUTOVER_MATERIALIZED" if materialized else "CUTOVER_PREVIEWED",
+            "details": f"{'Tách' if materialized else 'Xem trước'} {len([row for row in plan if row.get('subsystem_id')])} repo theo wave.",
+        })
+        project_storage.save_project(project)
+        return {
+            "plan": plan,
+            "preview": preview,
+            "materialized": materialized,
+            "waves": context.get("cutover_waves") or [],
+            "subsystems": subsystems,
+        }
 
     def _write_engagement_dossier(self, project: Dict[str, Any], commit: bool = True) -> str:
         self._ensure_workspace_binding(project)
@@ -3115,13 +3197,20 @@ Hãy viết ngắn gọn Phân tích Tác động Kỹ thuật (Impact Analysis)
             "git": res
         }
 
-    def split_project_into_repos(self, project_id: str, actor: str = "Fox (CTO)") -> Dict[str, Any]:
+    def split_project_into_repos(self, project_id: str, actor: str = "Fox (CTO)", subsystem_ids: Optional[List[str]] = None) -> Dict[str, Any]:
         """Switches the project to multi-repo mode and materializes one Git repo per Bounded Context."""
         project = project_storage.get_project(project_id)
         if not project:
             raise ValueError("Project not found")
         self._ensure_workspace_binding(project)
         subsystems = project_storage.get_subsystems(project_id)
+        if subsystem_ids is not None:
+            wanted = {str(item) for item in subsystem_ids}
+            known = {sub["subsystem_id"] for sub in subsystems}
+            unknown = sorted(wanted - known)
+            if unknown:
+                raise ValueError("Phân hệ không tồn tại: " + ", ".join(unknown))
+            subsystems = [sub for sub in subsystems if sub["subsystem_id"] in wanted]
         if not subsystems:
             raise ValueError("Dự án chưa có phân hệ (Bounded Context) để tách repo.")
         tasks = project_storage.get_wbs_tasks(project_id)
