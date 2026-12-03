@@ -2915,6 +2915,11 @@ Hãy viết ngắn gọn Phân tích Tác động Kỹ thuật (Impact Analysis)
             project = project_storage.get_project(project_id) or project
         elif action_name == "sync_tracker_comments":
             extra["comments"] = self._pull_tracker_comments(project)
+        elif action_name in {"add_analysis_item", "assign_analysis_item", "resolve_analysis_item"}:
+            from app.analysis_board import apply_analysis_action
+            project["project_context"] = apply_analysis_action(
+                project, action_name, payload or {}, actor or "Fox (CTO)"
+            )
         else:
             project["project_context"] = apply_engagement_mutation(
                 project["project_context"], action, payload or {}, actor=actor or "Fox (CTO)"

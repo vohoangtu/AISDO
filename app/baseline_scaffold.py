@@ -164,6 +164,8 @@ Thực thể `{meta['entity_name']}` nằm trong phân hệ lõi.
 | :--- | :--- |
 | UAT-01 | REQ-01 từ chối dữ liệu rỗng. |
 | UAT-02 | REQ-02 phát hiện sửa dữ liệu. |
+| UAT-03 | REQ-03 từ chối bản ghi có mã băm lệch. |
+| UAT-04 | REQ-04 trả tổng số bản ghi và trạng thái sẵn sàng. |
 
 ```json
 {json.dumps(tasks, ensure_ascii=False, indent=2)}
