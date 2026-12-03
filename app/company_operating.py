@@ -101,8 +101,10 @@ def status_report(project: Dict[str, Any]) -> Dict[str, Any]:
         None,
     )
     from app.analysis_board import build_analysis_board
+    from app.cms_product import product_summary
     board = build_analysis_board(project)
     analysis_blockers = [item["id"] for item in board["readiness"]["blockers"]]
+    product = product_summary(context)
     if channel == "hotfix" and hotfix_id:
         headline = f"Đang vá nóng {hotfix_id} trên {version}."
     elif overdue_risks:
@@ -143,6 +145,10 @@ def status_report(project: Dict[str, Any]) -> Dict[str, Any]:
         "analysis_ready": board["readiness"]["ready_for_code"],
         "analysis_blockers": analysis_blockers,
         "analysis_outstanding": board["outstanding"],
+        "product_enabled": product["enabled"],
+        "product_ready": bool(product["enabled"] and product["ready"]),
+        "product_blockers": product["blockers"],
+        "product_stacks": product["stacks"],
         "headline": headline,
     }
     report["markdown"] = _markdown(report)
@@ -175,6 +181,11 @@ def _markdown(report: Dict[str, Any]) -> str:
         f"- **Cột mốc của lịch kế:** {', '.join(report.get('next_train', {}).get('milestone_ids') or []) or '—'}",
         f"- **Sẵn sàng vào code:** {'có' if report.get('analysis_ready') else 'chưa'}",
         f"- **Việc chặn trước code:** {', '.join(report.get('analysis_blockers') or []) or 'không'}",
+        "- **Cổng sản phẩm:** "
+        + (
+            "không áp dụng" if not report.get("product_enabled")
+            else ("xanh" if report.get("product_ready") else "chưa xanh " + ", ".join(report.get("product_blockers") or []))
+        ),
         "",
     ]
     return "\n".join(lines)

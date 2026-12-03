@@ -166,6 +166,10 @@ Thêm việc bằng `add_analysis_item` (`stage`, `kind`, `title`, `severity`, `
 
 Màn **Bảng Phân Tích Trước Code** trên sidebar mở ma trận này.
 
+## CMS nhiều ngôn ngữ
+
+`apply_cms_blueprint` gắn mười một phân hệ, hợp đồng hook và REST, catalog `vi`/`en`, và profile lệnh cho `php`, `typescript`, `python`. `run_product_gates` chấm i18n, hợp đồng và profile. `ship_release_train` dừng khi còn kiểm tra chưa xanh. Cách tạo một dự án CMS: [du-an-cms.md](du-an-cms.md). Màn **Dự Án CMS** trên sidebar gọi các thao tác này. Việc chưa làm (chạy toolchain thật, trình soạn khối, kho plugin) nằm trên bảng phân tích.
+
 ## Báo cáo tiến độ, vá nóng và kiểm tra tương đương
 
 `GET /api/projects/{id}/status-report` là một trang cho quản lý: giai đoạn, cổng, phiên bản, cột mốc quá hạn, câu hỏi, nợ, khoảng trống, frontier và wave đang mở. Cùng nội dung được ghi vào hồ sơ sống mỗi lần lưu bối cảnh.

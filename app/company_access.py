@@ -40,6 +40,10 @@ ACTION_ROLES = {
     "add_analysis_item": frozenset({"CTO", "PM", "ARCHITECT"}),
     "assign_analysis_item": frozenset({"CTO", "PM"}),
     "resolve_analysis_item": frozenset({"CTO", "PM", "ARCHITECT"}),
+    "apply_cms_blueprint": frozenset({"CTO", "ARCHITECT"}),
+    "set_product_stacks": frozenset({"CTO", "PM"}),
+    "set_locale_string": frozenset({"CTO", "PM", "ARCHITECT"}),
+    "run_product_gates": frozenset({"CTO", "QA"}),
 }
 
 
