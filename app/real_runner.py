@@ -3612,6 +3612,12 @@ volumes:
                 "size_bytes": size_b
             })
 
+        if project.get("delivery_scenario"):
+            register_rows.append(
+                f"| **DOC-ENG** | [`docs/ENGAGEMENT/CONTEXT.md`](ENGAGEMENT/CONTEXT.md) | "
+                f"Bối cảnh kịch bản `{project.get('delivery_scenario')}` | `{release_ver}` | `LIVING` | **—** | `Hồ sơ sống` | `context` |"
+            )
+
         # Check Change Request History & Codemap
         crs = project.get("change_requests", [])
         cr_rows = "\n".join([

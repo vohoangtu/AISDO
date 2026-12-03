@@ -23,6 +23,18 @@ from app.agents import (
 from app.reviewer import auto_reviewer
 from app.circuit_breaker import circuit_breaker
 from app.templates import LIFECYCLE_STAGES, get_sections_for_stage
+from app.delivery_scenarios import (
+    DELIVERY_SCENARIOS,
+    ENGAGEMENT_DOC_REL,
+    apply_engagement_mutation,
+    build_initial_context,
+    engagement_brief,
+    engagement_view,
+    legacy_greenfield_context,
+    render_engagement_markdown,
+    resolve_delivery_scenario,
+    summarize_source_repo,
+)
 from app.real_runner import real_runner, validate_git_remote_url
 from app.git_security import safe_git_command, safe_git_environment
 from app.command_runner import run_bounded_command
@@ -198,7 +210,10 @@ class SDCOrchestrator:
         scale_tier: str = "1k",
         test_command: str = "",
         strict_production_mode: bool = False,
-        actor: str = "Human Approver (Fox)"
+        actor: str = "Human Approver (Fox)",
+        delivery_scenario: str = "",
+        source_stack: str = "",
+        takeover_notes: str = "",
     ) -> Dict[str, Any]:
         base_id = _project_id_base(name)
         project_id = project_storage.reserve_project_id(base_id, real_runner.workspaces_dir)
@@ -216,6 +231,9 @@ class SDCOrchestrator:
                 test_command=test_command,
                 strict_production_mode=strict_production_mode,
                 actor=actor,
+                delivery_scenario=delivery_scenario,
+                source_stack=source_stack,
+                takeover_notes=takeover_notes,
             )
         finally:
             project_storage.release_project_id(project_id)
@@ -234,6 +252,9 @@ class SDCOrchestrator:
         test_command: str,
         strict_production_mode: bool,
         actor: str,
+        delivery_scenario: str = "",
+        source_stack: str = "",
+        takeover_notes: str = "",
     ) -> Dict[str, Any]:
         now_iso = datetime.now().isoformat()
 
@@ -241,6 +262,7 @@ class SDCOrchestrator:
         use_in_place = bool(in_place_repo)
         if clean_repo:
             clean_repo = _validate_local_repo_root(clean_repo)
+        scenario = resolve_delivery_scenario(delivery_scenario, has_repo=bool(clean_repo))
         if use_in_place:
             real_runner.set_custom_workspace_path(project_id, clean_repo)
         else:
@@ -263,6 +285,9 @@ class SDCOrchestrator:
         stages_map = {}
         for st in LIFECYCLE_STAGES:
             s_id = st["id"]
+            summary = f"Sẵn sàng thực thi giai đoạn {st['name']}."
+            if s_id == 1:
+                summary = f"Kịch bản {DELIVERY_SCENARIOS[scenario]['name']}. {summary}"
             stages_map[str(s_id)] = {
                 "stage_id": s_id,
                 "code": st["code"],
@@ -270,7 +295,7 @@ class SDCOrchestrator:
                 "status": "READY",
                 "needs_execution": True,
                 "agent": st["agent"],
-                "summary": f"Sẵn sàng thực thi giai đoạn {st['name']}.",
+                "summary": summary,
                 "content": "",
                 "review": {
                     "overall_score": 0.0,
@@ -286,6 +311,18 @@ class SDCOrchestrator:
         subsystems = []
         contracts = []
         trace_init = auto_reviewer.verify_cross_stage_traceability("", "", "", wbs_tasks=[])
+        project_context = build_initial_context(
+            scenario=scenario,
+            idea=idea,
+            tech_stack=tech_stack or "python-fastapi",
+            source_repo=clean_repo,
+            in_place=use_in_place,
+            import_info=brownfield_info,
+            repo_summary=summarize_source_repo(clean_repo) if clean_repo else {},
+            source_stack=source_stack,
+            takeover_notes=takeover_notes,
+            now_iso=now_iso,
+        )
 
         project = {
             "id": project_id,
@@ -296,6 +333,8 @@ class SDCOrchestrator:
                 for i, line in enumerate((line for line in idea.splitlines() if line.strip()), 1)
             ],
             "project_type": project_type,
+            "delivery_scenario": scenario,
+            "project_context": project_context,
             "architecture_mode": "hierarchical",
             "subsystems": subsystems,
             "contracts": contracts,
@@ -362,14 +401,18 @@ class SDCOrchestrator:
                     "timestamp": now_iso,
                     "actor": actor or "Human Approver (Fox)",
                     "action": "PROJECT_CREATED",
-                    "details": f"Khởi tạo dự án '{name}' ({project_type}, stack: {tech_stack}) với tài liệu trống, chờ AI phân tích & Git Workspace tại {ws_info['workspace_path']}."
+                    "details": (
+                        f"Khởi tạo dự án '{name}' ({project_type}, kịch bản {scenario}, stack: {tech_stack}) "
+                        f"với tài liệu trống, chờ AI phân tích & Git Workspace tại {ws_info['workspace_path']}."
+                    )
                 }
             ]
         }
         project_storage.save_project(project)
         saved = project_storage.get_project(project_id)
+        self._write_engagement_dossier(saved, commit=False)
         real_runner.sync_project_docs_to_workspace(saved)
-        return saved
+        return project_storage.get_project(project_id)
 
     async def run_stage(self, project_id: str, stage_id: int) -> Dict[str, Any]:
         """Executes the designated SDLC stage with real LLM reasoning, real workspace code/test execution, SAST & Circuit Breaker."""
@@ -466,13 +509,19 @@ class SDCOrchestrator:
 
                 stage_data = project.get("stages", {}).get(stage_str, {})
                 curr_content = stage_data.get("content", "")
+                stage_brief = self.stage_engagement_brief(project, stage_id)
+
+                def _with_stage_brief(text: str) -> str:
+                    if not stage_brief:
+                        return text
+                    return f"{text}\n\n{stage_brief}"
 
                 if stage_id == 1:  # Executive Discovery, Scope & Risk Intake (Reasoning Model)
                     ws_p = real_runner.get_workspace_path(project_id)
                     po_clarifications = stage_data.get("clarifications")
                     content_v1 = await pm_agent.generate_intake_dossier(
                         project["name"],
-                        project["idea"],
+                        _with_stage_brief(project["idea"]),
                         project.get("project_type", "enterprise"),
                         project.get("privacy_mode", True),
                         ws_p,
@@ -493,7 +542,7 @@ class SDCOrchestrator:
                     intake_c = project.get("stages", {}).get("1", {}).get("content", "")
                     content_v1 = await pm_agent.generate_full_prd(
                         project["name"],
-                        project["idea"],
+                        _with_stage_brief(project["idea"]),
                         project.get("project_type", "enterprise"),
                         project.get("privacy_mode", True),
                         intake_content=intake_c,
@@ -523,6 +572,7 @@ class SDCOrchestrator:
                     if spec_items:
                         from app.spec_registry import build_prompt_context
                         prompt_text += "\n\n" + build_prompt_context(spec_items, stage_id=3)
+                    prompt_text = _with_stage_brief(prompt_text)
 
                     content_v1 = await architect_agent.generate_section(
                         {"title": "Kiến Trúc Giải Pháp Doanh Nghiệp", "prompt": prompt_text},
@@ -565,7 +615,7 @@ class SDCOrchestrator:
                                 prd_c,
                                 arch_c,
                                 project["name"],
-                                idea=project.get("idea", "") + extra_prompt,
+                                idea=_with_stage_brief(project.get("idea", "") + extra_prompt),
                                 tech_stack=project.get("tech_stack") or "python-fastapi",
                                 scale_tier=project.get("scale_tier") or "1k",
                                 on_progress=on_plan_progress,
@@ -578,7 +628,7 @@ class SDCOrchestrator:
                                 prd_c,
                                 arch_c,
                                 project["name"],
-                                idea=project.get("idea", "") + extra_prompt,
+                                idea=_with_stage_brief(project.get("idea", "") + extra_prompt),
                                 tech_stack=project.get("tech_stack") or "python-fastapi",
                                 scale_tier=project.get("scale_tier") or "1k",
                             )
@@ -1276,12 +1326,19 @@ class SDCOrchestrator:
 
         p_stack = project.get("tech_stack") or "python-fastapi"
         p_tier = project.get("scale_tier") or "1k"
+        stage_brief = self.stage_engagement_brief(project, stage_id)
+
+        def _with_stage_brief(text: str) -> str:
+            if not stage_brief:
+                return text
+            return f"{text}\n\n{stage_brief}"
+
         if stage_id in (1, 2):
-            revised = await pm_agent.revise_section({"title": st_name}, curr_content, critiques, recs, human_feedback=feedback, project_name=project["name"], idea=project["idea"], tech_stack=p_stack, scale_tier=p_tier)
+            revised = await pm_agent.revise_section({"title": st_name}, curr_content, critiques, recs, human_feedback=feedback, project_name=project["name"], idea=_with_stage_brief(project["idea"]), tech_stack=p_stack, scale_tier=p_tier)
         elif stage_id == 3:
-            revised = await architect_agent.revise_section({"title": "Kiến Trúc Enterprise"}, curr_content, critiques, recs, human_feedback=feedback, tech_stack=p_stack, scale_tier=p_tier)
+            revised = await architect_agent.revise_section({"title": "Kiến Trúc Enterprise"}, curr_content, critiques, recs, human_feedback=_with_stage_brief(feedback), tech_stack=p_stack, scale_tier=p_tier)
         elif stage_id == 4:
-            revised = await planner_agent.revise_tasks(curr_content, critiques, recs, human_feedback=feedback, tech_stack=p_stack)
+            revised = await planner_agent.revise_tasks(curr_content, critiques, recs, human_feedback=_with_stage_brief(feedback), tech_stack=p_stack)
             tasks = planner_agent.extract_structured_tasks(revised, project["name"], project["idea"])
             project_storage.save_wbs_tasks(project_id, tasks)
         else:
@@ -2569,6 +2626,51 @@ Hãy viết ngắn gọn Phân tích Tác động Kỹ thuật (Impact Analysis)
         })
         project_storage.save_project(project, privacy_mode=settings.get("privacy_mode"), task_updates=task_updates)
         return project_storage.get_project(project_id)
+
+    def stage_engagement_brief(self, project: Dict[str, Any], stage_id: int) -> str:
+        """Scenario guidance injected into stage generation. Empty for projects created before scenarios existed."""
+        return engagement_brief(project, stage_id)
+
+    def get_engagement(self, project_id: str) -> Dict[str, Any]:
+        project = project_storage.get_project(project_id)
+        if not project:
+            raise ValueError("Project not found")
+        return engagement_view(project)
+
+    def mutate_engagement(self, project_id: str, action: str, payload: Dict[str, Any], actor: str = "Fox (CTO)") -> Dict[str, Any]:
+        """Persists a decision, milestone, gap, debt item, wave, or note on the living engagement dossier."""
+        project = project_storage.get_project(project_id)
+        if not project:
+            raise ValueError("Project not found")
+        self._ensure_workspace_binding(project)
+        if project.get("delivery_scenario") not in DELIVERY_SCENARIOS or not isinstance(project.get("project_context"), dict):
+            project["delivery_scenario"] = "greenfield"
+            project["project_context"] = legacy_greenfield_context(project)
+        project["project_context"] = apply_engagement_mutation(
+            project["project_context"], action, payload or {}, actor=actor or "Fox (CTO)"
+        )
+        project["updated_at"] = project["project_context"].get("updated_at") or datetime.now().isoformat()
+        self._write_engagement_dossier(project, commit=True)
+        project_storage.append_audit_event(project, {
+            "timestamp": datetime.now().isoformat(),
+            "actor": actor or "Fox (CTO)",
+            "action": "ENGAGEMENT_CONTEXT_UPDATED",
+            "details": f"Cập nhật bối cảnh kịch bản {project['delivery_scenario']} bằng thao tác {action}.",
+        })
+        project_storage.save_project(project)
+        return self.get_engagement(project_id)
+
+    def _write_engagement_dossier(self, project: Dict[str, Any], commit: bool = True) -> str:
+        self._ensure_workspace_binding(project)
+        markdown = render_engagement_markdown(project)
+        workspace = real_runner.get_workspace_path(project["id"])
+        real_runner._ensure_workspace_parent(workspace, ENGAGEMENT_DOC_REL)
+        real_runner._write_workspace_text_safely(workspace, ENGAGEMENT_DOC_REL, markdown)
+        if not commit:
+            return ""
+        return real_runner.commit_workspace(
+            project["id"], "docs(engagement): cập nhật bối cảnh kịch bản bàn giao"
+        )
 
     @staticmethod
     def _unverified_task_updates(tasks: List[Dict[str, Any]]) -> List[Dict[str, Any]]:

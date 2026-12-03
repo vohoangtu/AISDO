@@ -14,6 +14,16 @@ function renderProject() {
 
   document.getElementById('projName').textContent = currentProject.name;
   document.getElementById('projType').textContent = (currentProject.project_type || 'enterprise').toUpperCase();
+  const scenarioBadge = document.getElementById('projScenario');
+  if (scenarioBadge) {
+    const scenarioNames = {
+      greenfield: 'Xây mới dài hạn',
+      brownfield: 'Mã có sẵn',
+      migration: 'Tiếp quản dở dang'
+    };
+    const scenarioId = currentProject.delivery_scenario || '';
+    scenarioBadge.textContent = scenarioNames[scenarioId] || 'Xây mới (suy ra)';
+  }
   document.getElementById('projIdea').textContent = currentProject.idea || '';
   
   const privBadge = document.getElementById('projPrivacy');
