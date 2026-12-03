@@ -144,8 +144,10 @@ def run_workspace_command(
     try:
         help_proc = subprocess.run([bwrap, "--help"], capture_output=True, text=True, timeout=5)
         help_text = help_proc.stdout + help_proc.stderr
-        overlay_ok = "--tmp-overlay" in help_text
-        overlay_src_ok = "--overlay-src" in help_text
+        # Newer bubblewrap requires --overlay-src and resolves it on the host.
+        # A private writable copy is compatible with both generations.
+        overlay_ok = "--tmp-overlay" in help_text and "--overlay-src" not in help_text
+        overlay_src_ok = False
     except (OSError, subprocess.TimeoutExpired):
         overlay_ok = False
     private_copy = ""
@@ -459,7 +461,7 @@ def run_workspace_command(
         "--tmpfs", "/var/tmp",
         "--proc", "/proc",
         "--dev", "/dev",
-        *(["--overlay-src", "/workspace", "--tmp-overlay", "/workspace"] if overlay_ok and overlay_src_ok
+        *(["--overlay-src", workspace, "--tmp-overlay", "/workspace"] if overlay_ok and overlay_src_ok
           else ["--tmp-overlay", "/workspace"] if overlay_ok else []),
         "--chmod", "1777", "/tmp",
     ])
