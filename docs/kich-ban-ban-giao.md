@@ -136,6 +136,18 @@ Rồi `diffuse_gists`. Hai dự án liên quan khi trùng thẻ, trùng tech sta
 
 `plan_cutover` gắn mỗi phân hệ với một wave và các ticket có `wave_id` trùng. Trước khi tách repo, mở **Chọn Phân Hệ Cắt Chuyển** trên dashboard: chọn phân hệ, gán wave, bấm xem trước danh sách file sẽ được tạo, rồi bấm xác nhận. API `POST /api/projects/{id}/cutover` nhận `subsystem_ids` và `wave_assignments`. `materialize=true` chỉ chạy khi `confirm=true` và danh sách phân hệ không rỗng. `GET /api/projects/{id}/cutover/preview` chỉ xem kế hoạch, không tạo repo.
 
+## Team, rủi ro, bàn giao và lịch quý
+
+Khi dự án chưa có thành viên, cổng duyệt vẫn nhận ba vai trò cũ `CTO`, `PM`, `ARCHITECT`. Sau khi có team, người ký phải đúng tên trong team, vai trò gửi lên phải trùng ghế, và ghế gắn phân hệ không được ký cổng toàn dự án. Thêm team bằng `add_team`, thêm người bằng `add_team_member` (`role`, `subsystem_id`). Chỉ CTO cấp dự án sửa team sau khi đã có thành viên.
+
+Sổ rủi ro tách khỏi sổ nợ. `add_risk` nhận tiêu đề, xác suất, tác động (`LOW|MEDIUM|HIGH`), chủ, ngày rà `YYYY-MM-DD` và phương án giảm nhẹ. `update_risk` đổi trạng thái `OPEN|MITIGATING|ACCEPTED|CLOSED`. Rủi ro chưa đóng và quá ngày rà xuất hiện trong báo cáo tiến độ.
+
+Đóng tiếp quản bằng `close_takeover`. AISDO ghi `docs/ENGAGEMENT/HANDOVER.md`: kiến trúc, quyết định, nợ, rủi ro, runbook giai đoạn 08, liên hệ team và câu hỏi mở.
+
+Dự án xây mới có lịch quý. `add_release_train` nhận `quarter` dạng `2026-Q1`, phạm vi, `freeze_date` và phiên bản. `freeze_release_train` khóa phạm vi. `ship_release_train` ghi phiên bản của lịch lên dòng phát hành, và bị chặn khi còn vá nóng. Vá nóng mở trong lúc có lịch thì được gắn vào lịch đang đóng băng hoặc lịch kế tiếp.
+
+Màn **Vận Hành Dự Án** trên sidebar gọi các thao tác này.
+
 ## Báo cáo tiến độ, vá nóng và kiểm tra tương đương
 
 `GET /api/projects/{id}/status-report` là một trang cho quản lý: giai đoạn, cổng, phiên bản, cột mốc quá hạn, câu hỏi, nợ, khoảng trống, frontier và wave đang mở. Cùng nội dung được ghi vào hồ sơ sống mỗi lần lưu bối cảnh.

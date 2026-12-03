@@ -1365,13 +1365,9 @@ class SDCOrchestrator:
         if gate_key not in gates:
             raise ValueError(f"Gate '{gate_key}' không tồn tại")
 
-        norm_role = (actor_role or "CTO").strip().upper()
+        from app.company_access import authorize_gate
         allowed_roles = GATE_REQUIRED_ROLES.get(gate_key, {"CTO"})
-        if norm_role not in allowed_roles:
-            raise PermissionError(
-                f"Từ chối phân quyền RBAC: Vai trò '{norm_role}' ({actor_name}) không có thẩm quyền ký duyệt {gates[gate_key]['name']}. "
-                f"Yêu cầu vai trò: {', '.join(sorted(allowed_roles))}."
-            )
+        norm_role = authorize_gate(project, actor_name, actor_role, allowed_roles)
 
         expected_pin = os.getenv("AISDO_GATE_PIN", "").strip()
         totp_secret = os.getenv("AISDO_TOTP_SECRET", "").strip()
@@ -3020,6 +3016,10 @@ Hãy viết ngắn gọn Phân tích Tác động Kỹ thuật (Impact Analysis)
         workspace = real_runner.get_workspace_path(project["id"])
         documents = [(ENGAGEMENT_DOC_REL, render_engagement_markdown(project))]
         context = project.get("project_context") or {}
+        assessment = context.get("assessment") or {}
+        if project.get("delivery_scenario") == "migration" and assessment.get("status") == "CLOSED":
+            from app.company_operating import render_handover
+            documents.append(("docs/ENGAGEMENT/HANDOVER.md", render_handover(project)))
         documents.append(("docs/ENGAGEMENT/wayfinder/MAP.md", render_map_markdown(context)))
         for ticket in (context.get("wayfinder") or {}).get("tickets") or []:
             documents.append((f"{TICKET_DIR}/{ticket['id']}.md", render_ticket_markdown(ticket)))

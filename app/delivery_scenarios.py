@@ -49,7 +49,7 @@ _DEBT = {"OPEN", "MITIGATING", "ACCEPTED", "CLOSED"}
 _QUESTION = {"OPEN", "ANSWERED"}
 _ASSESSMENT = {"DRAFT", "IN_REVIEW", "ACCEPTED"}
 _SEVERITY = {"P0", "P1", "P2"}
-_ID_RE = re.compile(r"^(DEC|MS|OB|GAP|DEBT|WAVE|Q|HF|PAR)-\d{1,4}$")
+_ID_RE = re.compile(r"^(DEC|MS|OB|GAP|DEBT|WAVE|Q|HF|PAR|RISK|TEAM|RT)-\d{1,4}$")
 _ALIASES = {
     "": "",
     "greenfield": "greenfield",
@@ -356,6 +356,9 @@ def build_initial_context(
         "release_line": {"version": "v1.0.0", "channel": "main", "open_hotfix_id": ""},
         "hotfixes": [],
         "parity_checks": [],
+        "risks": [],
+        "teams": [],
+        "release_trains": [],
         "updated_at": now_iso,
     }
     if scenario == "greenfield":
@@ -666,6 +669,14 @@ def apply_engagement_mutation(context: Dict[str, Any], action: str, payload: Dic
         _append_limited(ctx, "hotfixes", 100, hotfix)
         line["channel"] = "hotfix"
         line["open_hotfix_id"] = hotfix["id"]
+        trains = ctx.get("release_trains") or []
+        target = next((item for item in trains if item.get("status") == "FROZEN"), None)
+        target = target or next((item for item in trains if item.get("status") == "PLANNED"), None)
+        target = target or next((item for item in reversed(trains) if item.get("status") == "SHIPPED"), None)
+        if target is not None:
+            linked = target.setdefault("hotfix_ids", [])
+            if hotfix["id"] not in linked:
+                linked.append(hotfix["id"])
     elif name == "close_hotfix":
         from app.company_operating import bump_patch, ensure_operating_fields
         line = ensure_operating_fields(ctx)
@@ -706,6 +717,104 @@ def apply_engagement_mutation(context: Dict[str, Any], action: str, payload: Dic
         item["before"] = _clip(data.get("before"), 2000, required=True, label="kết quả trước")
         item["after"] = _clip(data.get("after"), 2000, required=True, label="kết quả sau")
         item["verdict"] = "MATCH" if item["before"] == item["after"] else "DIFF"
+    elif name == "add_team":
+        from app.company_access import authorize_project_change
+        authorize_project_change(ctx, who)
+        from app.company_operating import ensure_operating_fields
+        ensure_operating_fields(ctx)
+        _append_limited(ctx, "teams", 40, _record(
+            _next_id(ctx["teams"], "TEAM"),
+            name=_clip(data.get("name"), 120, required=True, label="tên team"),
+            members=[],
+        ))
+    elif name == "add_team_member":
+        from app.company_access import PROJECT_ROLES, authorize_project_change
+        authorize_project_change(ctx, who)
+        from app.company_operating import ensure_operating_fields
+        ensure_operating_fields(ctx)
+        team = _find(ctx["teams"], _clip(data.get("team_id"), 16, required=True, label="mã team"))
+        role = _clip(data.get("role"), 16, required=True, label="vai trò").upper()
+        if role not in PROJECT_ROLES:
+            raise ValueError("Vai trò không hợp lệ.")
+        member_name = _clip(data.get("name"), 120, required=True, label="tên thành viên")
+        team.setdefault("members", []).append({
+            "name": member_name,
+            "role": role,
+            "subsystem_id": _clip(data.get("subsystem_id") or "", 128),
+        })
+    elif name == "add_risk":
+        from app.company_operating import ensure_operating_fields
+        ensure_operating_fields(ctx)
+        _append_limited(ctx, "risks", 200, _record(
+            _next_id(ctx["risks"], "RISK"),
+            title=_clip(data.get("title"), 200, required=True, label="tiêu đề rủi ro"),
+            probability=_level(data.get("probability") or "MEDIUM"),
+            impact=_level(data.get("impact") or "MEDIUM"),
+            owner=_clip(data.get("owner"), 120, required=True, label="chủ rủi ro"),
+            review_date=_day(data.get("review_date"), required=True),
+            mitigation=_clip(data.get("mitigation") or "", 2000),
+            status="OPEN",
+        ))
+    elif name == "update_risk":
+        item = _find(ctx.setdefault("risks", []), _clip(data.get("id"), 16, required=True, label="mã rủi ro"))
+        if "title" in data:
+            item["title"] = _clip(data["title"], 200, required=True, label="tiêu đề rủi ro")
+        if "owner" in data:
+            item["owner"] = _clip(data["owner"], 120, required=True, label="chủ rủi ro")
+        if "mitigation" in data:
+            item["mitigation"] = _clip(data["mitigation"], 2000)
+        if "probability" in data:
+            item["probability"] = _level(data["probability"])
+        if "impact" in data:
+            item["impact"] = _level(data["impact"])
+        if "review_date" in data:
+            item["review_date"] = _day(data["review_date"], required=True)
+        if "status" in data:
+            item["status"] = _status(data["status"], {"OPEN", "MITIGATING", "ACCEPTED", "CLOSED"})
+    elif name == "add_release_train":
+        _require(ctx, "greenfield", message="Lịch phát hành theo quý dùng cho dự án xây mới dài hạn.")
+        from app.company_operating import ensure_operating_fields
+        ensure_operating_fields(ctx)
+        quarter = _clip(data.get("quarter"), 8, required=True, label="quý")
+        if not re.fullmatch(r"\d{4}-Q[1-4]", quarter):
+            raise ValueError("Quý phải có dạng 2026-Q1.")
+        _append_limited(ctx, "release_trains", 40, _record(
+            _next_id(ctx["release_trains"], "RT"),
+            quarter=quarter,
+            scope=_clip(data.get("scope"), 2000, required=True, label="phạm vi"),
+            freeze_date=_day(data.get("freeze_date"), required=True),
+            version=_clip(data.get("version"), 32, required=True, label="phiên bản"),
+            status="PLANNED",
+            hotfix_ids=[],
+        ))
+    elif name == "update_release_scope":
+        _require(ctx, "greenfield", message="Lịch phát hành theo quý dùng cho dự án xây mới dài hạn.")
+        item = _find(ctx.setdefault("release_trains", []), _clip(data.get("id"), 16, required=True, label="mã lịch"))
+        if item.get("status") != "PLANNED":
+            raise ValueError("Chỉ sửa phạm vi khi lịch còn PLANNED, trước ngày đóng băng.")
+        item["scope"] = _clip(data.get("scope"), 2000, required=True, label="phạm vi")
+    elif name == "freeze_release_train":
+        _require(ctx, "greenfield", message="Lịch phát hành theo quý dùng cho dự án xây mới dài hạn.")
+        item = _find(ctx.setdefault("release_trains", []), _clip(data.get("id"), 16, required=True, label="mã lịch"))
+        if item.get("status") != "PLANNED":
+            raise ValueError("Chỉ đóng băng lịch đang PLANNED.")
+        item["status"] = "FROZEN"
+    elif name == "ship_release_train":
+        _require(ctx, "greenfield", message="Lịch phát hành theo quý dùng cho dự án xây mới dài hạn.")
+        from app.company_operating import ensure_operating_fields
+        line = ensure_operating_fields(ctx)
+        if line.get("channel") == "hotfix":
+            raise ValueError("Đang có vá nóng. Đóng vá trước khi phát hành lịch quý.")
+        item = _find(ctx["release_trains"], _clip(data.get("id"), 16, required=True, label="mã lịch"))
+        if item.get("status") == "SHIPPED":
+            raise ValueError("Lịch này đã phát hành.")
+        item["status"] = "SHIPPED"
+        line["version"] = str(item.get("version") or line["version"])
+    elif name == "close_takeover":
+        _require(ctx, "migration", message="Gói bàn giao chỉ đóng cho kịch bản tiếp quản.")
+        assessment = ctx.setdefault("assessment", {})
+        assessment["status"] = "CLOSED"
+        ctx["handover_written"] = True
     elif name == "set_assessment":
         _require(ctx, "migration", message="Phiếu hiện trạng thuộc kịch bản tiếp quản dự án dở dang.")
         assessment = ctx.setdefault("assessment", {})
@@ -740,6 +849,24 @@ def _assign_text(item: Dict[str, Any], data: Dict[str, str], limits: Dict[str, i
     for key, limit in limits.items():
         if key in data:
             item[key] = _clip(data[key], limit, required=key == "title", label=key)
+
+
+def _day(value: str, *, required: bool) -> str:
+    text = _clip(value, 10, required=required, label="ngày")
+    if not text:
+        return ""
+    try:
+        datetime.strptime(text, "%Y-%m-%d")
+    except ValueError as exc:
+        raise ValueError("Ngày phải có dạng YYYY-MM-DD.") from exc
+    return text
+
+
+def _level(value: str) -> str:
+    level = _clip(value, 8, required=True, label="mức").upper()
+    if level not in {"LOW", "MEDIUM", "HIGH"}:
+        raise ValueError("Mức phải là LOW, MEDIUM hoặc HIGH.")
+    return level
 
 
 def _status(value: str, allowed: set) -> str:
