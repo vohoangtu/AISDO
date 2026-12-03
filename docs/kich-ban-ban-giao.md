@@ -134,13 +134,8 @@ Rồi `diffuse_gists`. Hai dự án liên quan khi trùng thẻ, trùng tech sta
 
 ## Cắt chuyển nhiều repo
 
-`plan_cutover` gắn mỗi phân hệ với một wave và các ticket có `wave_id` trùng. `materialize=true` gọi tách repo sẵn có khi dự án đã có subsystem.
+`plan_cutover` gắn mỗi phân hệ với một wave và các ticket có `wave_id` trùng. Trước khi tách repo, mở **Chọn Phân Hệ Cắt Chuyển** trên dashboard: chọn phân hệ, gán wave, bấm xem trước danh sách file sẽ được tạo, rồi bấm xác nhận. API `POST /api/projects/{id}/cutover` nhận `subsystem_ids` và `wave_assignments`. `materialize=true` chỉ chạy khi `confirm=true` và danh sách phân hệ không rỗng. `GET /api/projects/{id}/cutover/preview` chỉ xem kế hoạch, không tạo repo.
 
 ## Leiden và comment GitHub
 
-Khi máy đã cài `graphifyy`, wiki trong `graphify-out/wiki` là cộng đồng Leiden. Chưa cài thì wiki theo file. `sync_tracker_comments` kéo comment issue về: dòng bắt đầu `RESOLUTION:` đóng ticket, comment khác vào ghi chú. Id đã thấy thì bỏ qua. HTTP 429 thì dừng. Không có token thì ở tracker cục bộ.
-
-## Việc để các vòng sau
-
-- Chạy Leiden trên đồ thị rất lớn theo lô, thay vì một lần cả workspace.
-- Giao diện chọn phân hệ trước khi materialize cutover.
+Khi máy đã cài `graphifyy`, wiki trong `graphify-out/wiki` là cộng đồng Leiden. Đồ thị lớn hơn ngưỡng `AISDO_LEIDEN_BATCH_NODES` (mặc định 48 nút) được chia theo gói cấp một, rồi thành phần liên thông, rồi từng khúc cố định. Mỗi lô chạy Leiden riêng và kết quả được khâu lại theo thứ tự ổn định. Một lô lỗi thì cả wiki quay về từng file. Chưa cài Graphify thì wiki theo file. `sync_tracker_comments` kéo comment issue về: dòng bắt đầu `RESOLUTION:` đóng ticket, comment khác vào ghi chú. Id đã thấy thì bỏ qua. HTTP 429 thì dừng. Không có token thì ở tracker cục bộ.

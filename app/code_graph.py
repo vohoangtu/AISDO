@@ -316,7 +316,66 @@ def set_community_detector(detector) -> None:
     _community_detector = detector
 
 
-def leiden_communities(graph: Dict[str, Any]):
+_GENERIC_ROOTS = {"src", "app", "lib", "internal", "pkg", "tests"}
+
+
+def leiden_batch_threshold() -> int:
+    raw = os.getenv("AISDO_LEIDEN_BATCH_NODES", "48").strip()
+    try:
+        value = int(raw)
+    except ValueError:
+        value = 48
+    return max(2, min(value, 5000))
+
+
+def package_key(source_file: str) -> str:
+    parts = [part for part in str(source_file or "").replace("\\", "/").split("/") if part]
+    if parts and "." in parts[-1]:
+        parts = parts[:-1]
+    if parts and parts[0] in _GENERIC_ROOTS and len(parts) > 1:
+        return parts[1]
+    return parts[0] if parts else "_unscoped"
+
+
+def partition_graph_batches(graph: Dict[str, Any], threshold: int) -> List[Dict[str, Any]]:
+    """Split a graph by package, then connected component, then fixed chunks. Order is sorted."""
+    nodes = [node for node in (graph.get("nodes") or []) if isinstance(node, dict) and node.get("id")]
+    links = [link for link in (graph.get("links") or graph.get("edges") or []) if isinstance(link, dict)]
+    if len(nodes) <= threshold:
+        return [_induced(nodes, links)]
+    grouped: Dict[str, List[Dict[str, Any]]] = {}
+    for node in nodes:
+        grouped.setdefault(package_key(str(node.get("source_file") or "")), []).append(node)
+    batches: List[Dict[str, Any]] = []
+    for key in sorted(grouped):
+        group = sorted(grouped[key], key=lambda node: str(node.get("id")))
+        if len(group) <= threshold:
+            batches.append(_induced(group, links))
+            continue
+        for component in _components(group, links):
+            ordered = sorted(component, key=lambda node: str(node.get("id")))
+            if len(ordered) <= threshold:
+                batches.append(_induced(ordered, links))
+                continue
+            for start in range(0, len(ordered), threshold):
+                batches.append(_induced(ordered[start:start + threshold], links))
+    return batches
+
+
+def leiden_communities(graph: Dict[str, Any], threshold: Optional[int] = None):
+    limit = leiden_batch_threshold() if threshold is None else max(2, int(threshold))
+    batches = partition_graph_batches(graph, limit)
+    stitched: Dict[str, List[str]] = {}
+    for index, batch in enumerate(batches):
+        local = _cluster_batch(batch)
+        if not isinstance(local, dict) or not local:
+            return None
+        for cid, members in sorted(local.items(), key=lambda item: str(item[0])):
+            stitched[f"{index}:{cid}"] = [str(member) for member in members]
+    return stitched or None
+
+
+def _cluster_batch(graph: Dict[str, Any]):
     if _community_detector is not None:
         try:
             return _community_detector(graph)
@@ -328,6 +387,46 @@ def leiden_communities(graph: Dict[str, Any]):
         return cluster(built)
     except Exception:
         return None
+
+
+def _induced(nodes: List[Dict[str, Any]], links: List[Dict[str, Any]]) -> Dict[str, Any]:
+    ordered = sorted(nodes, key=lambda node: str(node.get("id")))
+    ids = {node.get("id") for node in ordered}
+    kept = [
+        link for link in links
+        if link.get("source") in ids and link.get("target") in ids
+    ]
+    return {"nodes": ordered, "links": kept}
+
+
+def _components(nodes: List[Dict[str, Any]], links: List[Dict[str, Any]]) -> List[List[Dict[str, Any]]]:
+    ids = [str(node.get("id")) for node in nodes]
+    by_id = {str(node.get("id")): node for node in nodes}
+    idset = set(ids)
+    adjacency = {node_id: set() for node_id in ids}
+    for link in links:
+        src, dst = str(link.get("source") or ""), str(link.get("target") or "")
+        if src in idset and dst in idset and src != dst:
+            adjacency[src].add(dst)
+            adjacency[dst].add(src)
+    seen = set()
+    groups = []
+    for start in sorted(ids):
+        if start in seen:
+            continue
+        stack = [start]
+        seen.add(start)
+        members = []
+        while stack:
+            current = stack.pop()
+            members.append(current)
+            for nxt in sorted(adjacency[current]):
+                if nxt not in seen:
+                    seen.add(nxt)
+                    stack.append(nxt)
+        groups.append([by_id[member] for member in members])
+    groups.sort(key=lambda group: min(str(node.get("id")) for node in group))
+    return groups
 
 
 def _write_outputs(output_dir: str, graph: Dict[str, Any], files: List[str]) -> None:

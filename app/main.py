@@ -1403,6 +1403,14 @@ class SubsystemRepoPayload(BaseModel):
     repo_url: str = Field(min_length=1, max_length=2048)
 
 
+class CutoverReviewPayload(BaseModel):
+    subsystem_ids: List[str] = Field(default_factory=list, max_length=100)
+    wave_assignments: Dict[str, str] = Field(default_factory=dict)
+    materialize: bool = False
+    confirm: bool = False
+    actor: Optional[str] = Field(default="Fox (CTO)", max_length=128)
+
+
 @app.post("/api/projects/{project_id}/subsystems/{subsystem_id}/repo")
 async def update_subsystem_repo(project_id: str, subsystem_id: str, req: SubsystemRepoPayload):
     try:
@@ -1411,6 +1419,39 @@ async def update_subsystem_repo(project_id: str, subsystem_id: str, req: Subsyst
         return {"status": "SUCCESS", "subsystem_id": subsystem_id, "repo_url": repo_url}
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.get("/api/projects/{project_id}/cutover/preview")
+async def preview_project_cutover(project_id: str):
+    try:
+        return orchestrator.review_cutover(project_id, materialize=False, confirm=False)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/projects/{project_id}/cutover")
+async def apply_project_cutover(project_id: str, req: CutoverReviewPayload):
+    try:
+        if req.materialize:
+            return await _mutate_project_workspace(
+                project_id, orchestrator.review_cutover, whole_workspace=False,
+                project_id=project_id,
+                subsystem_ids=req.subsystem_ids,
+                wave_assignments=req.wave_assignments,
+                materialize=True,
+                confirm=req.confirm,
+                actor=req.actor or "Fox (CTO)",
+            )
+        return orchestrator.review_cutover(
+            project_id,
+            subsystem_ids=list(req.subsystem_ids),
+            wave_assignments=req.wave_assignments,
+            materialize=False,
+            confirm=False,
+            actor=req.actor or "Fox (CTO)",
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.post("/api/projects/{project_id}/repos/split")
