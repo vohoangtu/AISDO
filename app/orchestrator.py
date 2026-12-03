@@ -61,7 +61,7 @@ def _flag(value: Any) -> bool:
 
 def _safe_code_graph(source_root: str, output_dir: str, incremental: bool = False, allow_llm: bool = False) -> Dict[str, Any]:
     try:
-        return get_code_graph().build(
+        summary = get_code_graph().build(
             source_root, output_dir, incremental=incremental, allow_llm=allow_llm,
         )
     except Exception as exc:
@@ -73,6 +73,72 @@ def _safe_code_graph(source_root: str, output_dir: str, incremental: bool = Fals
             "reason": str(exc)[:300],
             "allow_llm": allow_llm,
         }
+    summary["built_from_commit"] = _head_commit(source_root)
+    summary["built_at"] = datetime.now().isoformat()
+    summary["head_commit"] = summary["built_from_commit"]
+    return summary
+
+
+def _head_commit(path: str) -> str:
+    if not path:
+        return ""
+    try:
+        result = run_bounded_command(
+            safe_git_command(["-C", path, "rev-parse", "HEAD"], path),
+            cwd=path, env=safe_git_environment(), text=True, timeout=5,
+        )
+    except Exception:
+        return ""
+    if result.returncode != 0:
+        return ""
+    return (result.stdout or "").strip()[:64]
+
+
+def _tick_project_memory(project: Dict[str, Any]) -> None:
+    context = project.get("project_context")
+    if not isinstance(context, dict):
+        return
+    try:
+        from app.memory_engine import cognitive_memory
+        from app.memory_ledger import decay_project_context
+        decay_project_context(context)
+        ticked = cognitive_memory.tick(str(project.get("id") or ""))
+        context["memory_index"] = ticked.get("index") or []
+        graph = context.get("code_graph") or {}
+        if graph.get("built_from_commit"):
+            head = _head_commit(project.get("source_repo_path") or real_runner.get_workspace_path(project["id"]))
+            if head:
+                graph["head_commit"] = head
+    except Exception as exc:
+        logger.warning("Memory tick skipped: %s", exc)
+
+
+def _record_correction(project: Dict[str, Any], payload: Dict[str, Any]) -> Dict[str, Any]:
+    from app.memory_engine import cognitive_memory
+    target = str(payload.get("target") or payload.get("id") or "").strip()
+    statement = str(payload.get("statement") or payload.get("evidence") or "").strip()
+    if not target or not statement:
+        raise ValueError("Đính chính cần mã DEC/FACT và nội dung đo được.")
+    evidence = {
+        "commit": str(payload.get("commit") or ""),
+        "test": str(payload.get("test") or ""),
+        "trace": str(payload.get("trace") or statement),
+    }
+    saved = cognitive_memory.correct(project["id"], target, statement, evidence=evidence)
+    context = project.setdefault("project_context", {})
+    if target.startswith("FACT-"):
+        for fact in context.get("code_facts") or []:
+            if fact.get("id") == target:
+                fact["stale"] = True
+                fact["active"] = False
+                fact["caused_by"] = list(dict.fromkeys([*(fact.get("caused_by") or []), saved["id"]]))
+    if target.startswith("DEC-"):
+        for ticket in (context.get("wayfinder") or {}).get("tickets") or []:
+            if ticket.get("id") == target:
+                ticket["decision_status"] = "SUPERSEDED"
+                ticket["intensity"] = 0.01
+                ticket["caused_by"] = list(dict.fromkeys([*(ticket.get("caused_by") or []), saved["id"]]))
+    return {"id": saved["id"], "caused_by": (saved.get("metadata") or {}).get("caused_by") or [], "supersedes_ref": target}
 
 
 def _read_workspace_text(project_id: str, relative: str) -> str:
@@ -1065,6 +1131,8 @@ class SDCOrchestrator:
                         pending_task_updates.append(task)
                 stage_data["status"] = "COMPLETED" if is_passed else ("FAILED" if not execution_passed else "REVISED")
                 stage_data["needs_execution"] = not is_passed
+                if is_passed:
+                    _tick_project_memory(project)
                 if stage_id in (5, 6, 7, 8, 9):
                     stage_data["execution_passed"] = execution_passed
                 project["stages"][stage_str] = stage_data
@@ -2699,6 +2767,12 @@ Hãy viết ngắn gọn Phân tích Tác động Kỹ thuật (Impact Analysis)
 
     def stage_engagement_brief(self, project: Dict[str, Any], stage_id: int) -> str:
         """Scenario guidance injected into stage generation. Empty for projects created before scenarios existed."""
+        context = project.get("project_context") if isinstance(project.get("project_context"), dict) else None
+        graph = (context or {}).get("code_graph") or {}
+        if graph.get("built_from_commit"):
+            head = _head_commit(project.get("source_repo_path") or real_runner.get_workspace_path(project["id"]))
+            if head:
+                graph["head_commit"] = head
         return engagement_brief(project, stage_id)
 
     def get_engagement(self, project_id: str) -> Dict[str, Any]:
@@ -2720,7 +2794,9 @@ Hãy viết ngắn gọn Phân tích Tác động Kỹ thuật (Impact Analysis)
         action_name = (action or "").strip()
         extra: Dict[str, Any] = {}
         if action_name == "sync_from_workspace":
-            pass
+            _tick_project_memory(project)
+        elif action_name == "record_correction":
+            extra["correction"] = _record_correction(project, payload or {})
         elif action_name == "refresh_code_graph":
             self._refresh_code_graph(project, payload or {})
         elif action_name == "impact":
@@ -2790,6 +2866,10 @@ Hãy viết ngắn gọn Phân tích Tác động Kỹ thuật (Impact Analysis)
         context["code_graph"] = summary
         if summary.get("available"):
             refresh_fact_staleness(context.setdefault("code_facts", []), load_saved_graph(os.path.join(workspace, "graphify-out")))
+            for fact in context.get("code_facts") or []:
+                if not fact.get("stale"):
+                    fact["ticks_since_validation"] = 0
+                    fact["active"] = True
 
     def _code_impact(self, project: Dict[str, Any], focus: str) -> Dict[str, Any]:
         workspace = real_runner.get_workspace_path(project["id"])

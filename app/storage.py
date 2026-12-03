@@ -2284,11 +2284,27 @@ class ProjectStorage:
                      now_iso, project_id, bank_id, memory_type, mem_id, title.casefold()),
                 )
             if consolidation_sources is not None:
-                for source in consolidation_sources:
+                from app.memory_ledger import memory_config
+                absorption = float(memory_config()["absorption"])
+                ranked = sorted(
+                    consolidation_sources,
+                    key=lambda source: float((source.get("metadata") or {}).get("intensity", memory_config()["default_intensity"])),
+                    reverse=True,
+                )
+                promoted = ranked[0]
+                conn.execute(
+                    "UPDATE agent_memories SET is_active = 0, invalidation_reason = ?, "
+                    "consolidated_into = ?, updated_at = ? WHERE id = ?",
+                    (f"Promoted into gist {mem_id}", mem_id, now_iso, promoted["id"]),
+                )
+                for source in ranked[1:]:
+                    meta = dict(source.get("metadata") or {})
+                    meta["intensity"] = round(float(meta.get("intensity", memory_config()["default_intensity"])) * absorption, 4)
+                    meta["tier"] = "episode"
                     conn.execute(
-                        "UPDATE agent_memories SET is_active = 0, invalidation_reason = ?, "
-                        "consolidated_into = ?, updated_at = ? WHERE id = ?",
-                        (f"Consolidated into {mem_id}", mem_id, now_iso, source["id"]),
+                        "UPDATE agent_memories SET metadata_json = ?, is_active = 1, "
+                        "consolidated_into = '', updated_at = ? WHERE id = ?",
+                        (json.dumps(meta, ensure_ascii=False), now_iso, source["id"]),
                     )
 
         return {

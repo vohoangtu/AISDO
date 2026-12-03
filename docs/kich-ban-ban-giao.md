@@ -86,6 +86,29 @@ graphify hook install   # trong workspace, hoặc action install_graph_hook
 
 Mặc định chỉ AST. `refresh_code_graph` với `allow_llm=true` giữ các cạnh `AMBIGUOUS` đã có trong `graphify-out/graph.json` do một lần chạy Graphify tại máy; AISDO không gửi mã nguồn đi.
 
+## Bộ nhớ có phân rã
+
+Ký ức không bị ghim mãi. Episode (kinh nghiệm, fact mã, ghi chú ticket đang mở) có cường độ. Mỗi lần đóng giai đoạn hoặc `sync_from_workspace`, cường độ nhân với hệ số phân rã. Dưới sàn thì tắt. Khi sổ episode đạt ngưỡng, mục mạnh nhất thành gist (`MENTAL_MODEL`) và các mục còn lại bị hấp thụ (nhân hệ số nhỏ hơn), không giữ nguyên lực. Gist cũng phai nếu không có episode mới cùng thẻ hoặc cùng nguyên nhân.
+
+Quyết định `ACCEPTED` và bài học Stage 09 đi theo cường độ này. Stage 09 chỉ ghi kiến trúc khi có bằng chứng `commit` / `test` / `trace`. Cùng một nội dung không ghi thêm dòng. Cảnh báo lặp chỉ hạ cường độ. Từ chối HITL (`reject_ticket`) hạ cường độ, không xóa ticket. Đo đạc bác một quyết định hoặc fact thì ghi `EXPERIENCE` với `caused_by` và `supersedes_ref` trỏ `DEC-xx` hoặc `FACT-xx`, rồi tắt mục cũ.
+
+Brief mỗi giai đoạn có một khối quy tắc công ty (tiếng Việt, không hosted, không file `AGENTS.md` / `CLAUDE.md` / `.cursorrules` trong repo khách, cổng ký bởi người). Nếu dự án chép lệch, brief báo lệch. Fact xếp theo số bước trên đồ thị mã từ file đang làm. Fact không được `refresh_code_graph` xác nhận sẽ phân rã; mất điểm neo thì stale ngay. `built_from_commit` khác HEAD thì brief báo đồ thị cũ hơn code. Khi quá dài, brief bỏ cột mốc `DONE` và câu đã trả lời trước, không cắt cụt đuôi.
+
+Snapshot chỉ giữ `memory_index` (id, gist, cường độ). Gộp sổ hai phía là union theo id, lấy cường độ cao hơn, rồi cắt theo trần. Không bỏ im một phía.
+
+Hằng số mặc định, đổi bằng biến môi trường:
+
+| Biến | Mặc định | Ý nghĩa |
+| :--- | :--- | :--- |
+| `AISDO_MEMORY_DECAY` | 0.85 | Phân rã episode mỗi nhịp |
+| `AISDO_MEMORY_GIST_DECAY` | 0.92 | Phân rã gist |
+| `AISDO_MEMORY_FLOOR` | 0.02 | Sàn, dưới mức này thì tắt |
+| `AISDO_MEMORY_PROMOTE_AT` | 64 | Đủ episode thì thăng gist |
+| `AISDO_MEMORY_ABSORPTION` | 0.4 | Hệ số hấp thụ phần còn lại |
+| `AISDO_MEMORY_CAP` | 256 | Trần sổ |
+| `AISDO_MEMORY_FACT_TICKS` | 4 | Số nhịp không xác nhận thì fact phân rã thêm |
+| `AISDO_MEMORY_BRIEF_CHARS` | 6000 | Trần brief |
+
 ## Việc để các vòng sau
 
 - Mẫu mục tài liệu riêng cho từng kịch bản, thay vì phủ prompt lên 9 giai đoạn hiện có.

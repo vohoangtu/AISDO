@@ -13,8 +13,9 @@ import re
 import stat
 from copy import deepcopy
 from datetime import datetime
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
+from app.memory_ledger import rank_facts
 from app.wayfinder import (
     apply_wayfinder_action,
     frontier_tickets,
@@ -688,7 +689,21 @@ def _stage_anchor(value: str) -> int:
     return int(text)
 
 
-def _memory_slice(context: Dict[str, Any], stage: int) -> List[str]:
+def _reflect_for_brief(project: Dict[str, Any], query: str) -> str:
+    try:
+        from app.memory_engine import cognitive_memory
+        reflected = cognitive_memory.reflect(
+            query=query, project_id=str(project.get("id") or ""), limit=2,
+        )
+    except Exception:
+        return ""
+    lines = []
+    for memory in reflected.get("memories") or []:
+        lines.append(f"- Gist nhớ [{memory.get('memory_type')}]: {_soft_clip(memory.get('title'), 140)}")
+    return "\n".join(lines)
+
+
+def _memory_slice(context: Dict[str, Any], stage: int, project: Optional[Dict[str, Any]] = None) -> List[str]:
     """Code facts and graph summary for the stages that act on the codebase."""
     lines: List[str] = []
     graph = context.get("code_graph") or {}
@@ -703,13 +718,15 @@ def _memory_slice(context: Dict[str, Any], stage: int) -> List[str]:
             lines.append("- Đồ thị mã chưa chạy. Đang dùng kiểm kê tên file.")
     if stage < 3:
         return lines
-    fresh = [fact for fact in (context.get("code_facts") or []) if not fact.get("stale")]
-    stale = [fact for fact in (context.get("code_facts") or []) if fact.get("stale")]
-    for fact in fresh[:4]:
+    graph = context.get("code_graph") or {}
+    origins = [str(node.get("source_file")) for node in (graph.get("god_nodes") or []) if node.get("source_file")]
+    ranked = rank_facts(context.get("code_facts") or [], graph, origins)
+    for fact in ranked[:4]:
         anchors = ", ".join(fact.get("anchors") or [])
         lines.append(f"- Fact {fact.get('id')} ({anchors}): {_soft_clip(fact.get('statement'), 160)}")
+    stale = [fact for fact in (context.get("code_facts") or []) if fact.get("stale") or fact.get("active") is False]
     if stale:
-        lines.append(f"- {len(stale)} fact đang stale vì điểm neo không còn trong đồ thị.")
+        lines.append(f"- {len(stale)} fact đang stale vì điểm neo không còn trong đồ thị hoặc đã tắt.")
     return lines
 
 
@@ -724,12 +741,16 @@ def engagement_brief(project: Dict[str, Any], stage_id: int) -> str:
     profile = DELIVERY_SCENARIOS[scenario]
     context = project.get("project_context") if isinstance(project.get("project_context"), dict) else {}
     guidance = profile["stage_guidance"].get(stage, "")
-    lines = [
-        "=== BỐI CẢNH KỊCH BẢN BÀN GIAO (AISDO — giữ nguyên kịch bản này) ===",
-        f"Kịch bản: {profile['name']} (`{scenario}`). {profile['tagline']}",
-        f"Cách làm giai đoạn {stage}: {guidance}",
-        "Hồ sơ sống: docs/ENGAGEMENT/CONTEXT.md. Quyết định ACCEPTED là ràng buộc. Việc chưa có dữ liệu ghi 'Chưa xác định'.",
+    from app.memory_ledger import company_rules_block, compose_brief, graph_is_stale
+    sections: List[Dict[str, Any]] = [
+        {"priority": 0, "text": company_rules_block(context)},
+        {"priority": 8, "text": (
+            "=== BỐI CẢNH KỊCH BẢN BÀN GIAO (AISDO — giữ nguyên kịch bản này) ===\n"
+            f"Kịch bản: {profile['name']} (`{scenario}`). {profile['tagline']}\n"
+            f"Cách làm giai đoạn {stage}: {guidance}"
+        )},
     ]
+    lines = []
     wayfinder = context.get("wayfinder") or {}
     if wayfinder.get("destination"):
         lines.append(f"Đích bản đồ: {_soft_clip(wayfinder.get('destination'), 180)}")
@@ -745,15 +766,24 @@ def engagement_brief(project: Dict[str, Any], stage_id: int) -> str:
     if overdue:
         lines.append("Cột mốc quá hạn: " + ", ".join(f"{item['id']} ({item['target']})" for item in overdue[:6]))
     for milestone in (context.get("milestones") or [])[:8]:
-        lines.append(
-            f"- Cột mốc {milestone.get('id')} [{milestone.get('status')}]: {milestone.get('title')} "
-            f"(neo giai đoạn {milestone.get('stage_anchor')})"
-        )
+        done = milestone.get("status") == "DONE"
+        sections.append({
+            "priority": 70 if done else 28,
+            "text": (
+                f"- Cột mốc {milestone.get('id')} [{milestone.get('status')}]: {milestone.get('title')} "
+                f"(neo giai đoạn {milestone.get('stage_anchor')})"
+            ),
+        })
     for question in (context.get("open_questions") or [])[:8]:
-        if question.get("status") == "ANSWERED":
-            lines.append(f"- Đã trả lời {question.get('id')}: {_soft_clip(question.get('answer'), 200)}")
-        else:
-            lines.append(f"- Câu hỏi mở {question.get('id')}: {_soft_clip(question.get('question'), 200)}")
+        answered = question.get("status") == "ANSWERED"
+        sections.append({
+            "priority": 80 if answered else 26,
+            "text": (
+                f"- Đã trả lời {question.get('id')}: {_soft_clip(question.get('answer'), 200)}"
+                if answered else
+                f"- Câu hỏi mở {question.get('id')}: {_soft_clip(question.get('question'), 200)}"
+            ),
+        })
     if scenario == "brownfield":
         for item in (context.get("onboarding") or [])[:6]:
             lines.append(f"- Onboard {item.get('id')} [{item.get('status')}]: {item.get('title')}")
@@ -781,11 +811,22 @@ def engagement_brief(project: Dict[str, Any], stage_id: int) -> str:
             lines.append(f"- Khoảng trống {gap.get('id')} [{gap.get('severity')}/{gap.get('status')}]: {gap.get('title')}")
         for debt in (context.get("tech_debt") or [])[:3]:
             lines.append(f"- Nợ {debt.get('id')} [{debt.get('severity')}/{debt.get('status')}]: {debt.get('title')}")
-    lines.extend(_memory_slice(context, stage))
-    text = "\n".join(lines)
-    if len(text) > 6000:
-        return text[:6000] + "\n…(rút gọn)"
-    return text
+    lines.extend(_memory_slice(context, stage, project))
+    if lines:
+        sections.append({"priority": 30, "text": "\n".join(lines)})
+    reflection = _reflect_for_brief(project, profile["name"])
+    if reflection:
+        sections.append({"priority": 10, "text": reflection})
+    graph = context.get("code_graph") or {}
+    if graph_is_stale(graph, str(graph.get("head_commit") or "")):
+        sections.append({
+            "priority": 5,
+            "text": (
+                f"Đồ thị mã cũ hơn code: build `{graph.get('built_from_commit')}` "
+                f"lúc {graph.get('built_at') or 'không rõ'}, HEAD hiện là `{graph.get('head_commit')}`."
+            ),
+        })
+    return compose_brief(sections)
 
 
 def _soft_clip(value: Any, limit: int) -> str:

@@ -127,7 +127,10 @@ class MemoryScopeSecurityTests(unittest.TestCase):
         self.assertFalse(self.storage.auth_session_is_valid("session-probe", auth_epoch="epoch"))
 
     def consolidation_pair(self):
-        return [self.retain(memory_type="EXPERIENCE", tags=["shared_tag"]) for _ in range(2)]
+        return [
+            self.retain(memory_type="EXPERIENCE", tags=["shared_tag"], content=f"scopeprobe rule {index}")
+            for index in range(2)
+        ]
 
     def test_same_time_and_title_do_not_collide_across_projects(self):
         with patch("app.memory_engine.datetime") as clock:
@@ -197,11 +200,15 @@ class MemoryScopeSecurityTests(unittest.TestCase):
         self.assertEqual(sum(r["consolidated_models_created"] for r in results), 1)
         self.assertEqual(sum(r["groups_skipped"] for r in results), 1)
         active = self.storage.list_memories()
-        self.assertEqual(len(active), 1)
-        for source in sources:
-            row = self.storage.get_memory(source["id"])
-            self.assertFalse(row["is_active"])
-            self.assertEqual(row["consolidated_into"], active[0]["id"])
+        self.assertEqual(len(active), 2)
+        model = next(item for item in active if item["memory_type"] == "MENTAL_MODEL")
+        rows = [self.storage.get_memory(source["id"]) for source in sources]
+        promoted = [row for row in rows if not row["is_active"]]
+        weakened = [row for row in rows if row["is_active"]]
+        self.assertEqual(len(promoted), 1)
+        self.assertEqual(len(weakened), 1)
+        self.assertEqual(promoted[0]["consolidated_into"], model["id"])
+        self.assertLess(float((weakened[0]["metadata"] or {}).get("intensity", 1)), 0.55)
 
     def test_consolidation_failure_rolls_back_model_and_all_source_updates(self):
         sources = self.consolidation_pair()

@@ -279,6 +279,14 @@ def apply_wayfinder_action(context: Dict[str, Any], action: str, data: Dict[str,
             "reason": _clip(data.get("reason"), 500),
         })
         return True
+    if action == "reject_ticket":
+        _require_enabled(wayfinder)
+        ticket = _ticket_by_id(wayfinder, _need(data.get("id"), "mã ticket"))
+        from app.memory_ledger import memory_config, read_intensity
+        cfg = memory_config()
+        ticket["intensity"] = round(read_intensity(ticket, cfg) * float(cfg["absorption"]), 4)
+        ticket["rejected"] = True
+        return True
     if action == "set_issue_tracker":
         provider = (data.get("provider") or "local").strip().lower()
         if provider not in {"local", "github"}:

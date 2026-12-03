@@ -49,6 +49,9 @@ class CognitiveMemoryEngine:
         supersedes_id: Optional[str] = None,
         auto_resolve_contradiction: bool = False,
         consolidation_sources: Optional[List[Dict[str, Any]]] = None,
+        significance: str = "normal",
+        caused_by: Optional[List[str]] = None,
+        evidence: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Stores a new memory. Supports belief revision / contradiction resolution."""
         if not isinstance(bank_id, str) or not bank_id or len(bank_id) > 128:
@@ -68,9 +71,32 @@ class CognitiveMemoryEngine:
         tags = tags or []
         if not isinstance(tags, list) or len(tags) > 100 or any(not isinstance(tag, str) or len(tag) > 128 for tag in tags):
             raise ValueError("tags must be a list of at most 100 strings, each at most 128 characters")
-        metadata = metadata or {}
+        metadata = dict(metadata or {})
         if not isinstance(metadata, dict) or len(json.dumps(metadata, ensure_ascii=False).encode("utf-8")) > 100_000:
             raise ValueError("metadata must be a JSON object no larger than 100 KB")
+        from app.memory_ledger import (
+            content_fingerprint,
+            reinforce,
+            significance_intensity,
+        )
+        fingerprint = content_fingerprint(title, content, str(memory_type.value if isinstance(memory_type, Enum) else memory_type))
+        existing = project_storage.list_memories(
+            bank_id=bank_id, project_id=project_id, limit=200, only_active=True,
+        )
+        same = next((item for item in existing if (item.get("metadata") or {}).get("fingerprint") == fingerprint), None)
+        if same is not None and consolidation_sources is None and not supersedes_id:
+            return same
+        repeated = next((item for item in existing if item.get("title") == title.strip() and significance == "warning"), None)
+        if repeated is not None and consolidation_sources is None and not supersedes_id:
+            return self._lower_intensity(repeated, significance="repeated_warning")
+        metadata.setdefault("intensity", significance_intensity(significance))
+        metadata.setdefault("tier", "gist" if str(memory_type.value if isinstance(memory_type, Enum) else memory_type) == "MENTAL_MODEL" else "episode")
+        metadata["fingerprint"] = fingerprint
+        metadata["significance"] = significance
+        if caused_by:
+            metadata["caused_by"] = [str(item) for item in caused_by if str(item).strip()][:20]
+        if evidence:
+            metadata["evidence"] = {key: str(evidence.get(key) or "")[:500] for key in ("commit", "test", "trace") if evidence.get(key)}
         now_iso = datetime.now().isoformat()
         mem_id = f"mem_{secrets.token_hex(16)}"
 
@@ -94,12 +120,27 @@ class CognitiveMemoryEngine:
             "created_at": now_iso,
             "updated_at": now_iso
         }
-        return project_storage.upsert_memory(
+        saved = project_storage.upsert_memory(
             payload,
             supersedes_id=supersedes_id,
             resolve_contradictions=auto_resolve_contradiction,
             consolidation_sources=consolidation_sources,
         )
+        gists = [item for item in existing if item.get("memory_type") == "MENTAL_MODEL"]
+        for gist_id in reinforce(gists, {**saved, "tags": tags, "caused_by": metadata.get("caused_by") or []}):
+            gist = next(item for item in gists if item.get("id") == gist_id)
+            project_storage.upsert_memory(gist)
+        return saved
+
+    def _lower_intensity(self, memory: Dict[str, Any], significance: str = "repeated_warning") -> Dict[str, Any]:
+        from app.memory_ledger import significance_intensity
+        meta = dict(memory.get("metadata") or {})
+        current = float(meta.get("intensity") or significance_intensity("warning"))
+        meta["intensity"] = round(min(current, significance_intensity(significance)), 4)
+        meta["significance"] = significance
+        memory = dict(memory)
+        memory["metadata"] = meta
+        return project_storage.upsert_memory(memory)
 
     def recall(
         self,
@@ -205,6 +246,8 @@ class CognitiveMemoryEngine:
             t_title = t.get("title") or t.get("task_name") or mod_name
             t_stack = t.get("tech_stack", "python")
             ev = t.get("evidence", "")
+            if not str(ev).strip():
+                continue
 
             mem = self.retain(
                 bank_id="dev_patterns",
@@ -220,27 +263,36 @@ class CognitiveMemoryEngine:
                 tags=["self_healing", mod_name, t_stack, "tdd"],
                 project_id=project_id,
                 metadata={"task_id": t_id, "module": mod_name, "tech_stack": t_stack},
-                confidence=0.95
+                confidence=0.8,
+                significance="incident",
+                caused_by=[t_id],
+                evidence={"trace": ev[:200], "test": "self-healed unit test"},
             )
             retained.append(mem)
 
-        # 2. Extract Architecture & Subsystem patterns into 'architecture' bank
-        arch_mem = self.retain(
-            bank_id="architecture",
-            memory_type=MemoryType.MENTAL_MODEL,
-            agent_role="Bob (Architect)",
-            title=f"Mô hình thiết kế kiến trúc chuẩn cho: {project_name}",
-            content=(
-                f"Dự án '{project_name}' ({idea}) đã hoàn tất vòng đời chuẩn. "
-                f"Đặc điểm kiến trúc: Thiết kế phân rã {len(tasks)} modules theo Bounded Contexts, "
-                f"đảm bảo zero-coupling giữa các phân hệ, giao tiếp hợp đồng thuần qua JSON/REST DTO."
-            ),
-            tags=["architecture", "bounded_context", "design_pattern"],
-            project_id=project_id,
-            metadata={"total_tasks": len(tasks), "verified": True},
-            confidence=0.90
-        )
-        retained.append(arch_mem)
+        # Architecture is recorded only when this close cites a real change.
+        arch_evidence = qa_report.get("architecture_evidence") if isinstance(qa_report, dict) else None
+        if isinstance(arch_evidence, dict) and any(arch_evidence.get(key) for key in ("commit", "test", "trace")):
+            arch_mem = self.retain(
+                bank_id="architecture",
+                memory_type=MemoryType.MENTAL_MODEL,
+                agent_role="Bob (Architect)",
+                title=f"Mô hình thiết kế kiến trúc chuẩn cho: {project_name}",
+                content=(
+                    f"Dự án '{project_name}' ({idea}) đổi kiến trúc trong lần đóng này. "
+                    f"Bằng chứng commit `{arch_evidence.get('commit') or ''}`, "
+                    f"test `{str(arch_evidence.get('test') or '')[:180]}`, "
+                    f"trace `{str(arch_evidence.get('trace') or '')[:180]}`."
+                ),
+                tags=["architecture", "bounded_context", "design_pattern"],
+                project_id=project_id,
+                metadata={"total_tasks": len(tasks), "verified": True},
+                confidence=0.75,
+                significance="learning",
+                caused_by=[str(arch_evidence.get("caused_by") or "")],
+                evidence=arch_evidence,
+            )
+            retained.append(arch_mem)
 
         # 3. Extract QA & SAST Security Observations into 'qa_guidelines' bank
         sast_summary = qa_report.get("sast_scan", {}) if isinstance(qa_report, dict) else {}
@@ -259,7 +311,10 @@ class CognitiveMemoryEngine:
             tags=["sast", "security", "qa", "zero_trust"],
             project_id=project_id,
             metadata={"clean_sast": clean_sast, "audit_count": audit_count},
-            confidence=0.95
+            confidence=0.7,
+            significance="learning" if clean_sast else "warning",
+            caused_by=[project_id],
+            evidence={"trace": f"sast total_issues={sast_summary.get('total_issues', 0)}", "test": "SAST"},
         )
         retained.append(qa_mem)
 
@@ -442,6 +497,98 @@ class CognitiveMemoryEngine:
             self.retain(**s)
             count += 1
         return count
+
+    def tick(self, project_id: str) -> Dict[str, Any]:
+        """Decay one project's memory rows. Writes a row only when intensity or activity changes."""
+        from app.memory_ledger import apply_decay, memory_index
+        rows = project_storage.list_memories(project_id=project_id, limit=1000, only_active=True)
+        items = []
+        for row in rows:
+            meta = row.get("metadata") or {}
+            items.append({
+                "id": row["id"],
+                "title": row.get("title"),
+                "gist": row.get("title"),
+                "memory_type": row.get("memory_type"),
+                "tier": meta.get("tier"),
+                "intensity": meta.get("intensity"),
+                "active": True,
+                "tags": row.get("tags") or [],
+                "caused_by": meta.get("caused_by") or [],
+                "metadata": meta,
+            })
+        decayed = apply_decay(items)
+        written = 0
+        for item in decayed:
+            if str(item["id"]).startswith("gist_"):
+                self.retain(
+                    bank_id="global",
+                    memory_type=MemoryType.MENTAL_MODEL,
+                    agent_role="Memory Ledger",
+                    title=str(item.get("gist") or item["id"])[:180],
+                    content=str(item.get("gist") or item["id"]),
+                    project_id=project_id,
+                    tags=["gist", "promoted"],
+                    metadata={"intensity": item["intensity"], "tier": "gist"},
+                    significance="learning",
+                    caused_by=item.get("caused_by") or [],
+                )
+                written += 1
+                continue
+            if self._set_decay_state(item):
+                written += 1
+        return {"written": written, "index": memory_index(decayed)}
+
+    def _set_decay_state(self, item: Dict[str, Any]) -> bool:
+        current = project_storage.get_memory(item["id"])
+        if not current:
+            return False
+        meta = dict(current.get("metadata") or {})
+        same = (
+            float(meta.get("intensity", -1)) == float(item["intensity"])
+            and bool(current.get("is_active")) == bool(item["active"])
+            and (current.get("consolidated_into") or "") == (item.get("consolidated_into") or "")
+        )
+        if same and item.get("kind") != "fact":
+            return False
+        meta["intensity"] = item["intensity"]
+        meta["tier"] = item["tier"]
+        current["metadata"] = meta
+        current["is_active"] = bool(item["active"])
+        current["consolidated_into"] = item.get("consolidated_into") or ""
+        if not item["active"] and not current.get("invalidation_reason"):
+            current["invalidation_reason"] = "Faded below intensity floor"
+        project_storage.upsert_memory(current)
+        return True
+
+    def correct(
+        self,
+        project_id: str,
+        target_ref: str,
+        statement: str,
+        evidence: Optional[Dict[str, Any]] = None,
+        bank_id: str = "global",
+    ) -> Dict[str, Any]:
+        """Record a measurement that refutes a decision or fact, and point at what it replaces."""
+        linked = ""
+        for row in project_storage.list_memories(project_id=project_id, limit=200, only_active=True):
+            if (row.get("metadata") or {}).get("ref") == target_ref:
+                linked = row["id"]
+                break
+        return self.retain(
+            bank_id=bank_id,
+            memory_type=MemoryType.EXPERIENCE,
+            agent_role="Evidence Correction",
+            title=f"Đính chính {target_ref}",
+            content=statement,
+            project_id=project_id,
+            tags=["correction", target_ref],
+            metadata={"supersedes_ref": target_ref, "ref": target_ref},
+            significance="overturned",
+            caused_by=[target_ref],
+            supersedes_id=linked or None,
+            evidence=evidence or {},
+        )
 
     def invalidate(self, memory_id: str, reason: str = "") -> bool:
         return project_storage.invalidate_memory(memory_id, reason=reason)

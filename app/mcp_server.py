@@ -238,7 +238,7 @@ class MCPServer:
 
         elif tool_name == "aisdo_retain_memory":
             proj_id = args.get("project_id", "")
-            if project_storage.get_project_privacy_mode(proj_id) is not False:
+            if proj_id and project_storage.get_project_privacy_mode(proj_id) is not False:
                 raise PermissionError(
                     "MCP memory writes require a confirmed non-private project"
                 )
