@@ -141,6 +141,32 @@ def _record_correction(project: Dict[str, Any], payload: Dict[str, Any]) -> Dict
     return {"id": saved["id"], "caused_by": (saved.get("metadata") or {}).get("caused_by") or [], "supersedes_ref": target}
 
 
+def _apply_sharing(project: Dict[str, Any], payload: Dict[str, Any]) -> None:
+    sharing = project.setdefault("project_context", {}).setdefault("sharing", {})
+    for key in ("company_id", "share_tags", "link_project_ids"):
+        if key in payload:
+            sharing[key] = str(payload.get(key) or "")[:200]
+    for key in ("allow_gist_diffusion", "accept_company_gists"):
+        if key in payload:
+            sharing[key] = _flag(payload.get(key))
+
+
+def _pull_tracker_comments(project: Dict[str, Any]) -> Dict[str, Any]:
+    context = project.setdefault("project_context", {})
+    tracker = context.get("issue_tracker") or {}
+    if tracker.get("provider") != "github" or not github_token():
+        context["tracker_warning"] = "Không có GitHub. Comment nằm trên tracker cục bộ."
+        return {"imported": 0, "local": True}
+    from app import wayfinder as wayfinder_module
+    GitHubIssueTracker(
+        tracker.get("github_repo") or "",
+        github_token(),
+        transport=wayfinder_module.github_transport,
+    ).pull_comments(context)
+    project_decisions(context)
+    return {"imported": int(context.get("comments_imported") or 0), "local": False}
+
+
 def _read_workspace_text(project_id: str, relative: str) -> str:
     try:
         return real_runner.read_workspace_file(project_id, relative).get("content") or ""
@@ -662,6 +688,7 @@ class SDCOrchestrator:
                         po_clarifications=po_clarifications,
                         tech_stack=project.get("tech_stack") or "python-fastapi",
                         scale_tier=project.get("scale_tier") or "1k",
+                        scenario=project.get("delivery_scenario") or "",
                     )
                     try:
                         from app.intake_service import apply_po_clarifications_to_markdown, extract_clarifications_from_markdown
@@ -682,6 +709,7 @@ class SDCOrchestrator:
                         intake_content=intake_c,
                         tech_stack=project.get("tech_stack") or "python-fastapi",
                         scale_tier=project.get("scale_tier") or "1k",
+                        scenario=project.get("delivery_scenario") or "",
                     )
                 elif stage_id == 3:  # Architecture uses the exact approved PRD.
                     from app.spec_registry import extract_spec_items
@@ -716,6 +744,7 @@ class SDCOrchestrator:
                         project_id=project_id,
                         tech_stack=project.get("tech_stack") or "python-fastapi",
                         scale_tier=project.get("scale_tier") or "1k",
+                        scenario=project.get("delivery_scenario") or "",
                     )
                 elif stage_id == 4:  # RTM Traceability Matrix, Sprint WBS & UAT Test Plan (Reasoning Model)
                     prd_c = project.get("stages", {}).get("2", {}).get("content", "")
@@ -753,6 +782,7 @@ class SDCOrchestrator:
                                 tech_stack=project.get("tech_stack") or "python-fastapi",
                                 scale_tier=project.get("scale_tier") or "1k",
                                 on_progress=on_plan_progress,
+                                scenario=project.get("delivery_scenario") or "",
                             )
                         except GenerationError:
                             raise
@@ -2803,6 +2833,15 @@ Hãy viết ngắn gọn Phân tích Tác động Kỹ thuật (Impact Analysis)
             extra["impact"] = self._code_impact(project, str((payload or {}).get("focus") or ""))
         elif action_name == "install_graph_hook":
             extra["hook"] = get_code_graph().install_hook(real_runner.get_workspace_path(project_id))
+        elif action_name == "set_sharing":
+            _apply_sharing(project, payload or {})
+        elif action_name == "diffuse_gists":
+            from app.memory_engine import cognitive_memory
+            extra["diffusion"] = cognitive_memory.diffuse_company_gists(project, project_storage.list_projects())
+        elif action_name == "plan_cutover":
+            extra["cutover"] = self._plan_cutover(project, payload or {}, actor or "Fox (CTO)")
+        elif action_name == "sync_tracker_comments":
+            extra["comments"] = self._pull_tracker_comments(project)
         else:
             project["project_context"] = apply_engagement_mutation(
                 project["project_context"], action, payload or {}, actor=actor or "Fox (CTO)"
@@ -2820,6 +2859,24 @@ Hãy viết ngắn gọn Phân tích Tác động Kỹ thuật (Impact Analysis)
         view = self.get_engagement(project_id)
         view.update(extra)
         return view
+
+    def _plan_cutover(self, project: Dict[str, Any], payload: Dict[str, Any], actor: str) -> Dict[str, Any]:
+        from app.company_followups import plan_cutover
+        if project.get("delivery_scenario") != "migration":
+            raise ValueError("Cắt chuyển nhiều repo chỉ dùng cho kịch bản tiếp quản.")
+        context = project.setdefault("project_context", {})
+        subsystems = project_storage.get_subsystems(project["id"])
+        plan = plan_cutover(
+            context.get("cutover_waves") or [],
+            subsystems,
+            (context.get("wayfinder") or {}).get("tickets") or [],
+        )
+        context["cutover_plan"] = plan
+        materialized = False
+        if _flag(payload.get("materialize")) and subsystems:
+            self.split_project_into_repos(project["id"], actor=actor)
+            materialized = True
+        return {"plan": plan, "materialized": materialized}
 
     def _write_engagement_dossier(self, project: Dict[str, Any], commit: bool = True) -> str:
         self._ensure_workspace_binding(project)

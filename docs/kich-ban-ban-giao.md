@@ -109,9 +109,38 @@ Hằng số mặc định, đổi bằng biến môi trường:
 | `AISDO_MEMORY_FACT_TICKS` | 4 | Số nhịp không xác nhận thì fact phân rã thêm |
 | `AISDO_MEMORY_BRIEF_CHARS` | 6000 | Trần brief |
 
+## Khuếch tán gist trong công ty
+
+Mặc định tắt. Dự án `privacy_mode` không gửi và không nhận. Bật trên cả hai phía, cùng `company_id`:
+
+```json
+{
+  "action": "set_sharing",
+  "payload": {
+    "company_id": "acme",
+    "allow_gist_diffusion": "true",
+    "accept_company_gists": "true",
+    "share_tags": "billing",
+    "link_project_ids": "du_an_lien_quan"
+  }
+}
+```
+
+Rồi `diffuse_gists`. Hai dự án liên quan khi trùng thẻ, trùng tech stack, trùng tên repo, hoặc khai báo link. Mỗi bước nhảy nhân cường độ 0.5. Chỉ dòng gist được chép, không chép thân episode.
+
+## Mẫu mục theo kịch bản
+
+`get_sections_for_stage(stage, scenario)` thêm mục riêng: lộ trình nhiều tháng (xây mới), hành vi đang chạy và test bảo vệ (mã có sẵn), hiện trạng và strangler theo wave (tiếp quản). Các mục 9 giai đoạn gốc vẫn giữ.
+
+## Cắt chuyển nhiều repo
+
+`plan_cutover` gắn mỗi phân hệ với một wave và các ticket có `wave_id` trùng. `materialize=true` gọi tách repo sẵn có khi dự án đã có subsystem.
+
+## Leiden và comment GitHub
+
+Khi máy đã cài `graphifyy`, wiki trong `graphify-out/wiki` là cộng đồng Leiden. Chưa cài thì wiki theo file. `sync_tracker_comments` kéo comment issue về: dòng bắt đầu `RESOLUTION:` đóng ticket, comment khác vào ghi chú. Id đã thấy thì bỏ qua. HTTP 429 thì dừng. Không có token thì ở tracker cục bộ.
+
 ## Việc để các vòng sau
 
-- Mẫu mục tài liệu riêng cho từng kịch bản, thay vì phủ prompt lên 9 giai đoạn hiện có.
-- Cắt chuyển nhiều repo bằng công cụ multi-repo sẵn có.
-- Chạy cụm Leiden của Graphify khi gói đã cài, thay cho wiki theo file mà AISDO tự ghi.
-- Đồng bộ hai chiều đầy đủ comment GitHub, không chỉ lúc đẩy bản đồ.
+- Chạy Leiden trên đồ thị rất lớn theo lô, thay vì một lần cả workspace.
+- Giao diện chọn phân hệ trước khi materialize cutover.

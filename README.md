@@ -22,7 +22,7 @@
   2. **Phát triển tiếp mã có sẵn (`brownfield`)** — vào Git repository đang chạy, chụp baseline, onboard, rồi thêm tính năng sau test bảo vệ.
   3. **Tiếp quản dự án dở dang (`migration`)** — đánh giá hiện trạng, khoảng trống, nợ kỹ thuật và cắt chuyển theo WAVE-0 → WAVE-3.
 
-  Hồ sơ sống nằm ở `docs/ENGAGEMENT/CONTEXT.md` và đồng bộ hai chiều với `project_context`. Xây mới và tiếp quản dùng bản đồ quyết định Wayfinder. Mã có sẵn và tiếp quản hiểu codebase bằng Graphify cục bộ. Ký ức phân rã theo cường độ: episode phai dần, gist được thăng khi sổ đầy, brief chỉ nhận quy tắc công ty, gist và fact gần việc đang làm. Hướng dẫn: [docs/kich-ban-ban-giao.md](docs/kich-ban-ban-giao.md).
+  Hồ sơ sống nằm ở `docs/ENGAGEMENT/CONTEXT.md`. Xây mới và tiếp quản dùng bản đồ Wayfinder, mẫu mục riêng, và cắt chuyển nhiều repo theo wave. Gist chỉ khuếch tán trong công ty khi dự án bật chia sẻ và không ở chế độ riêng tư. Graphify cục bộ vẽ cộng đồng Leiden khi đã cài; không có thì wiki theo file. Comment GitHub kéo về tracker, không có token thì giữ markdown. Hướng dẫn: [docs/kich-ban-ban-giao.md](docs/kich-ban-ban-giao.md).
 
 - **Cổng Phê Duyệt An Toàn (Human-in-the-loop Gates):**
   - **Gate 1:** Phê duyệt PRD trước khi thiết kế kiến trúc.

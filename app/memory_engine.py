@@ -590,6 +590,39 @@ class CognitiveMemoryEngine:
             evidence=evidence or {},
         )
 
+    def diffuse_company_gists(self, source: Dict[str, Any], catalog: List[Dict[str, Any]]) -> Dict[str, Any]:
+        """Copy gist lines to opted-in sibling projects. Private projects neither send nor receive."""
+        from app.company_followups import diffuse_gists, related_hops, share_view
+        from app.memory_ledger import memory_config
+        src = share_view(source)
+        if src["private"] or not src["allow"]:
+            return {"diffused": 0, "reason": "Dự án riêng tư hoặc chưa bật khuếch tán gist."}
+        hops = related_hops(src, [share_view(item) for item in catalog])
+        gists = []
+        for row in project_storage.list_memories(project_id=src["id"], memory_type="MENTAL_MODEL", limit=100, only_active=True):
+            gists.append({
+                "id": row["id"],
+                "gist": row.get("title") or "",
+                "intensity": (row.get("metadata") or {}).get("intensity", 0.55),
+            })
+        for row in (source.get("project_context") or {}).get("gists") or []:
+            gists.append(row)
+        delivered = diffuse_gists(gists, hops, floor=float(memory_config()["floor"]))
+        for item in delivered:
+            self.retain(
+                bank_id="company_gists",
+                memory_type=MemoryType.MENTAL_MODEL,
+                agent_role="Company Gist Diffusion",
+                title=item["gist"],
+                content=item["gist"],
+                project_id=item["target_project_id"],
+                tags=["diffused_gist", src["company_id"]],
+                metadata={"intensity": item["intensity"], "tier": "gist", "origin_project_id": src["id"], "hop": item["hop"]},
+                significance="learning",
+                caused_by=item["caused_by"],
+            )
+        return {"diffused": len(delivered), "reason": ""}
+
     def invalidate(self, memory_id: str, reason: str = "") -> bool:
         return project_storage.invalidate_memory(memory_id, reason=reason)
 

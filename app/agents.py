@@ -327,8 +327,8 @@ QUY TẮC BÁM SÁT INPUT:
 - Thông tin thiếu phải ghi 'Chưa xác định' và câu hỏi làm rõ, không trình bày giả định như yêu cầu đã chốt.
 """
 
-    async def generate_intake_dossier(self, project_name: str, idea: str, project_type: str, privacy_mode: bool, workspace_path: str, po_clarifications: Optional[List[Dict[str, Any]]] = None, tech_stack: str = "", scale_tier: str = "") -> str:
-        sections = get_sections_for_stage(1)
+    async def generate_intake_dossier(self, project_name: str, idea: str, project_type: str, privacy_mode: bool, workspace_path: str, po_clarifications: Optional[List[Dict[str, Any]]] = None, tech_stack: str = "", scale_tier: str = "", scenario: str = "") -> str:
+        sections = get_sections_for_stage(1, scenario)
         sec_instructions = "\n".join([f"- **{s['title']}**: {s['prompt']}" for s in sections])
         stack_info = get_tech_stack_info(tech_stack) if tech_stack else {}
         tier_info = get_scale_tier_info(scale_tier) if scale_tier else {}
@@ -375,8 +375,8 @@ Rủi ro phải gắn với nghiệp vụ thực tế. Không tự chọn công 
             return f"{header}\n\n{res}"
         return res
 
-    async def generate_full_prd(self, project_name: str, idea: str, project_type: str, privacy_mode: bool, intake_content: str = "", tech_stack: str = "", scale_tier: str = "") -> str:
-        sections = get_sections_for_stage(2)
+    async def generate_full_prd(self, project_name: str, idea: str, project_type: str, privacy_mode: bool, intake_content: str = "", tech_stack: str = "", scale_tier: str = "", scenario: str = "") -> str:
+        sections = get_sections_for_stage(2, scenario)
         sec_instructions = "\n".join([f"- **`## {s['title']}`**: {s['prompt']}" for s in sections])
         stack_info = get_tech_stack_info(tech_stack) if tech_stack else {}
         tier_info = get_scale_tier_info(scale_tier) if scale_tier else {}
@@ -487,9 +487,9 @@ class ArchitectAgent(AIAgent):
 
     async def generate_section(
         self, section_spec: Dict[str, Any], project_name: str, prd_summary: str,
-        idea: str = "", project_id: str = "", tech_stack: str = "", scale_tier: str = ""
+        idea: str = "", project_id: str = "", tech_stack: str = "", scale_tier: str = "", scenario: str = ""
     ) -> str:
-        sections = get_sections_for_stage(3)
+        sections = get_sections_for_stage(3, scenario)
         sec_list = "\n".join([f"- **`## {s['title']}`**: {s['prompt']}" for s in sections])
         stack_info = get_tech_stack_info(tech_stack) if tech_stack else {}
         tier_info = get_scale_tier_info(scale_tier) if scale_tier else {}
@@ -740,9 +740,10 @@ Bắt đầu ngay bằng dòng tiêu đề `## {section_spec['title']}` và trì
         tech_stack: str = "",
         scale_tier: str = "",
         on_progress: Optional[Any] = None,
+        scenario: str = "",
     ) -> str:
         """Executes Stage 4 section-by-section to prevent AI timeouts on large monolithic prompts."""
-        specs = get_sections_for_stage(4)
+        specs = get_sections_for_stage(4, scenario)
         specs_by_key = {s["key"]: s for s in specs}
 
         wbs_spec = specs_by_key.get("wbs_sprint") or {

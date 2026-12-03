@@ -307,6 +307,29 @@ def _summarize(graph: Dict[str, Any], *, allow_llm: bool) -> Dict[str, Any]:
     }
 
 
+_community_detector = None
+
+
+def set_community_detector(detector) -> None:
+    """Test hook. Production uses graphify.cluster when the package imports."""
+    global _community_detector
+    _community_detector = detector
+
+
+def leiden_communities(graph: Dict[str, Any]):
+    if _community_detector is not None:
+        try:
+            return _community_detector(graph)
+        except Exception:
+            return None
+    try:
+        from graphify.cluster import build_graph, cluster
+        built = build_graph(graph.get("nodes") or [], graph.get("links") or graph.get("edges") or [])
+        return cluster(built)
+    except Exception:
+        return None
+
+
 def _write_outputs(output_dir: str, graph: Dict[str, Any], files: List[str]) -> None:
     os.makedirs(output_dir, exist_ok=True)
     wiki = os.path.join(output_dir, "wiki")
@@ -320,8 +343,9 @@ def _write_outputs(output_dir: str, graph: Dict[str, Any], files: List[str]) -> 
     report = _report(graph)
     with open(os.path.join(output_dir, "GRAPH_REPORT.md"), "w", encoding="utf-8") as handle:
         handle.write(report)
+    communities = leiden_communities(graph)
     with open(os.path.join(wiki, "index.md"), "w", encoding="utf-8") as handle:
-        handle.write(_wiki(graph))
+        handle.write(_wiki(graph, communities))
 
 
 def _report(graph: Dict[str, Any]) -> str:
@@ -344,7 +368,17 @@ def _report(graph: Dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def _wiki(graph: Dict[str, Any]) -> str:
+def _wiki(graph: Dict[str, Any], communities=None) -> str:
+    if isinstance(communities, dict) and communities:
+        lines = ["# Wiki mã nguồn", "", "Cộng đồng Leiden do Graphify cục bộ tính. Không gọi dịch vụ hosted.", ""]
+        labels = {str(node.get("id")): str(node.get("label") or node.get("id")) for node in graph.get("nodes") or []}
+        for cid, members in sorted(communities.items(), key=lambda item: str(item[0])):
+            lines.append(f"## Cộng đồng {cid}")
+            lines.append("")
+            for member in members[:40]:
+                lines.append(f"- {labels.get(str(member), member)}")
+            lines.append("")
+        return "\n".join(lines)
     by_file: Dict[str, List[str]] = {}
     for node in graph.get("nodes") or []:
         by_file.setdefault(str(node.get("source_file") or "unknown"), []).append(str(node.get("label")))
