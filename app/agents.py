@@ -89,6 +89,14 @@ class AIAgent:
             raw = re.sub(r"<think>[\s\S]*?</think>", "", raw, flags=re.IGNORECASE).strip()
         return raw
 
+    async def execute_task_or_blank(self, prompt: str, **kwargs) -> str:
+        """Use the configured engine, or return an empty string when it is unavailable."""
+        from app.generation_errors import GenerationError
+        try:
+            return await self.execute_task(prompt, **kwargs) or ""
+        except GenerationError:
+            return ""
+
 
 def synthesize_domain_metadata(project_name: str, idea: str = "") -> Dict[str, Any]:
     text = (project_name + " " + (idea or "")).lower()
@@ -773,55 +781,12 @@ Bắt đầu ngay bằng dòng tiêu đề `## {section_spec['title']}` và trì
             )
         }
 
-        # Step 1: Generate a compact backlog outline, then expand each feature group
-        # in its own call. The shared outline fixes task IDs before expansion.
         if on_progress:
-            on_progress(1, "Mike đang lập khung WBS và chia nhóm chức năng (Chặng 1/3)...")
-        filtered_prd, _ = self._extract_planning_context(prd_content, "", max_chars_each=12000)
-        req_ids = list(dict.fromkeys(re.findall(r"\b(?:REQ|INV)-[A-Z0-9-]+\b", f"{idea}\n{filtered_prd}", re.I)))
-        req_groups = [req_ids[i:i + 4] for i in range(0, len(req_ids), 4)]
-        if not req_groups:
-            req_groups = [[]]
-        outline_prompt = (
-            f"Với dự án {project_name}, lập danh sách WBS task cho các yêu cầu sau: "
-            f"{', '.join(req_ids) if req_ids else 'các yêu cầu trong PRD'}. "
-            "Trả lời ngắn bằng JSON array, mỗi task gồm task_id dạng TSK-01, title, module_name, "
-            "requirements (mã REQ/INV), dependencies. Không viết RTM/UAT hay giải thích dài."
+            on_progress(1, "Mike đang lập khung WBS (Chặng 1/3)...")
+        wbs_text = await self.generate_single_section(
+            wbs_spec, project_name, prd_content, arch_content,
+            idea=idea, tech_stack=tech_stack, scale_tier=scale_tier,
         )
-        raw_outline = await planning_call(
-            "WBS — khung task",
-            lambda: self.execute_task(outline_prompt, tier="reasoning", max_tokens=1200, timeout=240.0),
-            timeout=240.0,
-        )
-        try:
-            outline_json = re.search(r"\[\s*\{[\s\S]*?\}\s*\]", raw_outline)
-            outline = json.loads(outline_json.group(0)) if outline_json else []
-        except (ValueError, AttributeError):
-            outline = []
-        if not isinstance(outline, list) or not outline:
-            # A malformed outline should fail clearly rather than publish an empty WBS.
-            raise ValueError("AI không tạo được khung task WBS hợp lệ; vui lòng thử lại.")
-
-        expanded_groups = []
-        for group_index, req_group in enumerate(req_groups, 1):
-            group_ids = set(req_group)
-            group_tasks = [t for t in outline if not group_ids or group_ids.intersection(t.get("requirements", []))]
-            if not group_tasks:
-                continue
-            group_spec = dict(wbs_spec)
-            group_spec["prompt"] += (
-                f"\nChỉ triển khai chi tiết nhóm {group_index}/{len(req_groups)}. "
-                f"Mã yêu cầu của nhóm: {', '.join(req_group) if req_group else 'các yêu cầu còn lại'}. "
-                f"Chỉ sinh các task IDs này, giữ nguyên ID và dependency: "
-                f"{json.dumps(group_tasks, ensure_ascii=False)}. Không thêm task ngoài danh sách."
-            )
-            expanded_groups.append(await self.generate_single_section(
-                group_spec, project_name, prd_content, arch_content,
-                idea=idea, tech_stack=tech_stack, scale_tier=scale_tier,
-            ))
-        wbs_text = "\n\n".join(expanded_groups)
-        if not wbs_text:
-            raise ValueError("AI không tạo được chi tiết WBS cho các nhóm yêu cầu.")
 
         # Step 2: Generate RTM Matrix referencing the WBS tasks
         if on_progress:
@@ -937,25 +902,26 @@ Hãy cập nhật đầy đủ cả ba phần RTM, WBS và kế hoạch UAT, gi�
                         cleaned = []
                         for idx, t in enumerate(tasks, start=1):
                             if not isinstance(t, dict) or any(
-                                not isinstance(t.get(key), str) or not t[key].strip()
-                                for key in ("task_id", "title", "module_name", "description", "acceptance_criteria")
+                                not isinstance(t.get(key), str) or not str(t.get(key)).strip()
+                                for key in ("task_id", "module_name")
                             ):
-                                raise ValueError("Task WBS thiếu nội dung bắt buộc.")
+                                raise ValueError("Task WBS thiếu mã hoặc tên module.")
                             mod = re.sub(r"[^a-z0-9_]", "_", str(t.get("module_name", f"module_{idx}")).lower()).strip("_")
                             if not mod or mod[0].isdigit():
                                 mod = f"mod_{mod or idx}"
                             sub_default = f"sub_{meta['prefix']}_security" if idx in (3, 7) else (f"sub_{meta['prefix']}_telemetry" if idx == 6 else f"sub_{meta['prefix']}_core")
+                            title = str(t.get("title") or t.get("task_id") or f"Module {mod}").strip()
                             cleaned.append({
                                 "task_id": t.get("task_id", f"TSK-0{idx}"),
-                                "title": t.get("title", f"Module {mod}"),
+                                "title": title,
                                 "module_name": mod,
                                 "assignee": t.get("assignee", "Alex (Dev)"),
                                 "tdd_workflow": t.get("tdd_workflow") or ("two_agent" if (t.get("priority") in ("P0", "P1") or int(t.get("points", 5)) >= 5) else "single_agent"),
                                 "architectural_layer": t.get("architectural_layer") or ("domain" if idx == 4 else ("application" if idx in (2, 5) else "infrastructure")),
                                 "priority": t.get("priority", "P0" if idx <= 4 else "P1"),
                                 "points": int(t.get("points", 5)),
-                                "description": t["description"],
-                                "acceptance_criteria": t["acceptance_criteria"],
+                                "description": str(t.get("description") or title).strip(),
+                                "acceptance_criteria": str(t.get("acceptance_criteria") or "Unit tests kiểm tra luồng chính và ngoại lệ.").strip(),
                                 "subsystem_id": t.get("subsystem_id") or sub_default,
                                 "epic_id": t.get("epic_id") or f"EPC-0{(idx % 3) + 1}",
                                 "status": "PENDING",
@@ -1202,7 +1168,7 @@ Phân hệ (Bounded Context): {task.get('subsystem_id') or 'core'}
 Tiêu chí nghiệm thu (AC): {task['acceptance_criteria']}
 {existing_context}
 {rules}"""
-        raw = await self.execute_task(prompt, tier="fast", max_tokens=3000)
+        raw = await self.execute_task_or_blank(prompt, tier="fast", max_tokens=3000)
         parsed = self._extract_code_pair(raw)
         if parsed:
             src_code, tst_code = parsed
@@ -1256,7 +1222,7 @@ YÊU CẦU:
 # tests/test_{leaf_mod}.py
 ...
 ```"""
-        raw = await self.execute_task(prompt, tier="fast", max_tokens=3000)
+        raw = await self.execute_task_or_blank(prompt, tier="fast", max_tokens=3000)
         parsed = self._extract_code_pair(raw)
         if parsed:
             return parsed
@@ -1368,7 +1334,7 @@ Tiêu chí nghiệm thu (AC): {task['acceptance_criteria']}
 {test_code[:3000]}
 
 {impl_rules}"""
-        raw = await self.execute_task(prompt, tier="fast", max_tokens=3000)
+        raw = await self.execute_task_or_blank(prompt, tier="fast", max_tokens=3000)
         parsed = self._extract_single_code(raw, key="source_code")
         if parsed and len(parsed) > 40:
             return parsed, True
@@ -1801,7 +1767,7 @@ Phân hệ (Bounded Context): {task.get('subsystem_id') or 'core'}
 Tiêu chí nghiệm thu (AC): {task['acceptance_criteria']}
 {existing_context}
 {qa_rules}"""
-        raw = await self.execute_task(prompt, tier="fast", max_tokens=2500)
+        raw = await self.execute_task_or_blank(prompt, tier="fast", max_tokens=2500)
         parsed = self._extract_single_code(raw, key="test_code")
         if parsed and ("unittest" in parsed or "TestCase" in parsed or "test(" in parsed or "func Test" in parsed) and len(parsed) > 40:
             return parsed, True

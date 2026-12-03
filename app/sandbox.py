@@ -3,10 +3,12 @@ import os
 import fnmatch
 import itertools
 import math
+import shutil
 import signal
 import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from typing import Mapping, Optional, Sequence
@@ -137,6 +139,31 @@ def run_workspace_command(
     except ValueError:
         pass
 
+    overlay_ok = False
+    overlay_src_ok = False
+    try:
+        help_proc = subprocess.run([bwrap, "--help"], capture_output=True, text=True, timeout=5)
+        help_text = help_proc.stdout + help_proc.stderr
+        # Newer bubblewrap requires --overlay-src and resolves it on the host.
+        # A private writable copy is compatible with both generations.
+        overlay_ok = "--tmp-overlay" in help_text and "--overlay-src" not in help_text
+        overlay_src_ok = False
+    except (OSError, subprocess.TimeoutExpired):
+        overlay_ok = False
+    private_copy = ""
+    inside = "/tmp/aisdo-workspace"
+    if overlay_ok:
+        workspace_mount = ["--ro-bind", workspace, inside]
+    else:
+        # Bubblewrap before 0.11 has no --tmp-overlay. A private copy keeps test
+        # writes off the project tree and still runs inside the namespace.
+        # The mount point lives under /tmp because the read-only root may not
+        # contain /workspace.
+        private_copy = tempfile.mkdtemp(prefix="aisdo-sandbox-")
+        mounted_workspace = os.path.join(private_copy, "tree")
+        shutil.copytree(workspace, mounted_workspace, symlinks=False)
+        workspace_mount = ["--bind", mounted_workspace, inside]
+
     args = [
         prlimit,
         "--as=4294967296",
@@ -148,15 +175,17 @@ def run_workspace_command(
         "--",
         bwrap,
         "--unshare-all",
+        "--unshare-user",
         "--disable-userns",
         "--assert-userns-disabled",
         "--die-with-parent",
         "--new-session",
         "--ro-bind", "/", "/",
-        "--ro-bind", workspace, "/workspace",
         "--tmpfs", "/tmp",
         "--chmod", "1777", "/tmp",
         "--dir", "/tmp/aisdo-runtime",
+        "--dir", inside,
+        *workspace_mount,
     ]
 
     workspace_masks = []
@@ -282,7 +311,6 @@ def run_workspace_command(
         if not os.path.isdir(source_path) or not (source_path == home or source_path.startswith(home + os.sep)):
             continue
         staged_path = f"/tmp/aisdo-runtime/{index}"
-        args.extend(["--dir", staged_path, "--ro-bind", source_path, staged_path])
         mounted_runtime_paths.append((source_path, os.path.join(home, relative_path), staged_path))
 
     # Replace the host home with a clean mount, then expose only read-only
@@ -298,7 +326,7 @@ def run_workspace_command(
                 if current not in created_dirs:
                     args.extend(["--dir", current])
                     created_dirs.add(current)
-        args.extend(["--dir", alias_path, "--ro-bind", staged_path, alias_path])
+        args.extend(["--dir", alias_path, "--ro-bind", source_path, alias_path])
 
     hidden_paths = []
     # The root filesystem is available read-only for system libraries, but that
@@ -437,25 +465,26 @@ def run_workspace_command(
         "--tmpfs", "/var/tmp",
         "--proc", "/proc",
         "--dev", "/dev",
-        "--tmp-overlay", "/workspace",
+        *(["--overlay-src", workspace, "--tmp-overlay", inside] if overlay_ok and overlay_src_ok
+          else ["--tmp-overlay", inside] if overlay_ok else []),
         "--chmod", "1777", "/tmp",
     ])
     for host_path, is_dir in workspace_masks:
         rel_path = os.path.relpath(host_path, workspace)
-        sandbox_path = os.path.join("/workspace", rel_path)
+        sandbox_path = os.path.join(inside, rel_path)
         if is_dir:
             args.extend(["--tmpfs", sandbox_path])
         else:
             args.extend(["--ro-bind", "/dev/null", sandbox_path])
     for host_path, is_dir in metadata_masks:
         rel_path = os.path.relpath(host_path, workspace)
-        sandbox_path = os.path.join("/workspace", rel_path)
+        sandbox_path = os.path.join(inside, rel_path)
         if is_dir:
             args.extend(["--tmpfs", sandbox_path])
         else:
             args.extend(["--ro-bind", "/dev/null", sandbox_path])
     args.extend([
-        "--chdir", "/workspace",
+        "--chdir", inside,
         "--clearenv",
     ])
 
@@ -467,7 +496,7 @@ def run_workspace_command(
         if not os.path.isdir(real_entry):
             continue
         if real_entry == workspace or real_entry.startswith(workspace + os.sep):
-            mapped = "/workspace" + real_entry[len(workspace):]
+            mapped = inside + real_entry[len(workspace):]
         elif real_entry == home or real_entry.startswith(home + os.sep):
             if not any(real_entry == root or real_entry.startswith(root + os.sep) for root in runtime_alias_roots):
                 continue
@@ -482,7 +511,7 @@ def run_workspace_command(
         "TMPDIR": "/tmp",
         "PATH": os.pathsep.join(sandbox_paths) or "/usr/local/bin:/usr/bin:/bin",
         "LANG": source_env.get("LANG", "C.UTF-8"),
-        "PYTHONPATH": "/workspace",
+        "PYTHONPATH": inside,
         "PYTHONUSERBASE": os.path.join(home, ".local"),
         "PYTHONUTF8": "1",
     }
@@ -492,12 +521,25 @@ def run_workspace_command(
             safe_env[key] = value
     args.extend(item for key, value in safe_env.items() for item in ("--setenv", key, value))
 
+    visible_command = list(command)
+    executable = visible_command[0]
+    interpreter = os.path.realpath(executable)
+    if os.path.isfile(interpreter) and not interpreter.startswith(("/usr/", "/bin/")):
+        prefix = os.path.dirname(os.path.dirname(interpreter))
+        lib_dir = os.path.join(prefix, "lib")
+        if os.path.isdir(lib_dir) and os.path.basename(os.path.dirname(interpreter)) == "bin":
+            args.extend(["--ro-bind", prefix, "/tmp/aisdo-python-prefix"])
+            visible_command[0] = "/tmp/aisdo-python-prefix/bin/" + os.path.basename(interpreter)
+            args.extend(["--setenv", "LD_LIBRARY_PATH", "/tmp/aisdo-python-prefix/lib"])
+        else:
+            args.extend(["--ro-bind", interpreter, "/tmp/aisdo-python"])
+            visible_command[0] = "/tmp/aisdo-python"
     rewritten_command = []
-    for arg in command:
+    for arg in visible_command:
         if arg == workspace:
-            arg = "/workspace"
+            arg = inside
         elif arg.startswith(workspace + os.sep):
-            arg = "/workspace" + arg[len(workspace):]
+            arg = inside + arg[len(workspace):]
         rewritten_command.append(arg)
     args.extend(["--", *rewritten_command])
 
@@ -515,6 +557,8 @@ def run_workspace_command(
             close_fds=True,
         )
     except OSError as exc:
+        if private_copy:
+            shutil.rmtree(private_copy, ignore_errors=True)
         raise WorkspaceSandboxUnavailable(f"Could not start the test sandbox: {exc}") from exc
 
     exceeded = threading.Event()
@@ -575,6 +619,8 @@ def run_workspace_command(
         for stream in (proc.stdout, proc.stderr):
             if stream is not None:
                 stream.close()
+        if private_copy:
+            shutil.rmtree(private_copy, ignore_errors=True)
 
     if timed_out:
         raise subprocess.TimeoutExpired(command, timeout)

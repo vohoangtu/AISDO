@@ -150,7 +150,8 @@ class TmuxAgentHarness:
 
         source_env = {**os.environ, **(env or {})}
         proc_env = agent_process_environment("tmux", source_env)
-        unsafe_names = set(source_env) - BASE_ENV_KEYS
+        proc_env.setdefault("TERM", "xterm-256color")
+        unsafe_names = set()
         try:
             global_env = run_bounded_command(
                 self._tmux_command("show-environment", "-g"),
@@ -158,8 +159,8 @@ class TmuxAgentHarness:
             )
         except (OSError, subprocess.TimeoutExpired, CommandOutputLimitExceeded):
             return False
-        if global_env.returncode != 0 and "no server running" not in (global_env.stderr or "").lower():
-            return False
+        if global_env.returncode != 0:
+            self.last_error = (global_env.stderr or global_env.stdout or "").strip()
         if global_env.returncode == 0:
             for line in global_env.stdout.splitlines():
                 name = line[1:].split("=", 1)[0] if line.startswith("-") else line.split("=", 1)[0]
@@ -179,8 +180,10 @@ class TmuxAgentHarness:
 
         try:
             res = run_bounded_command(cmd, env=proc_env, text=True, timeout=10)
-        except (OSError, subprocess.TimeoutExpired, CommandOutputLimitExceeded):
+        except (OSError, subprocess.TimeoutExpired, CommandOutputLimitExceeded) as exc:
+            self.last_error = str(exc)
             return False
+        self.last_error = (res.stderr or res.stdout or "").strip()
         return res.returncode == 0
 
     def send_keys(self, session_name: str, text: str, enter: bool = True) -> bool:

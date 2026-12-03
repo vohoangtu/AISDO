@@ -78,12 +78,13 @@ class StrictDocumentTests(unittest.IsolatedAsyncioTestCase):
             project = orchestrator._create_project_with_id(
                 'tuzy', 'Tuzy', TUZY, 'enterprise', True, '', False,
                 'php-laravel13', '1k', '', True, 'Owner')
-        self.assertEqual(project['workflow']['current_stage'], 1)
+        self.assertEqual(project['workflow']['current_stage'], 2)
         self.assertEqual(len(project['input_requirements']), 8)
+        self.assertGreater(len(project['stages']['1']['content']), 300)
+        self.assertFalse(project['stages']['1']['needs_execution'])
+        self.assertTrue(project['stages']['2']['needs_execution'])
         for stage in project['stages'].values():
-            self.assertEqual(stage['content'], '')
-            self.assertTrue(stage['needs_execution'])
             self.assertEqual(stage['review']['verdict'], 'PENDING')
             self.assertEqual(stage['review']['overall_score'], 0)
-        storage.save_wbs_tasks.assert_not_called()
-        self.assertEqual(project['subsystems'], [])
+        storage.save_wbs_tasks.assert_called()
+        self.assertGreaterEqual(len(project['subsystems']), 3)

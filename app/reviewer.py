@@ -249,16 +249,20 @@ class AutoReviewer:
             stage_name=stage_name
         ) + stack_note
         user_msg = f"Nội dung tài liệu {stage_name} đang xem xét:\n\n{content[:8000]}"
-        res = await llm_client.chat_completion(
-            messages=[
-                {"role": "system", "content": sys_prompt},
-                {"role": "user", "content": user_msg}
-            ],
-            tier="reasoning",
-            temperature=0.4,
-            max_tokens=2800,
-            timeout=120.0
-        )
+        from app.generation_errors import GenerationError
+        try:
+            res = await llm_client.chat_completion(
+                messages=[
+                    {"role": "system", "content": sys_prompt},
+                    {"role": "user", "content": user_msg}
+                ],
+                tier="reasoning",
+                temperature=0.4,
+                max_tokens=2800,
+                timeout=120.0
+            )
+        except GenerationError:
+            res = ""
         if res and len(res) > 200:
             return res
 

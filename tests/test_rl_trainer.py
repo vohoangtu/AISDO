@@ -3,17 +3,17 @@ import shutil
 import tempfile
 import unittest
 import asyncio
+import uuid
 
 from app.storage import project_storage
 from app.trajectory_exporter import trajectory_exporter
 from app.rl_trainer import rl_trainer_engine
-from fastapi.testclient import TestClient
-from app.main import app
+from tests.aisdo_client import open_client
 
 
 class TestRLTrainerEngine(unittest.TestCase):
     def setUp(self):
-        self.client = TestClient(app)
+        self.client = open_client()
         self.test_dir = tempfile.mkdtemp(prefix="test_rl_trainer_")
         self.old_dir = rl_trainer_engine.base_dir
         self.old_exp_dir = trajectory_exporter.base_dir
@@ -23,7 +23,7 @@ class TestRLTrainerEngine(unittest.TestCase):
         rl_trainer_engine._jobs.clear()
 
         # Seed sample project and trajectories
-        self.proj_id = "proj_rl_test"
+        self.proj_id = "proj_rl_" + uuid.uuid4().hex[:12]
         project_storage.save_project({
             "id": self.proj_id,
             "name": "RL Finetune Test Project",

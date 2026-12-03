@@ -102,9 +102,8 @@ class TestMultiRepo(unittest.TestCase):
             orchestrator.sync_project_multirepo(proj["id"], action="delete")
 
     def test_update_subsystem_repo_via_api(self):
-        from fastapi.testclient import TestClient
-        from app.main import app
-        client = TestClient(app)
+        from tests.aisdo_client import open_client
+        client = open_client()
         proj = orchestrator.create_project(name=self.name, idea="Hệ thống đối soát giao dịch", privacy_mode=True)
         pid = proj["id"]
         subs = project_storage.get_subsystems(pid)

@@ -1,6 +1,8 @@
 import os
 import unittest
 import asyncio
+import uuid
+from unittest.mock import patch
 from app.storage import project_storage
 from app.orchestrator import orchestrator
 from app.reviewer import auto_reviewer
@@ -11,8 +13,12 @@ class TestAISDOEnterprisePlatform(unittest.TestCase):
     """Comprehensive Regression Test Suite for AISDO Enterprise Platform v2.2."""
 
     def setUp(self) -> None:
-        self.test_proj_name = "AISDO Automated Verification Suite"
-        self.test_proj_id = "aisdo_automated_verification_suite"
+        self.test_proj_name = "AISDO Automated Verification Suite " + uuid.uuid4().hex[:8]
+        from app.orchestrator import _project_id_base
+        self.test_proj_id = _project_id_base(self.test_proj_name)
+        self._pin = patch.dict(os.environ, {"AISDO_GATE_PIN": "2026"})
+        self._pin.start()
+        self.addCleanup(self._pin.stop)
 
     def tearDown(self) -> None:
         if project_storage.get_project(self.test_proj_id):
@@ -124,7 +130,7 @@ class TestAISDOEnterprisePlatform(unittest.TestCase):
         # 2. Run single task (Code & Test) for fraud_shield
         after_run = asyncio.run(orchestrator.run_single_wbs_task(pid, added_task["task_id"]))
         ran_task = next(t for t in after_run["wbs_tasks"] if t["task_id"] == added_task["task_id"])
-        self.assertEqual(ran_task["status"], "VERIFIED")
+        self.assertEqual(ran_task["status"], "VERIFIED", after_run["stages"]["5"].get("content", "")[-1200:])
         self.assertGreater(ran_task["loc"], 20)
         self.assertTrue(os.path.exists(ran_task["source_file"]))
 
@@ -228,7 +234,7 @@ class TestAISDOEnterprisePlatform(unittest.TestCase):
         nested_task = next(t for t in after_nested["wbs_tasks"] if t["module_name"] == "services/risk_engine")
         ran_nested = asyncio.run(orchestrator.run_single_wbs_task(pid, nested_task["task_id"]))
         verified_nested = next(t for t in ran_nested["wbs_tasks"] if t["task_id"] == nested_task["task_id"])
-        self.assertEqual(verified_nested["status"], "VERIFIED")
+        self.assertEqual(verified_nested["status"], "VERIFIED", ran_nested["stages"]["5"].get("content", "")[-1200:])
         self.assertTrue(verified_nested["source_file"].replace("\\", "/").endswith("src/services/risk_engine.py"))
         self.assertTrue(os.path.exists(verified_nested["source_file"]))
 

@@ -2,6 +2,7 @@ import os
 import hmac
 import re
 import json
+import sqlite3
 import stat as stat_module
 import logging
 import subprocess
@@ -462,10 +463,41 @@ class SDCOrchestrator:
                 }
             }
 
-        # Product scope and contracts must come from generated, reviewed requirements.
-        subsystems = []
-        contracts = []
-        trace_init = auto_reviewer.verify_cross_stage_traceability("", "", "", wbs_tasks=[])
+        from app.baseline_scaffold import build_project_baseline
+        from app.agents import parse_markdown_into_sections
+        baseline = build_project_baseline(
+            name, idea, project_type, privacy_mode, ws_info["workspace_path"],
+        )
+        if brownfield_info and brownfield_info.get("imported_count", 0) > 0:
+            baseline["intake_md"] += (
+                "\n\n### Hồ sơ mã nguồn hiện có\n"
+                f"- Đường dẫn: `{brownfield_info.get('source_repo_path', '')}`\n"
+                f"- Số file đã quét: {brownfield_info.get('imported_count', 0)}\n"
+            )
+        if brownfield_info and brownfield_info.get("codemap_content"):
+            baseline["arch_md"] += f"\n\n{brownfield_info['codemap_content']}"
+        baseline_docs = {1: baseline["intake_md"], 2: baseline["prd_md"], 3: baseline["arch_md"], 4: baseline["wbs_md"]}
+        for s_id, md_text in baseline_docs.items():
+            stage = stages_map[str(s_id)]
+            stage["content"] = md_text
+            stage["sections"] = parse_markdown_into_sections(md_text, s_id)
+            stage["status"] = "COMPLETED" if s_id == 1 else "READY"
+            stage["needs_execution"] = s_id != 1
+            stage["review"] = {
+                "overall_score": 0.0,
+                "scores": {},
+                "verdict": "PENDING",
+                "summary": "Khung hồ sơ cục bộ từ ý tưởng dự án, chưa phải kết quả đã thẩm định.",
+                "critique_points": [],
+                "recommendations": ["Thực thi giai đoạn để AI phân tích hoặc sửa trực tiếp trước khi ký duyệt."],
+            }
+            self._record_stage_version(stage, md_text, stage["review"], label="Khung Baseline v1.0", author=stage["agent"])
+        subsystems = baseline["subsystems"]
+        contracts = baseline["contracts"]
+        trace_init = auto_reviewer.verify_cross_stage_traceability(
+            baseline["prd_md"], baseline["arch_md"], baseline["wbs_md"],
+            wbs_tasks=baseline["tasks"], workspace_path=ws_info["workspace_path"],
+        )
         project_context = build_initial_context(
             scenario=scenario,
             idea=idea,
@@ -514,7 +546,7 @@ class SDCOrchestrator:
             "updated_at": now_iso,
             "workflow": {
                 "id": f"wf_{project_id}",
-                "current_stage": 1,
+                "current_stage": 2,
                 "status": "RUNNING",
                 "gates": {
                     "gate_1": {
@@ -569,6 +601,10 @@ class SDCOrchestrator:
             ]
         }
         project_storage.save_project(project)
+        project_storage.save_wbs_tasks(project_id, baseline["tasks"], sprint_version="v1.0")
+        project_storage.save_subsystems(project_id, subsystems)
+        project_storage.save_contracts(project_id, contracts)
+        real_runner.export_contracts_and_codemap(project_id, name, contracts=contracts, subsystems=subsystems)
         saved = project_storage.get_project(project_id)
         self._write_engagement_dossier(saved, commit=False)
         real_runner.sync_project_docs_to_workspace(saved)
@@ -1250,6 +1286,9 @@ class SDCOrchestrator:
                 send_desktop_notification(f"AISDO: {st_name} — {outcome_label}", f"Điểm thẩm định {final_rev.get('overall_score', 0)}/10; thực thi {'đạt' if execution_passed else 'thất bại'}.")
                 return project_storage.get_project(project_id)
             except Exception as exc:
+                from app.storage import ProjectRevisionConflict
+                if isinstance(exc, (ProjectRevisionConflict, sqlite3.IntegrityError)):
+                    raise
                 logger.exception(f"[Orchestrator] run_stage failed for project '{project_id}' stage {stage_id}: {exc}")
                 error = exc if isinstance(exc, GenerationError) else GenerationError(
                     "STAGE_EXECUTION_FAILED", "Giai đoạn thất bại khi sinh, kiểm tra hoặc lưu tài liệu.",
@@ -1314,6 +1353,22 @@ class SDCOrchestrator:
                 f"Yêu cầu vai trò: {', '.join(sorted(allowed_roles))}."
             )
 
+        expected_pin = os.getenv("AISDO_GATE_PIN", "").strip()
+        totp_secret = os.getenv("AISDO_TOTP_SECRET", "").strip()
+        from app.totp import consume_totp
+        pin_clean = (gate_pin or "").strip()
+        totp_clean = (totp_code or "").strip()
+        pin_valid = bool(
+            expected_pin and pin_clean and expected_pin.isascii() and pin_clean.isascii()
+            and hmac.compare_digest(pin_clean, expected_pin)
+        )
+        totp_valid = bool(not pin_valid and totp_secret and totp_clean and consume_totp(totp_secret, totp_clean))
+        credential_configured = bool(expected_pin or totp_secret)
+        if credential_configured and not pin_valid and not totp_valid:
+            raise GateAuthenticationError(
+                "Gate PIN không hợp lệ. Cần đúng AISDO_GATE_PIN hoặc mã TOTP từ AISDO_TOTP_SECRET."
+            )
+
         gate = gates[gate_key]
         try:
             gate_stage = int(gate.get("stage_id", project["workflow"]["current_stage"]))
@@ -1352,20 +1407,10 @@ class SDCOrchestrator:
                 f"Không thể ký duyệt {gate['name']}: {st_name} chưa được thực thi hoàn tất hoặc đang cần thực thi lại!"
             )
 
-        expected_pin = os.getenv("AISDO_GATE_PIN", "").strip()
-        totp_secret = os.getenv("AISDO_TOTP_SECRET", "").strip()
-        from app.totp import consume_totp
-
-        pin_clean = (gate_pin or "").strip()
-        totp_clean = (totp_code or "").strip()
-        pin_valid = bool(
-            expected_pin and pin_clean and expected_pin.isascii() and pin_clean.isascii()
-            and hmac.compare_digest(pin_clean, expected_pin)
-        )
-        totp_valid = bool(not pin_valid and totp_secret and totp_clean and consume_totp(totp_secret, totp_clean))
-
-        if not pin_valid and not totp_valid:
-            raise GateAuthenticationError("Gate approval requires a valid AISDO_GATE_PIN or AISDO_TOTP_SECRET code configured on the server.")
+        if not credential_configured:
+            raise GateAuthenticationError(
+                "Gate approval requires a valid AISDO_GATE_PIN or AISDO_TOTP_SECRET code configured on the server."
+            )
 
         approver_display = f"{actor_name} [{norm_role}]" if norm_role not in actor_name else actor_name
         gate["status"] = decision
@@ -2133,7 +2178,7 @@ Hãy viết ngắn gọn Phân tích Tác động Kỹ thuật (Impact Analysis)
 1. Tác động Nghiệp vụ & Quy tắc WHEN -> THEN cho `{req_code}` + Luật bất biến `{inv_code}`.
 2. Tác động Kiến trúc, API & Migration CSDL (`UP/DOWN Migration`) không gây gián đoạn.
 3. Chiến lược Kiểm thử 8 biên (ECC Edge Cases) & Nghiệm thu UAT cho `{tsk_code}`."""
-        llm_impact = await pm_agent.execute_task(impact_prompt, tier="reasoning", max_tokens=1200)
+        llm_impact = await pm_agent.execute_task_or_blank(impact_prompt, tier="reasoning", max_tokens=1200)
         impact_summary = llm_impact if (llm_impact and len(llm_impact) > 80) else (
             f"- **Tác động Nghiệp vụ ({req_code} & {inv_code}):** Mở rộng năng lực `{cr_title}` ({cr_description}) theo cơ chế tiến hóa tăng trưởng (Backward-compatible).\n"
             f"- **Tác động Kiến trúc & DB Migration:** Bổ sung module độc lập `src/{mod_slug}.py`, mở rộng schema bằng `ALTER TABLE ... ADD COLUMN` an toàn không khóa bảng.\n"

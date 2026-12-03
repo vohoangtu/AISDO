@@ -434,7 +434,10 @@ class RLTrainerEngine:
             return []
 
         for name in sorted(os.listdir(ckpt_dir)):
-            if self._validate_adapter_name(name) is None:
+            try:
+                if self._validate_adapter_name(name) is None:
+                    continue
+            except ValueError:
                 continue
             adapter_dir = os.path.join(ckpt_dir, name)
             cfg_path = os.path.join(adapter_dir, "adapter_config.json")

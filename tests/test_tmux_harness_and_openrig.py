@@ -1,7 +1,7 @@
 import unittest
-from fastapi.testclient import TestClient
-
-from app.main import app
+import uuid
+from tests.aisdo_client import open_client
+from app.storage import project_storage
 from app.tmux_runner import tmux_harness
 
 
@@ -9,7 +9,7 @@ class TestTmuxHarnessAndOpenRig(unittest.TestCase):
     """Test suite for Native Tmux Persistent Agent Harness and OpenRig integration."""
 
     def setUp(self) -> None:
-        self.client = TestClient(app)
+        self.client = open_client()
         self.test_session = "aisdo_test_unit_seat"
 
     def tearDown(self) -> None:
@@ -24,7 +24,7 @@ class TestTmuxHarnessAndOpenRig(unittest.TestCase):
         """Verifies creation, keystroke dispatch, pane buffer capture, and destruction."""
         # 1. Ensure session
         created = tmux_harness.ensure_session(self.test_session)
-        self.assertTrue(created)
+        self.assertTrue(created, getattr(tmux_harness, "last_error", ""))
         self.assertTrue(tmux_harness.session_exists(self.test_session))
 
         # 2. Send command into tmux pane
@@ -67,8 +67,17 @@ class TestTmuxHarnessAndOpenRig(unittest.TestCase):
 
     def test_05_fastapi_tmux_rest_endpoints(self) -> None:
         """Verifies REST API endpoints for tmux seats and OpenRig spec."""
+        project_id = "tmux_api_" + uuid.uuid4().hex[:10]
+        project_storage.save_project({
+            "id": project_id,
+            "name": "Tmux API",
+            "idea": "non-private seat",
+            "privacy_mode": False,
+            "project_type": "enterprise",
+        })
+        self.addCleanup(lambda: project_storage.delete_project(project_id) if project_storage.get_project(project_id) else None)
         # 1. Get status
-        st_res = self.client.get("/api/tmux/status?project_id=test_proj")
+        st_res = self.client.get(f"/api/tmux/status?project_id={project_id}")
         self.assertEqual(st_res.status_code, 200)
         data = st_res.json()
         self.assertTrue(data.get("tmux_available"))
@@ -77,7 +86,7 @@ class TestTmuxHarnessAndOpenRig(unittest.TestCase):
         # 2. Start a seat
         start_res = self.client.post("/api/tmux/seats/start", json={
             "seat_id": "alex_dev",
-            "project_id": "unit_api_proj"
+            "project_id": project_id
         })
         self.assertEqual(start_res.status_code, 200)
         s_data = start_res.json()
@@ -101,7 +110,7 @@ class TestTmuxHarnessAndOpenRig(unittest.TestCase):
         self.assertGreaterEqual(snap_res.json().get("total_active_seats", 0), 1)
 
         # 6. OpenRig spec export
-        spec_res = self.client.get("/api/openrig/spec?project_id=unit_api_proj")
+        spec_res = self.client.get(f"/api/openrig/spec?project_id={project_id}")
         self.assertEqual(spec_res.status_code, 200)
         self.assertIn("alex-dev", spec_res.text)
 

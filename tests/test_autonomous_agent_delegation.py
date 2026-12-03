@@ -13,6 +13,7 @@ import os
 import shutil
 import tempfile
 import unittest
+import uuid
 from unittest.mock import patch, AsyncMock, MagicMock
 
 from app.engines.base import EngineKind, WorkspaceAgentMission, WorkspaceAgentResult
@@ -24,19 +25,29 @@ from app.engines.orca_engine import OrcaEngine
 from app.tmux_runner import tmux_harness, TmuxAgentHarness
 from app.agents import dev_agent, qa_agent
 from app.real_runner import real_runner
+from app.storage import project_storage
 
 
 class TestAutonomousAgentDelegation(unittest.TestCase):
     def setUp(self):
         self.test_dir = tempfile.mkdtemp(prefix="aisdo_agent_test_")
-        self.project_id = "test_agent_proj"
+        self.project_id = "agent_" + uuid.uuid4().hex[:10]
         self.ws_path = os.path.join(self.test_dir, self.project_id)
         os.makedirs(os.path.join(self.ws_path, "src"), exist_ok=True)
         os.makedirs(os.path.join(self.ws_path, "tests"), exist_ok=True)
         real_runner.set_custom_workspace_path(self.project_id, self.ws_path)
+        project_storage.save_project({
+            "id": self.project_id,
+            "name": "Agent delegation",
+            "idea": "offline seat",
+            "privacy_mode": False,
+            "project_type": "enterprise",
+        })
 
     def tearDown(self):
         real_runner.set_custom_workspace_path(self.project_id, "")
+        if project_storage.get_project(self.project_id):
+            project_storage.delete_project(self.project_id)
         if os.path.exists(self.test_dir):
             shutil.rmtree(self.test_dir, ignore_errors=True)
 
@@ -126,7 +137,9 @@ class TestAutonomousAgentDelegation(unittest.TestCase):
             test_passed=True
         )
 
-        with patch.object(engine_router.engines[EngineKind.ANTIGRAVITY], "execute_workspace_agent", new_callable=AsyncMock) as mock_exec:
+        engine = engine_router.engines[EngineKind.ANTIGRAVITY]
+        with patch.object(engine, "is_available", return_value=True), \
+             patch.object(engine, "execute_workspace_agent", new_callable=AsyncMock) as mock_exec:
             mock_exec.return_value = mock_success
             res = asyncio.run(engine_router.dispatch_workspace_agent(mission, preferred=EngineKind.ANTIGRAVITY))
             self.assertTrue(res.success)

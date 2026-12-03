@@ -2,9 +2,8 @@ import os
 import shutil
 import tempfile
 import unittest
-from fastapi.testclient import TestClient
-
-from app.main import app
+import uuid
+from tests.aisdo_client import open_client
 from app.ui_prototyper import UIPrototyper
 
 
@@ -13,11 +12,7 @@ class TestUIPrototyper(unittest.IsolatedAsyncioTestCase):
         os.environ["AISDO_SKIP_AI_PROTOTYPE"] = "1"
         self.test_dir = tempfile.mkdtemp(prefix="aisdo_test_proto_")
         self.prototyper = UIPrototyper(workspaces_dir=self.test_dir)
-        self.client = TestClient(app, base_url="http://localhost:8900")
-        self.client.headers.update({"origin": "http://localhost:8900"})
-        res = self.client.post("/api/auth/login", json={"token": "fox@123"})
-        self.cookie = res.cookies.get("aisdo_session", "")
-        self.client.cookies.set("aisdo_session", self.cookie)
+        self.client = open_client()
 
     async def asyncTearDown(self):
         os.environ.pop("AISDO_SKIP_AI_PROTOTYPE", None)
@@ -89,22 +84,29 @@ class TestUIPrototyper(unittest.IsolatedAsyncioTestCase):
         self.assertIn("INV-01", html_code)
 
     def test_04_api_endpoints(self):
-        # 1. Test GET /prototype on real project
-        res_get = self.client.get("/api/projects/aisdo/prototype")
+        from app.orchestrator import orchestrator
+        project = orchestrator.create_project(
+            name="Prototype API " + uuid.uuid4().hex[:8],
+            idea="Hệ thống bán lẻ",
+            privacy_mode=False,
+        )
+        project_id = project["id"]
+        self.addCleanup(lambda: orchestrator.delete_project(project_id) if orchestrator else None)
+        # 1. Generate, then read the prototype document
+        res_post = self.client.post(f"/api/projects/{project_id}/prototype/generate")
+        self.assertEqual(res_post.status_code, 200)
+        json_data = res_post.json()
+        self.assertEqual(json_data["status"], "SUCCESS")
+        self.assertEqual(json_data["project_id"], project_id)
+        self.assertGreater(json_data["file_size"], 1000)
+
+        res_get = self.client.get(f"/api/projects/{project_id}/prototype")
         self.assertEqual(res_get.status_code, 200)
         self.assertIn("text/html", res_get.headers.get("content-type", ""))
         self.assertIn("Standalone Web Application", res_get.text)
 
-        # 2. Test POST /prototype/generate
-        res_post = self.client.post("/api/projects/aisdo/prototype/generate")
-        self.assertEqual(res_post.status_code, 200)
-        json_data = res_post.json()
-        self.assertEqual(json_data["status"], "SUCCESS")
-        self.assertEqual(json_data["project_id"], "aisdo")
-        self.assertGreater(json_data["file_size"], 1000)
-
-        # 3. Test POST /prototype/scaffold-react
-        res_scaffold = self.client.post("/api/projects/aisdo/prototype/scaffold-react")
+        # 2. Test POST /prototype/scaffold-react
+        res_scaffold = self.client.post(f"/api/projects/{project_id}/prototype/scaffold-react")
         self.assertEqual(res_scaffold.status_code, 200)
         scaffold_data = res_scaffold.json()
         self.assertEqual(scaffold_data["status"], "SUCCESS")

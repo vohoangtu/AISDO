@@ -1,15 +1,15 @@
 import unittest
 import asyncio
-from fastapi.testclient import TestClient
-from app.main import app
+import uuid
+from tests.aisdo_client import open_client
 from app.storage import project_storage
 from app.live_stream import live_stream
 
 
 class TestLiveStreamAndCompliance(unittest.TestCase):
     def setUp(self):
-        self.client = TestClient(app)
-        self.pid = "test_stream_proj"
+        self.client = open_client()
+        self.pid = "stream_" + uuid.uuid4().hex[:12]
         # Seed test project
         p = {
             "id": self.pid,
