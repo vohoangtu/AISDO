@@ -36,6 +36,10 @@ def ensure_operating_fields(context: Dict[str, Any]) -> Dict[str, Any]:
         context["teams"] = []
     if not isinstance(context.get("release_trains"), list):
         context["release_trains"] = []
+    if not isinstance(context.get("analysis_items"), list):
+        context["analysis_items"] = []
+    if not isinstance(context.get("analysis_overlays"), dict):
+        context["analysis_overlays"] = {}
     return line
 
 
@@ -96,10 +100,15 @@ def status_report(project: Dict[str, Any]) -> Dict[str, Any]:
         (wave for wave in context.get("cutover_waves") or [] if wave.get("status") == "IN_PROGRESS"),
         None,
     )
+    from app.analysis_board import build_analysis_board
+    board = build_analysis_board(project)
+    analysis_blockers = [item["id"] for item in board["readiness"]["blockers"]]
     if channel == "hotfix" and hotfix_id:
         headline = f"Đang vá nóng {hotfix_id} trên {version}."
     elif overdue_risks:
         headline = f"Có {len(overdue_risks)} rủi ro quá hạn rà."
+    elif stage_id < 5 and analysis_blockers:
+        headline = f"Chưa sẵn sàng vào code: {len(analysis_blockers)} việc đang chặn."
     elif overdue:
         headline = f"Có {len(overdue)} cột mốc quá hạn."
     elif current_wave:
@@ -131,6 +140,9 @@ def status_report(project: Dict[str, Any]) -> Dict[str, Any]:
             "milestone_ids": [str(item) for item in ((next_train or {}).get("milestone_ids") or [])],
         },
         "overdue_freezes": overdue_freezes,
+        "analysis_ready": board["readiness"]["ready_for_code"],
+        "analysis_blockers": analysis_blockers,
+        "analysis_outstanding": board["outstanding"],
         "headline": headline,
     }
     report["markdown"] = _markdown(report)
@@ -161,6 +173,8 @@ def _markdown(report: Dict[str, Any]) -> str:
         f"- **Release train kế:** `{report.get('next_train', {}).get('id') or '—'}` "
         f"{report.get('next_train', {}).get('quarter') or ''} {report.get('next_train', {}).get('status') or ''}".rstrip(),
         f"- **Cột mốc của lịch kế:** {', '.join(report.get('next_train', {}).get('milestone_ids') or []) or '—'}",
+        f"- **Sẵn sàng vào code:** {'có' if report.get('analysis_ready') else 'chưa'}",
+        f"- **Việc chặn trước code:** {', '.join(report.get('analysis_blockers') or []) or 'không'}",
         "",
     ]
     return "\n".join(lines)
@@ -185,9 +199,12 @@ def portfolio_report(projects: List[Dict[str, Any]]) -> Dict[str, Any]:
             "overdue_freezes": list(report.get("overdue_freezes") or []),
             "next_train": report.get("next_train") or {},
             "wave_id": report.get("wave_id") or "",
+            "analysis_ready": bool(report.get("analysis_ready")),
+            "analysis_blockers": list(report.get("analysis_blockers") or []),
         }
         row["needs_attention"] = bool(
-            row["open_hotfix_id"] or row["overdue_risks"] or row["overdue_milestones"] or row["overdue_freezes"]
+            row["open_hotfix_id"] or row["overdue_risks"] or row["overdue_milestones"]
+            or row["overdue_freezes"] or row["analysis_blockers"]
         )
         rows.append(row)
     rows.sort(key=lambda item: (not item["needs_attention"], str(item.get("name") or ""), str(item.get("project_id") or "")))

@@ -49,7 +49,7 @@ _DEBT = {"OPEN", "MITIGATING", "ACCEPTED", "CLOSED"}
 _QUESTION = {"OPEN", "ANSWERED"}
 _ASSESSMENT = {"DRAFT", "IN_REVIEW", "ACCEPTED"}
 _SEVERITY = {"P0", "P1", "P2"}
-_ID_RE = re.compile(r"^(DEC|MS|OB|GAP|DEBT|WAVE|Q|HF|PAR|RISK|TEAM|RT)-\d{1,4}$")
+_ID_RE = re.compile(r"^(DEC|MS|OB|GAP|DEBT|WAVE|Q|HF|PAR|RISK|TEAM|RT|AN)-\d{1,4}$")
 _ALIASES = {
     "": "",
     "greenfield": "greenfield",
@@ -359,6 +359,8 @@ def build_initial_context(
         "risks": [],
         "teams": [],
         "release_trains": [],
+        "analysis_items": [],
+        "analysis_overlays": {},
         "updated_at": now_iso,
     }
     if scenario == "greenfield":

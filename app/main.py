@@ -810,6 +810,15 @@ async def create_project(req: CreateProjectRequest):
         raise HTTPException(status_code=500, detail=f"Lỗi khởi tạo dự án: {exc}") from exc
 
 
+@app.get("/api/projects/{project_id}/analysis-board")
+async def get_project_analysis_board(project_id: str):
+    from app.analysis_board import build_analysis_board
+    project = project_storage.get_project(project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    return build_analysis_board(project)
+
+
 @app.get("/api/projects/{project_id}/status-report")
 async def get_project_status_report(project_id: str):
     try:

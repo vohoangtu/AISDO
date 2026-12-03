@@ -37,6 +37,9 @@ ACTION_ROLES = {
     "open_hotfix": frozenset({"CTO", "OPS"}),
     "close_hotfix": frozenset({"CTO", "OPS"}),
     "close_takeover": frozenset({"CTO"}),
+    "add_analysis_item": frozenset({"CTO", "PM", "ARCHITECT"}),
+    "assign_analysis_item": frozenset({"CTO", "PM"}),
+    "resolve_analysis_item": frozenset({"CTO", "PM", "ARCHITECT"}),
 }
 
 

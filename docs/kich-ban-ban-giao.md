@@ -154,6 +154,18 @@ Lịch quý gắn cột mốc bằng `bind_release_train` với `milestone_ids` 
 
 Màn **Vận Hành Dự Án** trên sidebar gọi các thao tác của một dự án. Ô người thao tác gửi đúng tên và vai trò trong ngoặc, ví dụ `Lan (PM)`.
 
+## Bảng phân tích trước code
+
+`GET /api/projects/{id}/analysis-board` là ma trận giai đoạn × loại việc cho phần trước khi lập trình: tiếp nhận, yêu cầu, kiến trúc, kế hoạch, và khám phá (mã có sẵn hoặc tiếp quản). Loại việc gồm câu hỏi, quyết định, nợ, rủi ro, yêu cầu, phụ thuộc và phát hiện. Mỗi ô đếm việc còn mở và số việc đang chặn. Mỗi việc có trạng thái, vai trò chủ, mức và cờ chặn.
+
+Bảng đọc hồ sơ sống, không chép một sổ thứ hai. Câu hỏi chưa trả lời, quyết định chưa `ACCEPTED`, nợ `P0`, rủi ro quá hạn hoặc chưa có chủ, yêu cầu chưa có nghiệm thu trong kế hoạch, task thiếu tiêu chí hoặc phụ thuộc mã không tồn tại, checklist onboard chưa xong, phiếu hiện trạng chưa chấp nhận, và fact mã chưa có chủ đều hiện lên. Ma trận rủi ro chỉ nằm trong hồ sơ tiếp nhận mà chưa vào sổ rủi ro thì thành một việc chặn `LEDGER-RISK`.
+
+`readiness.ready_for_code` là có khi không còn việc chặn. Danh sách `blockers` nêu đúng mã và tiêu đề. Việc này cũng vào báo cáo tiến độ và trang toàn công ty.
+
+Thêm việc bằng `add_analysis_item` (`stage`, `kind`, `title`, `severity`, `blocking`). Giao bằng `assign_analysis_item` (`id`, `owner_role`). Giải quyết bằng `resolve_analysis_item` (`id`, `resolution`): câu hỏi được trả lời, quyết định chuyển `ACCEPTED`, nợ và rủi ro đóng, onboard xong, phiếu hiện trạng được chấp nhận, tiêu chí nghiệm thu ghi vào task, phụ thuộc hỏng bị gỡ. Khi đã có thành viên, thêm và giải quyết thuộc `CTO`, `PM` hoặc `ARCHITECT`; giao việc thuộc `CTO` hoặc `PM`. Ghế gắn phân hệ không làm các thao tác này. Chưa có thành viên thì vẫn mở.
+
+Màn **Bảng Phân Tích Trước Code** trên sidebar mở ma trận này.
+
 ## Báo cáo tiến độ, vá nóng và kiểm tra tương đương
 
 `GET /api/projects/{id}/status-report` là một trang cho quản lý: giai đoạn, cổng, phiên bản, cột mốc quá hạn, câu hỏi, nợ, khoảng trống, frontier và wave đang mở. Cùng nội dung được ghi vào hồ sơ sống mỗi lần lưu bối cảnh.

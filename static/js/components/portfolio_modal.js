@@ -45,13 +45,14 @@ async function loadPortfolio() {
       <td>${escapePortfolioHtml(row.open_hotfix_id || '—')}</td>
       <td>${escapePortfolioHtml((row.overdue_risks || []).join(', ') || '—')}</td>
       <td>${escapePortfolioHtml(train.id || '—')} ${escapePortfolioHtml(train.status || '')} ${escapePortfolioHtml(miles)}</td>
+      <td>${escapePortfolioHtml((row.analysis_blockers || []).join(', ') || '—')}</td>
     </tr>`;
   }).join('');
   body.innerHTML = `
     <p><strong>Cần chú ý: ${escapePortfolioHtml(data.needs_attention)}/${(data.projects || []).length}</strong></p>
     <table style="width:100%; border-collapse:collapse;">
-      <thead><tr><th>Dự án</th><th>Kịch bản</th><th>Tóm tắt</th><th>Vá nóng</th><th>Rủi ro quá hạn</th><th>Lịch quý</th></tr></thead>
-      <tbody>${rows || '<tr><td colspan="6">Chưa có dự án.</td></tr>'}</tbody>
+      <thead><tr><th>Dự án</th><th>Kịch bản</th><th>Tóm tắt</th><th>Vá nóng</th><th>Rủi ro quá hạn</th><th>Lịch quý</th><th>Chặn trước code</th></tr></thead>
+      <tbody>${rows || '<tr><td colspan="7">Chưa có dự án.</td></tr>'}</tbody>
     </table>
   `;
 }
