@@ -764,6 +764,11 @@ async def get_projects():
     return project_storage.list_projects()
 
 
+@app.get("/api/portfolio")
+async def get_portfolio():
+    return orchestrator.get_portfolio()
+
+
 @app.get("/api/projects/{project_id}")
 async def get_project(project_id: str):
     p = project_storage.get_project(project_id)

@@ -21,6 +21,7 @@ function openOperatingModal() {
         <h3 style="margin:0;">Vận hành dự án</h3>
         <button class="btn btn-secondary" onclick="document.getElementById('operatingModal').style.display='none'">Đóng</button>
       </div>
+      <label>Người thao tác <input id="opActor" value="Fox (CTO)" /></label>
       <div id="operatingBody">Đang tải báo cáo...</div>
     </div>`;
   modal.style.display = 'flex';
@@ -69,6 +70,11 @@ async function loadOperatingReport() {
       <input id="opVersion" placeholder="v1.1.0" />
       <button class="btn btn-secondary" onclick="submitOperatingAction('add_release_train', {quarter: document.getElementById('opQuarter').value, scope: document.getElementById('opScope').value, freeze_date: document.getElementById('opFreeze').value, version: document.getElementById('opVersion').value})">Thêm lịch</button>
     </div>
+    <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:8px;">
+      <input id="opTrainId" placeholder="RT-01" />
+      <input id="opMilestones" placeholder="MS-01,MS-02" />
+      <button class="btn btn-secondary" onclick="submitOperatingAction('bind_release_train', {id: document.getElementById('opTrainId').value, milestone_ids: document.getElementById('opMilestones').value})">Gắn cột mốc</button>
+    </div>
     <div style="margin-top:12px;">
       <button class="btn btn-primary" onclick="submitOperatingAction('close_takeover', {})">Đóng tiếp quản và xuất gói bàn giao</button>
     </div>
@@ -80,7 +86,7 @@ async function submitOperatingAction(action, payload) {
   const res = await fetch('/api/projects/' + currentProject.id + '/engagement', {
     method: 'POST',
     headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({action: action, payload: payload, actor: 'Fox (CTO)'})
+    body: JSON.stringify({action: action, payload: payload, actor: (document.getElementById('opActor') || {}).value || 'Fox (CTO)'})
   });
   if (!res.ok) {
     showToast('Vận hành', await res.text(), 'warning');

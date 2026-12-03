@@ -146,7 +146,13 @@ Sổ rủi ro tách khỏi sổ nợ. `add_risk` nhận tiêu đề, xác suất
 
 Dự án xây mới có lịch quý. `add_release_train` nhận `quarter` dạng `2026-Q1`, phạm vi, `freeze_date` và phiên bản. `freeze_release_train` khóa phạm vi. `ship_release_train` ghi phiên bản của lịch lên dòng phát hành, và bị chặn khi còn vá nóng. Vá nóng mở trong lúc có lịch thì được gắn vào lịch đang đóng băng hoặc lịch kế tiếp.
 
-Màn **Vận Hành Dự Án** trên sidebar gọi các thao tác này.
+Khi dự án đã có thành viên, thao tác toàn dự án cũng đối chiếu ghế. Chưa có thành viên thì các thao tác này vẫn mở, giống cổng duyệt cũ. Quyết định, khoảng trống, nợ và phiếu hiện trạng thuộc `CTO` hoặc `ARCHITECT`. Cột mốc, wave và lịch quý thuộc `CTO` hoặc `PM`. Vá nóng thuộc `CTO` hoặc `OPS`. Ghi kiểm tra tương đương thuộc `CTO` hoặc `QA`. Đóng tiếp quản thuộc `CTO`. Ghế gắn phân hệ không làm các thao tác này.
+
+Lịch quý gắn cột mốc bằng `bind_release_train` với `milestone_ids` dạng `MS-01,MS-02`. Chỉ gắn khi lịch còn `PLANNED`. Mã phải là cột mốc đang có trong hồ sơ. Sau ngày đóng băng, danh sách cột mốc đứng yên cùng phạm vi.
+
+`GET /api/portfolio` gom mọi dự án: vá nóng đang mở, rủi ro quá hạn rà, cột mốc quá hạn và lịch quý quá ngày đóng băng. Màn **Toàn Công Ty** trên sidebar mở trang này, không cần chọn một dự án trước.
+
+Màn **Vận Hành Dự Án** trên sidebar gọi các thao tác của một dự án. Ô người thao tác gửi đúng tên và vai trò trong ngoặc, ví dụ `Lan (PM)`.
 
 ## Báo cáo tiến độ, vá nóng và kiểm tra tương đương
 

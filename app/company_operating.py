@@ -128,6 +128,7 @@ def status_report(project: Dict[str, Any]) -> Dict[str, Any]:
             "status": (next_train or {}).get("status") or "",
             "freeze_date": (next_train or {}).get("freeze_date") or "",
             "version": (next_train or {}).get("version") or "",
+            "milestone_ids": [str(item) for item in ((next_train or {}).get("milestone_ids") or [])],
         },
         "overdue_freezes": overdue_freezes,
         "headline": headline,
@@ -159,9 +160,45 @@ def _markdown(report: Dict[str, Any]) -> str:
         f"- **Rủi ro quá hạn rà:** {', '.join(report.get('overdue_risks') or []) or 'không'}",
         f"- **Release train kế:** `{report.get('next_train', {}).get('id') or '—'}` "
         f"{report.get('next_train', {}).get('quarter') or ''} {report.get('next_train', {}).get('status') or ''}".rstrip(),
+        f"- **Cột mốc của lịch kế:** {', '.join(report.get('next_train', {}).get('milestone_ids') or []) or '—'}",
         "",
     ]
     return "\n".join(lines)
+
+
+def portfolio_report(projects: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """One page across every project the company currently holds."""
+    rows = []
+    for project in projects:
+        if not isinstance(project, dict):
+            continue
+        report = status_report(project)
+        row = {
+            "project_id": report.get("project_id") or "",
+            "name": report.get("name") or "",
+            "scenario": report.get("scenario") or "",
+            "headline": report.get("headline") or "",
+            "version": (report.get("release") or {}).get("version") or "",
+            "open_hotfix_id": (report.get("release") or {}).get("open_hotfix_id") or "",
+            "overdue_risks": list(report.get("overdue_risks") or []),
+            "overdue_milestones": list(report.get("overdue_milestones") or []),
+            "overdue_freezes": list(report.get("overdue_freezes") or []),
+            "next_train": report.get("next_train") or {},
+            "wave_id": report.get("wave_id") or "",
+        }
+        row["needs_attention"] = bool(
+            row["open_hotfix_id"] or row["overdue_risks"] or row["overdue_milestones"] or row["overdue_freezes"]
+        )
+        rows.append(row)
+    rows.sort(key=lambda item: (not item["needs_attention"], str(item.get("name") or ""), str(item.get("project_id") or "")))
+    attention = sum(1 for item in rows if item["needs_attention"])
+    lines = ["## Toàn công ty", "", f"- **Cần chú ý:** {attention}/{len(rows)}", ""]
+    for row in rows:
+        lines.append(
+            f"- {'!' if row['needs_attention'] else '-'} `{row['project_id']}` {row['name']} "
+            f"({row['scenario']}): {row['headline']}"
+        )
+    return {"projects": rows, "needs_attention": attention, "markdown": "\n".join(lines) + "\n"}
 
 
 def _parse_day(value: Any):

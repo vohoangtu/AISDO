@@ -546,6 +546,9 @@ def apply_engagement_mutation(context: Dict[str, Any], action: str, payload: Dic
     data = _plain_payload(payload or {})
     who = _clip(actor, 128) or "Fox (CTO)"
     name = (action or "").strip()
+    from app.company_access import ACTION_ROLES, authorize_action
+    if name in ACTION_ROLES:
+        authorize_action(ctx, who, ACTION_ROLES[name])
     if name == "add_decision":
         decision = _record(
             _next_id(ctx["decisions"], "DEC"),
@@ -786,7 +789,14 @@ def apply_engagement_mutation(context: Dict[str, Any], action: str, payload: Dic
             version=_clip(data.get("version"), 32, required=True, label="phiên bản"),
             status="PLANNED",
             hotfix_ids=[],
+            milestone_ids=[],
         ))
+    elif name == "bind_release_train":
+        _require(ctx, "greenfield", message="Lịch phát hành theo quý dùng cho dự án xây mới dài hạn.")
+        item = _find(ctx.setdefault("release_trains", []), _clip(data.get("id"), 16, required=True, label="mã lịch"))
+        if item.get("status") != "PLANNED":
+            raise ValueError("Chỉ gắn cột mốc khi lịch còn PLANNED, trước ngày đóng băng.")
+        item["milestone_ids"] = _milestone_ids(data.get("milestone_ids") or "", ctx.get("milestones") or [])
     elif name == "update_release_scope":
         _require(ctx, "greenfield", message="Lịch phát hành theo quý dùng cho dự án xây mới dài hạn.")
         item = _find(ctx.setdefault("release_trains", []), _clip(data.get("id"), 16, required=True, label="mã lịch"))
@@ -849,6 +859,27 @@ def _assign_text(item: Dict[str, Any], data: Dict[str, str], limits: Dict[str, i
     for key, limit in limits.items():
         if key in data:
             item[key] = _clip(data[key], limit, required=key == "title", label=key)
+
+
+def _milestone_ids(value: str, milestones: List[Dict[str, Any]]) -> List[str]:
+    text = _clip(value or "", 400)
+    if not text:
+        return []
+    known = {str(item.get("id")) for item in milestones if isinstance(item, dict)}
+    chosen: List[str] = []
+    for part in text.split(","):
+        code = part.strip()
+        if not code:
+            continue
+        if not re.fullmatch(r"MS-\d{1,4}", code):
+            raise ValueError("Mã cột mốc phải có dạng MS-01.")
+        if code not in known:
+            raise ValueError(f"Không thấy cột mốc {code}.")
+        if code not in chosen:
+            chosen.append(code)
+        if len(chosen) > 20:
+            raise ValueError("Một lịch chỉ gắn tối đa 20 cột mốc.")
+    return chosen
 
 
 def _day(value: str, *, required: bool) -> str:
