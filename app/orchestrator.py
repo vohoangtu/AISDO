@@ -2870,6 +2870,13 @@ Hãy viết ngắn gọn Phân tích Tác động Kỹ thuật (Impact Analysis)
                 graph["head_commit"] = head
         return engagement_brief(project, stage_id)
 
+    def get_status_report(self, project_id: str) -> Dict[str, Any]:
+        from app.company_operating import status_report
+        project = project_storage.get_project(project_id)
+        if not project:
+            raise ValueError("Project not found")
+        return status_report(project)
+
     def get_engagement(self, project_id: str) -> Dict[str, Any]:
         project = project_storage.get_project(project_id)
         if not project:
@@ -2913,6 +2920,9 @@ Hãy viết ngắn gọn Phân tích Tác động Kỹ thuật (Impact Analysis)
                 project["project_context"], action, payload or {}, actor=actor or "Fox (CTO)"
             )
         self._push_issue_tracker(project)
+        release_line = (project.get("project_context") or {}).get("release_line") or {}
+        if release_line.get("version"):
+            project["release_version"] = release_line["version"]
         project["updated_at"] = project["project_context"].get("updated_at") or datetime.now().isoformat()
         self._write_engagement_dossier(project, commit=True)
         project_storage.append_audit_event(project, {
