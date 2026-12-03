@@ -2873,6 +2873,10 @@ Hãy viết ngắn gọn Phân tích Tác động Kỹ thuật (Impact Analysis)
             raise ValueError("Project not found")
         return status_report(project)
 
+    def get_portfolio(self) -> Dict[str, Any]:
+        from app.company_operating import portfolio_report
+        return portfolio_report(project_storage.list_projects())
+
     def get_engagement(self, project_id: str) -> Dict[str, Any]:
         project = project_storage.get_project(project_id)
         if not project:

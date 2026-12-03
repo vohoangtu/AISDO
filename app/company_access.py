@@ -12,6 +12,33 @@ from typing import Any, Dict, List, Optional, Tuple
 
 PROJECT_ROLES = {"CTO", "PM", "ARCHITECT", "DEV", "QA", "OPS"}
 
+# Operating actions checked once a project has members. Empty teams stay open
+# so the three legacy gate roles and the older dossier actions keep working.
+ACTION_ROLES = {
+    "add_decision": frozenset({"CTO", "ARCHITECT"}),
+    "update_decision": frozenset({"CTO", "ARCHITECT"}),
+    "add_gap": frozenset({"CTO", "ARCHITECT"}),
+    "update_gap": frozenset({"CTO", "ARCHITECT"}),
+    "add_debt": frozenset({"CTO", "ARCHITECT"}),
+    "update_debt": frozenset({"CTO", "ARCHITECT"}),
+    "set_assessment": frozenset({"CTO", "ARCHITECT"}),
+    "add_milestone": frozenset({"CTO", "PM"}),
+    "update_milestone": frozenset({"CTO", "PM"}),
+    "update_wave": frozenset({"CTO", "PM"}),
+    "add_release_train": frozenset({"CTO", "PM"}),
+    "update_release_scope": frozenset({"CTO", "PM"}),
+    "bind_release_train": frozenset({"CTO", "PM"}),
+    "freeze_release_train": frozenset({"CTO", "PM"}),
+    "ship_release_train": frozenset({"CTO", "PM"}),
+    "add_risk": frozenset({"CTO", "PM", "ARCHITECT"}),
+    "update_risk": frozenset({"CTO", "PM", "ARCHITECT"}),
+    "add_parity_check": frozenset({"CTO", "PM", "QA"}),
+    "record_parity": frozenset({"CTO", "QA"}),
+    "open_hotfix": frozenset({"CTO", "OPS"}),
+    "close_hotfix": frozenset({"CTO", "OPS"}),
+    "close_takeover": frozenset({"CTO"}),
+}
+
 
 def members_of(context: Dict[str, Any]) -> List[Dict[str, Any]]:
     people = []
@@ -58,6 +85,35 @@ def authorize_gate(project: Dict[str, Any], actor_name: str, actor_role: str, al
             f"Yêu cầu vai trò: {gate_label}."
         )
     return seated
+
+
+def authorize_action(context: Dict[str, Any], actor: str, allowed_roles: set) -> None:
+    """Project-wide dossier actions stay open until the first member is seated."""
+    people = members_of(context)
+    if not people:
+        return
+    name, role = parse_actor(actor)
+    gate_label = ", ".join(sorted(allowed_roles))
+    seat = _seat(people, name)
+    if seat is None:
+        raise PermissionError(
+            f"Từ chối phân quyền RBAC: '{name or 'không rõ'}' không thuộc team của dự án."
+        )
+    if str(seat.get("subsystem_id") or "").strip():
+        raise PermissionError(
+            f"Từ chối phân quyền RBAC: '{name}' chỉ được gắn phân hệ {seat.get('subsystem_id')}, "
+            "không thực hiện thao tác toàn dự án."
+        )
+    seated = str(seat.get("role") or "").strip().upper()
+    if role and role != seated:
+        raise PermissionError(
+            f"Từ chối phân quyền RBAC: '{name}' có vai trò {seated}, không phải {role}."
+        )
+    if seated not in allowed_roles:
+        raise PermissionError(
+            f"Từ chối phân quyền RBAC: Vai trò '{seated}' ({name}) không được thực hiện thao tác này. "
+            f"Yêu cầu vai trò: {gate_label}."
+        )
 
 
 def authorize_project_change(context: Dict[str, Any], actor: str) -> None:
