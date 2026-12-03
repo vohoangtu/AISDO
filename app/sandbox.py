@@ -140,9 +140,12 @@ def run_workspace_command(
         pass
 
     overlay_ok = False
+    overlay_src_ok = False
     try:
         help_proc = subprocess.run([bwrap, "--help"], capture_output=True, text=True, timeout=5)
-        overlay_ok = "--tmp-overlay" in (help_proc.stdout + help_proc.stderr)
+        help_text = help_proc.stdout + help_proc.stderr
+        overlay_ok = "--tmp-overlay" in help_text
+        overlay_src_ok = "--overlay-src" in help_text
     except (OSError, subprocess.TimeoutExpired):
         overlay_ok = False
     private_copy = ""
@@ -457,7 +460,8 @@ def run_workspace_command(
         "--tmpfs", "/var/tmp",
         "--proc", "/proc",
         "--dev", "/dev",
-        *(["--tmp-overlay", "/workspace"] if overlay_ok else []),
+        *(["--overlay-src", "/workspace", "--tmp-overlay", "/workspace"] if overlay_ok and overlay_src_ok
+          else ["--tmp-overlay", "/workspace"] if overlay_ok else []),
         "--chmod", "1777", "/tmp",
     ])
     for host_path, is_dir in workspace_masks:

@@ -24,7 +24,7 @@ class TestTmuxHarnessAndOpenRig(unittest.TestCase):
         """Verifies creation, keystroke dispatch, pane buffer capture, and destruction."""
         # 1. Ensure session
         created = tmux_harness.ensure_session(self.test_session)
-        self.assertTrue(created)
+        self.assertTrue(created, getattr(tmux_harness, "last_error", ""))
         self.assertTrue(tmux_harness.session_exists(self.test_session))
 
         # 2. Send command into tmux pane

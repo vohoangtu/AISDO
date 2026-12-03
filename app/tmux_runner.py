@@ -179,8 +179,10 @@ class TmuxAgentHarness:
 
         try:
             res = run_bounded_command(cmd, env=proc_env, text=True, timeout=10)
-        except (OSError, subprocess.TimeoutExpired, CommandOutputLimitExceeded):
+        except (OSError, subprocess.TimeoutExpired, CommandOutputLimitExceeded) as exc:
+            self.last_error = str(exc)
             return False
+        self.last_error = (res.stderr or res.stdout or "").strip()
         return res.returncode == 0
 
     def send_keys(self, session_name: str, text: str, enter: bool = True) -> bool:
