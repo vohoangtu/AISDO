@@ -227,8 +227,55 @@ STAGE_SECTIONS: Dict[int, List[Dict[str, str]]] = {
 }
 
 
-def get_sections_for_stage(stage_id: int) -> List[Dict[str, str]]:
-    return STAGE_SECTIONS.get(stage_id, [])
+SCENARIO_SECTION_EXTRAS: Dict[str, Dict[int, List[Dict[str, str]]]] = {
+    "greenfield": {
+        1: [{
+            "key": "roadmap_horizon",
+            "title": "4. Lộ Trình Nhiều Tháng Và Lát Cắt Đầu",
+            "prompt": "Chỉ dựng lát cắt đầu có thể phát hành. Các tháng sau ghi vào cột mốc, không đưa vào sprint 1.",
+        }],
+        3: [{
+            "key": "adr_horizon",
+            "title": "7. ADR Sống Nhiều Tháng",
+            "prompt": "Mỗi ADR ghi phương án đã loại và hệ quả sau nhiều tháng. Giữ tech stack đã chốt.",
+        }],
+    },
+    "brownfield": {
+        1: [{
+            "key": "baseline_behavior",
+            "title": "4. Hành Vi Đang Chạy Và Vùng Không Được Đụng",
+            "prompt": "Tách hành vi đã có khỏi việc sắp thêm. Ghi lệnh test hiện tại và module không được sửa trong lát này.",
+        }],
+        4: [{
+            "key": "protect_then_change",
+            "title": "4. Test Bảo Vệ Trước Khi Sửa",
+            "prompt": "WBS xếp task đọc và test bảo vệ trước task tính năng. Module cũ dùng action MODIFY.",
+        }],
+    },
+    "migration": {
+        1: [{
+            "key": "current_state",
+            "title": "4. Hiện Trạng, Phần Dở Và Dữ Liệu Phải Giữ",
+            "prompt": "Liệt kê phần đang chạy, phần dở, nợ và dữ liệu không được mất. Chưa lập kế hoạch viết lại toàn bộ.",
+        }],
+        3: [{
+            "key": "strangler_wave",
+            "title": "7. Kiến Trúc Strangler Theo Wave",
+            "prompt": "Façade, đường lùi từng wave, và repo nào thuộc wave nào. Wave sau chờ tiêu chí thoát của wave trước.",
+        }],
+        4: [{
+            "key": "wave_wbs",
+            "title": "4. WBS Gắn Wave Cắt Chuyển",
+            "prompt": "Mỗi task ghi cutover_wave. Không xếp việc WAVE sau vào sprint của wave đang mở.",
+        }],
+    },
+}
+
+
+def get_sections_for_stage(stage_id: int, scenario: str = "") -> List[Dict[str, str]]:
+    base = [dict(section) for section in STAGE_SECTIONS.get(stage_id, [])]
+    extras = SCENARIO_SECTION_EXTRAS.get((scenario or "").strip().lower(), {}).get(stage_id, [])
+    return base + [dict(section) for section in extras]
 
 
 get_sections_for_phase = get_sections_for_stage

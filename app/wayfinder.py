@@ -722,6 +722,27 @@ class GitHubIssueTracker:
             raise ValueError(f"GitHub từ chối issue ({status}).")
         return data
 
+    def pull_comments(self, context: Dict[str, Any]) -> Dict[str, Any]:
+        """Pull later issue comments. Stops on HTTP 429. Skips ids already stored."""
+        from app.company_followups import apply_remote_comments
+        wayfinder = context.get("wayfinder") or {}
+        imported = 0
+        for ticket in wayfinder.get("tickets") or []:
+            number = ticket.get("tracker_number")
+            if not number:
+                continue
+            status, data = self._request("GET", f"/repos/{self.repo}/issues/{number}/comments?per_page=30", None)
+            if status == 429 or status == 403:
+                context["tracker_warning"] = "GitHub giới hạn tốc độ. Bản đồ cục bộ giữ nguyên, kéo comment sau."
+                break
+            if status >= 300:
+                context["tracker_warning"] = f"Không kéo được comment ({status})."
+                continue
+            comments = data.get("items") if isinstance(data, dict) else []
+            imported += apply_remote_comments(ticket, comments or [])
+        context["comments_imported"] = imported
+        return context
+
     def _comment(self, number: int, body: str) -> None:
         self._request("POST", f"/repos/{self.repo}/issues/{number}/comments", {"body": body[:60000]})
 
@@ -734,8 +755,8 @@ class GitHubIssueTracker:
         if status >= 300 and status != 422:
             raise ValueError(f"GitHub từ chối quan hệ chặn ({status}).")
 
-    def _request(self, method: str, path: str, payload: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
-        body = json.dumps(payload).encode("utf-8")
+    def _request(self, method: str, path: str, payload: Optional[Dict[str, Any]]) -> Tuple[int, Dict[str, Any]]:
+        body = None if payload is None else json.dumps(payload).encode("utf-8")
         headers = {
             "Authorization": f"Bearer {self.token}",
             "Accept": "application/vnd.github+json",
