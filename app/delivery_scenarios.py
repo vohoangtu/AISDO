@@ -49,7 +49,7 @@ _DEBT = {"OPEN", "MITIGATING", "ACCEPTED", "CLOSED"}
 _QUESTION = {"OPEN", "ANSWERED"}
 _ASSESSMENT = {"DRAFT", "IN_REVIEW", "ACCEPTED"}
 _SEVERITY = {"P0", "P1", "P2"}
-_ID_RE = re.compile(r"^(DEC|MS|OB|GAP|DEBT|WAVE|Q)-\d{1,4}$")
+_ID_RE = re.compile(r"^(DEC|MS|OB|GAP|DEBT|WAVE|Q|HF|PAR)-\d{1,4}$")
 _ALIASES = {
     "": "",
     "greenfield": "greenfield",
@@ -353,6 +353,9 @@ def build_initial_context(
         "cutover_waves": [],
         "assessment": {},
         "baseline": {},
+        "release_line": {"version": "v1.0.0", "channel": "main", "open_hotfix_id": ""},
+        "hotfixes": [],
+        "parity_checks": [],
         "updated_at": now_iso,
     }
     if scenario == "greenfield":
@@ -638,7 +641,71 @@ def apply_engagement_mutation(context: Dict[str, Any], action: str, payload: Dic
         item = _find(ctx["cutover_waves"], _clip(data.get("id"), 16, required=True, label="mã wave"))
         _assign_text(item, data, {"notes": 2000, "exit_criteria": 2000})
         if "status" in data:
-            item["status"] = _status(data["status"], _PROGRESS)
+            proposed = _status(data["status"], _PROGRESS)
+            if proposed == "DONE":
+                from app.company_operating import blocking_parity
+                blocked = blocking_parity(ctx, str(item.get("id") or ""))
+                if blocked:
+                    raise ValueError(
+                        "Chưa đóng được wave: kiểm tra tương đương chưa khớp " + ", ".join(blocked) + "."
+                    )
+            item["status"] = proposed
+    elif name == "open_hotfix":
+        from app.company_operating import ensure_operating_fields
+        line = ensure_operating_fields(ctx)
+        if line.get("channel") == "hotfix" or any(item.get("status") == "OPEN" for item in ctx["hotfixes"]):
+            raise ValueError("Đã có một vá nóng đang mở. Đóng vá đó trước khi mở vá mới.")
+        hotfix = _record(
+            _next_id(ctx["hotfixes"], "HF"),
+            title=_clip(data.get("title"), 200, required=True, label="tiêu đề vá nóng"),
+            reason=_clip(data.get("reason"), 2000, required=True, label="lý do vá nóng"),
+            base_version=line["version"],
+            status="OPEN",
+            resolution="",
+        )
+        _append_limited(ctx, "hotfixes", 100, hotfix)
+        line["channel"] = "hotfix"
+        line["open_hotfix_id"] = hotfix["id"]
+    elif name == "close_hotfix":
+        from app.company_operating import bump_patch, ensure_operating_fields
+        line = ensure_operating_fields(ctx)
+        hotfix = _find(ctx["hotfixes"], _clip(data.get("id"), 16, required=True, label="mã vá nóng"))
+        if hotfix.get("status") != "OPEN":
+            raise ValueError("Chỉ đóng được vá nóng đang mở.")
+        hotfix["resolution"] = _clip(data.get("resolution"), 4000, required=True, label="cách đóng vá nóng")
+        hotfix["status"] = "CLOSED"
+        line["version"] = bump_patch(str(line.get("version") or "v1.0.0"))
+        line["channel"] = "main"
+        line["open_hotfix_id"] = ""
+    elif name == "add_parity_check":
+        _require(
+            ctx, "brownfield", "migration",
+            message="Kiểm tra tương đương hành vi dùng cho mã có sẵn hoặc tiếp quản.",
+        )
+        from app.company_operating import ensure_operating_fields
+        ensure_operating_fields(ctx)
+        required = _clip(data.get("required") or "true", 8).lower() != "false"
+        _append_limited(ctx, "parity_checks", 200, _record(
+            _next_id(ctx["parity_checks"], "PAR"),
+            behavior=_clip(data.get("behavior"), 500, required=True, label="hành vi"),
+            witness=_clip(data.get("witness"), 500, required=True, label="bằng chứng"),
+            wave_id=_clip(data.get("wave_id") or "", 16),
+            required=required,
+            before="",
+            after="",
+            verdict="OPEN",
+        ))
+    elif name == "record_parity":
+        _require(
+            ctx, "brownfield", "migration",
+            message="Kiểm tra tương đương hành vi dùng cho mã có sẵn hoặc tiếp quản.",
+        )
+        from app.company_operating import ensure_operating_fields
+        ensure_operating_fields(ctx)
+        item = _find(ctx["parity_checks"], _clip(data.get("id"), 16, required=True, label="mã kiểm tra"))
+        item["before"] = _clip(data.get("before"), 2000, required=True, label="kết quả trước")
+        item["after"] = _clip(data.get("after"), 2000, required=True, label="kết quả sau")
+        item["verdict"] = "MATCH" if item["before"] == item["after"] else "DIFF"
     elif name == "set_assessment":
         _require(ctx, "migration", message="Phiếu hiện trạng thuộc kịch bản tiếp quản dự án dở dang.")
         assessment = ctx.setdefault("assessment", {})
@@ -811,6 +878,14 @@ def engagement_brief(project: Dict[str, Any], stage_id: int) -> str:
             lines.append(f"- Khoảng trống {gap.get('id')} [{gap.get('severity')}/{gap.get('status')}]: {gap.get('title')}")
         for debt in (context.get("tech_debt") or [])[:3]:
             lines.append(f"- Nợ {debt.get('id')} [{debt.get('severity')}/{debt.get('status')}]: {debt.get('title')}")
+    release = context.get("release_line") or {}
+    if release.get("channel") == "hotfix":
+        lines.append(f"- Vá nóng {release.get('open_hotfix_id')} đang mở trên {release.get('version')}.")
+    unmatched = [
+        item.get("id") for item in (context.get("parity_checks") or []) if item.get("verdict") != "MATCH"
+    ]
+    if unmatched:
+        lines.append("- Kiểm tra tương đương chưa khớp: " + ", ".join(str(item) for item in unmatched[:6]))
     lines.extend(_memory_slice(context, stage, project))
     if lines:
         sections.append({"priority": 30, "text": "\n".join(lines)})
@@ -960,7 +1035,9 @@ def render_engagement_markdown(project: Dict[str, Any]) -> str:
             _baseline_markdown(context.get("baseline") or {}),
             "",
         ])
+    from app.company_operating import status_report
     parts.extend([
+        status_report(project)["markdown"],
         "---",
         "",
         "AISDO sinh lại file này từ `project_context` mỗi lần lưu bối cảnh. Sửa trên dashboard để còn giữ trong cơ sở dữ liệu.",

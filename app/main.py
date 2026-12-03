@@ -805,6 +805,14 @@ async def create_project(req: CreateProjectRequest):
         raise HTTPException(status_code=500, detail=f"Lỗi khởi tạo dự án: {exc}") from exc
 
 
+@app.get("/api/projects/{project_id}/status-report")
+async def get_project_status_report(project_id: str):
+    try:
+        return orchestrator.get_status_report(project_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
 @app.get("/api/projects/{project_id}/engagement")
 async def get_project_engagement(project_id: str):
     try:

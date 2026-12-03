@@ -22,7 +22,7 @@
   2. **Phát triển tiếp mã có sẵn (`brownfield`)** — vào Git repository đang chạy, chụp baseline, onboard, rồi thêm tính năng sau test bảo vệ.
   3. **Tiếp quản dự án dở dang (`migration`)** — đánh giá hiện trạng, khoảng trống, nợ kỹ thuật và cắt chuyển theo WAVE-0 → WAVE-3.
 
-  Hồ sơ sống nằm ở `docs/ENGAGEMENT/CONTEXT.md`. Xây mới và tiếp quản dùng bản đồ Wayfinder, mẫu mục riêng, và cắt chuyển nhiều repo theo wave. Trước khi tách repo, dashboard cho chọn phân hệ, gán wave, xem trước file sẽ tạo và xác nhận. Gist chỉ khuếch tán trong công ty khi dự án bật chia sẻ và không ở chế độ riêng tư. Graphify cục bộ vẽ cộng đồng Leiden theo lô khi đồ thị lớn; không có thì wiki theo file. Comment GitHub kéo về tracker, không có token thì giữ markdown. Hướng dẫn: [docs/kich-ban-ban-giao.md](docs/kich-ban-ban-giao.md).
+  Hồ sơ sống nằm ở `docs/ENGAGEMENT/CONTEXT.md`. Xây mới và tiếp quản dùng bản đồ Wayfinder, mẫu mục riêng, và cắt chuyển nhiều repo theo wave. Trước khi tách repo, dashboard cho chọn phân hệ, gán wave, xem trước file sẽ tạo và xác nhận. Báo cáo tiến độ cho quản lý nằm ở `GET /api/projects/{id}/status-report`. Vá nóng mở trên dòng phát hành hiện tại và đóng bằng cách tăng số vá. Tiếp quản chỉ đóng wave khi kiểm tra tương đương hành vi đã khớp. Gist chỉ khuếch tán trong công ty khi dự án bật chia sẻ và không ở chế độ riêng tư. Graphify cục bộ vẽ cộng đồng Leiden theo lô khi đồ thị lớn; không có thì wiki theo file. Comment GitHub kéo về tracker, không có token thì giữ markdown. Hướng dẫn: [docs/kich-ban-ban-giao.md](docs/kich-ban-ban-giao.md).
 
 - **Cổng Phê Duyệt An Toàn (Human-in-the-loop Gates):**
   - **Gate 1:** Phê duyệt PRD trước khi thiết kế kiến trúc.
