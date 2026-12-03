@@ -523,11 +523,17 @@ def run_workspace_command(
 
     visible_command = list(command)
     executable = visible_command[0]
-    if executable == "/workspace" or executable.startswith("/workspace" + os.sep):
-        interpreter = os.path.realpath(executable)
-        if os.path.isfile(interpreter):
-            args.extend(["--ro-bind", interpreter, "/opt/aisdo-python"])
-            visible_command[0] = "/opt/aisdo-python"
+    interpreter = os.path.realpath(executable)
+    if os.path.isfile(interpreter) and not interpreter.startswith(("/usr/", "/bin/")):
+        prefix = os.path.dirname(os.path.dirname(interpreter))
+        lib_dir = os.path.join(prefix, "lib")
+        if os.path.isdir(lib_dir) and os.path.basename(os.path.dirname(interpreter)) == "bin":
+            args.extend(["--ro-bind", prefix, "/tmp/aisdo-python-prefix"])
+            visible_command[0] = "/tmp/aisdo-python-prefix/bin/" + os.path.basename(interpreter)
+            args.extend(["--setenv", "LD_LIBRARY_PATH", "/tmp/aisdo-python-prefix/lib"])
+        else:
+            args.extend(["--ro-bind", interpreter, "/tmp/aisdo-python"])
+            visible_command[0] = "/tmp/aisdo-python"
     rewritten_command = []
     for arg in visible_command:
         if arg == workspace:
