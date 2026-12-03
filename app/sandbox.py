@@ -151,15 +151,18 @@ def run_workspace_command(
     except (OSError, subprocess.TimeoutExpired):
         overlay_ok = False
     private_copy = ""
+    inside = "/tmp/aisdo-workspace"
     if overlay_ok:
-        workspace_mount = ["--ro-bind", workspace, "/workspace"]
+        workspace_mount = ["--ro-bind", workspace, inside]
     else:
         # Bubblewrap before 0.11 has no --tmp-overlay. A private copy keeps test
         # writes off the project tree and still runs inside the namespace.
+        # The mount point lives under /tmp because the read-only root may not
+        # contain /workspace.
         private_copy = tempfile.mkdtemp(prefix="aisdo-sandbox-")
         mounted_workspace = os.path.join(private_copy, "tree")
         shutil.copytree(workspace, mounted_workspace, symlinks=False)
-        workspace_mount = ["--bind", mounted_workspace, "/workspace"]
+        workspace_mount = ["--bind", mounted_workspace, inside]
 
     args = [
         prlimit,
@@ -178,10 +181,11 @@ def run_workspace_command(
         "--die-with-parent",
         "--new-session",
         "--ro-bind", "/", "/",
-        *workspace_mount,
         "--tmpfs", "/tmp",
         "--chmod", "1777", "/tmp",
         "--dir", "/tmp/aisdo-runtime",
+        "--dir", inside,
+        *workspace_mount,
     ]
 
     workspace_masks = []
@@ -461,26 +465,26 @@ def run_workspace_command(
         "--tmpfs", "/var/tmp",
         "--proc", "/proc",
         "--dev", "/dev",
-        *(["--overlay-src", workspace, "--tmp-overlay", "/workspace"] if overlay_ok and overlay_src_ok
-          else ["--tmp-overlay", "/workspace"] if overlay_ok else []),
+        *(["--overlay-src", workspace, "--tmp-overlay", inside] if overlay_ok and overlay_src_ok
+          else ["--tmp-overlay", inside] if overlay_ok else []),
         "--chmod", "1777", "/tmp",
     ])
     for host_path, is_dir in workspace_masks:
         rel_path = os.path.relpath(host_path, workspace)
-        sandbox_path = os.path.join("/workspace", rel_path)
+        sandbox_path = os.path.join(inside, rel_path)
         if is_dir:
             args.extend(["--tmpfs", sandbox_path])
         else:
             args.extend(["--ro-bind", "/dev/null", sandbox_path])
     for host_path, is_dir in metadata_masks:
         rel_path = os.path.relpath(host_path, workspace)
-        sandbox_path = os.path.join("/workspace", rel_path)
+        sandbox_path = os.path.join(inside, rel_path)
         if is_dir:
             args.extend(["--tmpfs", sandbox_path])
         else:
             args.extend(["--ro-bind", "/dev/null", sandbox_path])
     args.extend([
-        "--chdir", "/workspace",
+        "--chdir", inside,
         "--clearenv",
     ])
 
@@ -492,7 +496,7 @@ def run_workspace_command(
         if not os.path.isdir(real_entry):
             continue
         if real_entry == workspace or real_entry.startswith(workspace + os.sep):
-            mapped = "/workspace" + real_entry[len(workspace):]
+            mapped = inside + real_entry[len(workspace):]
         elif real_entry == home or real_entry.startswith(home + os.sep):
             if not any(real_entry == root or real_entry.startswith(root + os.sep) for root in runtime_alias_roots):
                 continue
@@ -507,7 +511,7 @@ def run_workspace_command(
         "TMPDIR": "/tmp",
         "PATH": os.pathsep.join(sandbox_paths) or "/usr/local/bin:/usr/bin:/bin",
         "LANG": source_env.get("LANG", "C.UTF-8"),
-        "PYTHONPATH": "/workspace",
+        "PYTHONPATH": inside,
         "PYTHONUSERBASE": os.path.join(home, ".local"),
         "PYTHONUTF8": "1",
     }
@@ -527,9 +531,9 @@ def run_workspace_command(
     rewritten_command = []
     for arg in visible_command:
         if arg == workspace:
-            arg = "/workspace"
+            arg = inside
         elif arg.startswith(workspace + os.sep):
-            arg = "/workspace" + arg[len(workspace):]
+            arg = inside + arg[len(workspace):]
         rewritten_command.append(arg)
     args.extend(["--", *rewritten_command])
 
