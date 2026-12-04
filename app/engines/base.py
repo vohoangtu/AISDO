@@ -23,6 +23,7 @@ class EngineKind(str, Enum):
     CODEX = "codex"
     ORCA = "orca"
     MOCK = "mock"
+    FAKE = "fake"
 
 
 @dataclass

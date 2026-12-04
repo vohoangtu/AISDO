@@ -703,6 +703,8 @@ async function openEngineSettingsModal() {
     const data = await res.json();
     const cfg = data.config || {};
     const active = data.active_engine || 'antigravity';
+    const statusLine = document.getElementById('engineStatusLine');
+    if (statusLine) statusLine.textContent = data.message || '';
 
     const r = modal.querySelector(`input[name="engineChoice"][value="${active}"]`);
     if (r) r.checked = true;

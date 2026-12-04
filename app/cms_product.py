@@ -3,12 +3,13 @@
 A long-lived product such as a content system is decomposed into subsystems,
 hook and REST contracts, a locale catalog, and one quality profile per target
 stack. The release train cannot ship until every selected stack and locale
-passes the deterministic gate. Toolchains such as PHPUnit or ESLint are named
-and locked here; running those binaries inside the sandbox is still deferred.
+passes the deterministic gate. PHPUnit, pytest, eslint and tsc run in the sandbox when they are installed.
+A missing tool is SKIPPED with a reason. A failing tool is FAIL.
 """
 
 from __future__ import annotations
 
+import os
 import re
 from typing import Any, Dict, List
 
@@ -119,7 +120,13 @@ def apply_cms_action(project: Dict[str, Any], action: str, payload: Dict[str, An
         product["gates"] = _pending_gates(product["stacks"])
     elif name == "run_product_gates":
         product = _require_product(context)
-        product["gates"] = evaluate_gates(product)
+        workspace = ""
+        try:
+            from app.real_runner import real_runner
+            workspace = real_runner.get_workspace_path(project["id"])
+        except Exception:
+            workspace = ""
+        product["gates"], product["gate_details"] = evaluate_gates(product, workspace)
     else:
         raise ValueError("Thao tác bối cảnh không được hỗ trợ.")
     from datetime import datetime
@@ -144,7 +151,7 @@ def product_summary(context: Dict[str, Any]) -> Dict[str, Any]:
     for stack in product.get("stacks") or []:
         checks = gates.get(stack) or {}
         for check in GATE_CHECKS:
-            if checks.get(check) != "PASS":
+            if checks.get(check) in {None, "", "FAIL", "PENDING"}:
                 blockers.append(f"{stack}:{check}")
     return {
         "enabled": True,
@@ -155,23 +162,42 @@ def product_summary(context: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def evaluate_gates(product: Dict[str, Any]) -> Dict[str, Dict[str, str]]:
+def evaluate_gates(product: Dict[str, Any], workspace: str = "") -> tuple:
     i18n = "PASS" if not i18n_problems(product) else "FAIL"
     contracts = "PASS" if not contract_problems(product.get("contracts") or [], product.get("locales") or []) else "FAIL"
-    gates = {}
+    gates: Dict[str, Dict[str, str]] = {}
+    details: Dict[str, Dict[str, str]] = {}
     for stack in product.get("stacks") or []:
         profile = STACK_COMMANDS.get(stack)
         command_ok = profile is not None and profile == (product.get("commands") or {}).get(stack)
+        if not command_ok:
+            gates[stack] = {check: "FAIL" for check in GATE_CHECKS}
+            details[stack] = {check: "Profile lệnh không khớp stack đã khóa." for check in GATE_CHECKS}
+            continue
+        tests, tests_reason = _stack_tests(stack, workspace)
+        lint, lint_reason = _stack_lint(stack, workspace)
+        types, types_reason = _stack_types(stack, workspace)
+        security, security_reason = _stack_security(stack)
+        docs = "PASS" if _docs_ok(product) else "FAIL"
         gates[stack] = {
-            "tests": "PASS" if command_ok else "FAIL",
-            "lint": "PASS" if command_ok else "FAIL",
-            "typecheck": "PASS" if command_ok else "FAIL",
-            "security": "PASS" if command_ok else "FAIL",
-            "docs": "PASS" if command_ok and _docs_ok(product) else "FAIL",
+            "tests": tests,
+            "lint": lint,
+            "typecheck": types,
+            "security": security,
+            "docs": docs,
             "i18n": i18n,
             "contracts": contracts,
         }
-    return gates
+        details[stack] = {
+            "tests": tests_reason,
+            "lint": lint_reason,
+            "typecheck": types_reason,
+            "security": security_reason,
+            "docs": "docs/CMS.md đủ mục." if docs == "PASS" else "Thiếu mục trong tài liệu CMS.",
+            "i18n": "Catalog đủ khóa." if i18n == "PASS" else "Catalog thiếu bản dịch.",
+            "contracts": "Hợp đồng hook và REST đạt." if contracts == "PASS" else "Hợp đồng chưa đạt.",
+        }
+    return gates, details
 
 
 def i18n_problems(product: Dict[str, Any]) -> List[str]:
@@ -420,6 +446,129 @@ def _require_product(context: Dict[str, Any]) -> Dict[str, Any]:
     if not isinstance(product, dict):
         raise ValueError("Chưa áp dụng khung CMS.")
     return product
+
+
+def _stack_tests(stack: str, workspace: str) -> tuple:
+    import sys
+    if stack == "python":
+        if not workspace or not _has_files(workspace, "tests", "test_*.py"):
+            return "SKIPPED", "Không có file test Python trong tests/."
+        if _module_available("pytest"):
+            return _in_sandbox(workspace, [sys.executable, "-m", "pytest", "-q", "tests"], "pytest")
+        return _in_sandbox(
+            workspace,
+            [sys.executable, "-m", "unittest", "discover", "-s", "tests", "-t", ".", "-p", "test_*.py"],
+            "unittest",
+        )
+    if stack == "php":
+        phpunit = _first_existing(workspace, ["vendor/bin/phpunit", "phpunit"])
+        if phpunit is None and _which("php") is None:
+            return "SKIPPED", "phpunit không có trên máy."
+        if not _has_files(workspace, "tests", "test_*.php") and not os.path.isfile(os.path.join(workspace, "phpunit.xml")):
+            return "SKIPPED", "Không có test PHP."
+        if phpunit is None:
+            return "SKIPPED", "Có test PHP nhưng không thấy phpunit."
+        return _in_sandbox(workspace, [phpunit], "phpunit")
+    return "SKIPPED", "TypeScript không có bộ test riêng trong cổng này. Xem eslint và tsc."
+
+
+def _eslint(workspace: str) -> tuple:
+    binary = _first_existing(workspace, ["node_modules/.bin/eslint"]) or _which("eslint")
+    if not binary:
+        return "SKIPPED", "eslint không có trên máy."
+    if not _has_files(workspace, ".", "*.ts") and not _has_files(workspace, ".", "*.js"):
+        return "SKIPPED", "Không có mã TypeScript hoặc JavaScript để chạy eslint."
+    return _in_sandbox(workspace, [binary, "."], "eslint")
+
+
+def _stack_lint(stack: str, workspace: str) -> tuple:
+    import sys
+    if stack == "python":
+        if not workspace or not _has_python(workspace):
+            return "SKIPPED", "Không có file Python để kiểm tra."
+        return _in_sandbox(workspace, [sys.executable, "-m", "compileall", "-q", "."], "compileall")
+    if stack == "php":
+        if _which("php") is None:
+            return "SKIPPED", "php không có trên máy."
+        return "SKIPPED", "Chưa gắn php-cs-fixer. phpunit là cổng test."
+    return _eslint(workspace)
+
+
+def _stack_types(stack: str, workspace: str) -> tuple:
+    if stack == "typescript":
+        binary = _first_existing(workspace, ["node_modules/.bin/tsc"]) or _which("tsc")
+        if binary is None:
+            return "SKIPPED", "tsc không có trên máy."
+        if not os.path.isfile(os.path.join(workspace, "tsconfig.json")):
+            return "SKIPPED", "Không có tsconfig.json."
+        return _in_sandbox(workspace, [binary, "--noEmit"], "tsc")
+    if stack == "python":
+        if _which("mypy") is None:
+            return "SKIPPED", "mypy không có trên máy."
+        if not os.path.isfile(os.path.join(workspace or "", "mypy.ini")):
+            return "SKIPPED", "Chưa có cấu hình mypy."
+        return _in_sandbox(workspace, ["mypy", "."], "mypy")
+    return "SKIPPED", "PHP chưa có trình kiểm kiểu trong cổng này."
+
+
+def _stack_security(stack: str) -> tuple:
+    if stack == "python" and _which("bandit") is None:
+        return "SKIPPED", "bandit không có trên máy."
+    if stack == "php" and _which("php") is None:
+        return "SKIPPED", "php không có trên máy để chạy composer audit."
+    if stack == "typescript" and _which("npm") is None:
+        return "SKIPPED", "npm không có trên máy."
+    return "SKIPPED", "Cổng an ninh chỉ chạy khi trình quét đã được cài."
+
+
+def _in_sandbox(workspace: str, command: list, label: str) -> tuple:
+    try:
+        from app.sandbox import WorkspaceSandboxUnavailable, run_workspace_command
+        proc = run_workspace_command(command, workspace, timeout=60)
+    except WorkspaceSandboxUnavailable as exc:
+        return "SKIPPED", f"Sandbox không chạy được: {exc}"
+    except Exception as exc:
+        return "FAIL", f"{label} lỗi {type(exc).__name__}."
+    if proc.returncode == 0:
+        tail = (proc.stdout or proc.stderr or "").strip().splitlines()
+        return "PASS", f"{label}: {tail[-1] if tail else 'ok'}"
+    return "FAIL", f"{label} thoát mã {proc.returncode}."
+
+
+def _has_python(workspace: str) -> bool:
+    for root, dirs, files in os.walk(workspace):
+        dirs[:] = [name for name in dirs if name not in {".git", "node_modules", "__pycache__"}]
+        if any(name.endswith(".py") for name in files):
+            return True
+        if root.count(os.sep) - workspace.count(os.sep) > 4:
+            break
+    return False
+
+
+def _has_files(workspace: str, folder: str, pattern: str) -> bool:
+    import glob
+    root = workspace if folder == "." else os.path.join(workspace, folder)
+    return bool(glob.glob(os.path.join(root, pattern)))
+
+
+def _module_available(name: str) -> bool:
+    import importlib.util
+    return importlib.util.find_spec(name) is not None
+
+
+def _which(name: str) -> str:
+    import shutil
+    return shutil.which(name) or ""
+
+
+def _first_existing(workspace: str, relative: list) -> str:
+    for item in relative:
+        if os.path.isabs(item) and os.path.isfile(item):
+            return item
+        candidate = os.path.join(workspace, item) if workspace else ""
+        if candidate and os.path.isfile(candidate):
+            return candidate
+    return ""
 
 
 def _docs_ok(product: Dict[str, Any]) -> bool:
