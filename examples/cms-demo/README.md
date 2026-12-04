@@ -16,6 +16,12 @@ Dự án trên máy chạy thử: `cms_song_ngu`, kịch bản xây mới, stack
 - Lịch quý `RT-01`, gắn `MS-01` và `MS-02`, đóng băng, rồi `ship_release_train` đặt phiên bản `v1.0.0`.
 - Chạy `tests/test_cms.py` trong sandbox. Kết quả: **6 tests, OK**, exit 0. Log nằm ở `aisdo/test-run.json`.
 
+## Chạy lại giai đoạn tài liệu bằng engine
+
+Máy có model thì đặt `AISDO_AI_ENGINE=openai_compat`, `AISDO_OPENAI_BASE_URL`, `AISDO_OPENAI_MODEL`, `AISDO_OPENAI_API_KEY`, và `AISDO_GATE_PIN` trước khi ký cổng. Cách đặt biến: [docs/cau-hinh-engine.md](../../docs/cau-hinh-engine.md).
+
+Không có model thì `AISDO_AI_ENGINE=fake`. Engine giả không gọi mạng. `POST /stages/1/run` hoàn thành hồ sơ cố định. Cổng sản phẩm, sau khi mã trong `code/` nằm trong workspace, chạy pytest nếu có, không thì unittest. Không có `phpunit`, `eslint` hoặc `tsc` thì cổng đó là `SKIPPED` kèm lý do.
+
 ## Phải làm tay
 
 - `POST /stages/1/run` trả 503 `AI_ENGINE_UNAVAILABLE`. Giai đoạn 05 cũng không chạy vì intake vừa bị đánh dấu thất bại và vì không có engine để sinh mã.

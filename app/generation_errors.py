@@ -19,7 +19,7 @@ def engine_failure(output):
     # Use diagnostics only to classify, never return raw stdout/stderr or credentials.
     diagnostic = (output.error or '').lower()
     engine = output.engine_used if output.engine_used in {
-        'antigravity', 'openai_compat', 'claude_code', 'codex', 'orca', 'mock'
+        'antigravity', 'openai_compat', 'claude_code', 'codex', 'orca', 'mock', 'fake'
     } else 'unknown'
     if 'resource temporarily unavailable' in diagnostic or 'os error 11' in diagnostic:
         code, message, action = 'AI_RESOURCE_EXHAUSTED', 'CLI không khởi động được vì hệ điều hành thiếu tài nguyên tiến trình hoặc thread.', 'Đợi tác vụ khác kết thúc; kiểm tra giới hạn tiến trình/thread của tài khoản và dịch vụ AISDO, sau đó thử lại.'

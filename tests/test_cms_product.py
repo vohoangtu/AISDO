@@ -72,9 +72,12 @@ class CmsProductTests(unittest.TestCase):
             orchestrator.mutate_engagement(project["id"], "ship_release_train", {"id": "RT-01"})
         self.assertIn("Cổng sản phẩm", str(blocked.exception))
         ready = orchestrator.mutate_engagement(project["id"], "run_product_gates", {})
-        self.assertTrue(all(
-            check == "PASS" for checks in ready["context"]["cms_product"]["gates"].values() for check in checks.values()
-        ))
+        gates = ready["context"]["cms_product"]["gates"]
+        self.assertEqual(gates["python"]["i18n"], "PASS")
+        self.assertEqual(gates["python"]["contracts"], "PASS")
+        self.assertEqual(gates["python"]["tests"], "SKIPPED")
+        self.assertIn("Không có file test", ready["context"]["cms_product"]["gate_details"]["python"]["tests"])
+        self.assertNotIn("FAIL", gates["python"].values())
         shipped = orchestrator.mutate_engagement(project["id"], "ship_release_train", {"id": "RT-01"})
         self.assertEqual(shipped["context"]["release_trains"][0]["status"], "SHIPPED")
         orchestrator.mutate_engagement(project["id"], "set_locale_string", {

@@ -94,4 +94,18 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // Load initial projects list
   fetchProjects();
+  refreshEngineStatus();
 });
+
+async function refreshEngineStatus() {
+  const line = document.getElementById('engineStatusLine');
+  if (!line) return;
+  try {
+    const res = await fetch('/api/settings/engine');
+    if (!res.ok) return;
+    const data = await res.json();
+    line.textContent = data.message || '';
+  } catch (err) {
+    line.textContent = '';
+  }
+}
